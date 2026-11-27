@@ -3502,7 +3502,17 @@ export class Services {
       return saved;
     }
     const title = `Studio · ${name}`.slice(0, 200);
-    const existing = this.conversations.list().find((c) => c.title === title || c.title === `Studio · ${projectId}`);
+    // An older chat is reused only if it is this project's own (made after the project, and not
+    // another project's): many projects share a name like "My video", and a new one must start clean.
+    const project = this.studio.get(projectId);
+    const taken = new Set(this.studio.list().filter((p) => p.id !== projectId).flatMap((p) => [p.conversationId, p.panelConversationId].filter((x): x is string => !!x)));
+    const born = Date.parse(project.createdAt);
+    const existing = this.conversations.list().find((c) => {
+      if (c.title === `Studio · ${projectId}`) return true;
+      if (c.title !== title || taken.has(c.id)) return false;
+      const made = Date.parse(c.createdAt);
+      return Number.isFinite(born) && Number.isFinite(made) && made >= born;
+    });
     const id = existing?.id ?? this.conversations.create(title).id;
     this.studioConversations.add(id);
     this.studio.link(projectId, { panelConversationId: id });
