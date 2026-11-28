@@ -267,6 +267,41 @@ export const MIGRATIONS: Migration[] = [
       ALTER TABLE usage_log ADD COLUMN duration_ms INTEGER;
     `,
   },
+  {
+    // Chat sync: every change to a conversation or message is noted here (by triggers, so no write
+    // path is missed) until it has been sent to Keo Cloud. Changes that came FROM the cloud are applied
+    // with sync_flags.applying = 1, so they are not sent back. Existing history is queued once.
+    version: 6,
+    name: 'chat_sync',
+    sql: `
+      CREATE TABLE sync_dirty (
+        kind TEXT NOT NULL CHECK (kind IN ('conv','msg')),
+        id TEXT NOT NULL,
+        conversation_id TEXT,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        PRIMARY KEY (kind, id)
+      );
+      CREATE TABLE sync_flags (applying INTEGER NOT NULL);
+      INSERT INTO sync_flags (applying) VALUES (0);
+
+      CREATE TRIGGER sync_conv_ins AFTER INSERT ON conversations WHEN (SELECT applying FROM sync_flags) = 0
+      BEGIN INSERT OR REPLACE INTO sync_dirty (kind, id, conversation_id, deleted, at) VALUES ('conv', NEW.id, NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+      CREATE TRIGGER sync_conv_upd AFTER UPDATE ON conversations WHEN (SELECT applying FROM sync_flags) = 0
+      BEGIN INSERT OR REPLACE INTO sync_dirty (kind, id, conversation_id, deleted, at) VALUES ('conv', NEW.id, NULL, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+      CREATE TRIGGER sync_conv_del AFTER DELETE ON conversations WHEN (SELECT applying FROM sync_flags) = 0
+      BEGIN INSERT OR REPLACE INTO sync_dirty (kind, id, conversation_id, deleted, at) VALUES ('conv', OLD.id, NULL, 1, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+      CREATE TRIGGER sync_msg_ins AFTER INSERT ON messages WHEN (SELECT applying FROM sync_flags) = 0
+      BEGIN INSERT OR REPLACE INTO sync_dirty (kind, id, conversation_id, deleted, at) VALUES ('msg', NEW.id, NEW.conversation_id, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+      CREATE TRIGGER sync_msg_upd AFTER UPDATE ON messages WHEN (SELECT applying FROM sync_flags) = 0
+      BEGIN INSERT OR REPLACE INTO sync_dirty (kind, id, conversation_id, deleted, at) VALUES ('msg', NEW.id, NEW.conversation_id, 0, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+      CREATE TRIGGER sync_msg_del AFTER DELETE ON messages WHEN (SELECT applying FROM sync_flags) = 0
+      BEGIN INSERT OR REPLACE INTO sync_dirty (kind, id, conversation_id, deleted, at) VALUES ('msg', OLD.id, OLD.conversation_id, 1, strftime('%Y-%m-%dT%H:%M:%fZ','now')); END;
+
+      INSERT OR IGNORE INTO sync_dirty (kind, id, conversation_id, deleted) SELECT 'conv', id, NULL, 0 FROM conversations;
+      INSERT OR IGNORE INTO sync_dirty (kind, id, conversation_id, deleted) SELECT 'msg', id, conversation_id, 0 FROM messages;
+    `,
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -22,6 +22,8 @@ const PATHS: Record<string, string> = {
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   edit: 'M4 20h4L19 9l-4-4L4 16v4z',
   check: 'M5 12l5 5L20 7',
+  monitor: 'M3 4.5h18v11H3zM9 20h6M12 15.5V20',
+  mobile: 'M8 2.5h8a1.5 1.5 0 0 1 1.5 1.5v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5zM11 18h2',
   x: 'M6 6l12 12M18 6L6 18',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
   camera: 'M4 8h4l2-3h4l2 3h4v11H4V8zm8 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',

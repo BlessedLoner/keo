@@ -11,9 +11,10 @@ import { errText, invoke } from '../lib/api';
 import { useApp } from '../state/AppState';
 import { EmailCalendarSettings } from './EmailCalendarSettings';
 import { ConnectedApps } from './ConnectedApps';
+import { PhoneSettings } from './PhoneSettings';
 import { StudioCredits, useStudioAi } from '../studio/StudioCredits';
 
-type Section = 'providers' | 'web' | 'email' | 'apps' | 'files' | 'voice' | 'autonomy' | 'agent' | 'video' | 'appearance' | 'data' | 'help';
+type Section = 'providers' | 'phone' | 'web' | 'email' | 'apps' | 'files' | 'voice' | 'autonomy' | 'agent' | 'video' | 'appearance' | 'data' | 'help';
 
 export function SettingsView() {
   const app = useApp();
@@ -61,6 +62,8 @@ export function SettingsView() {
           <EmailCalendarSettings s={s} patch={patch} />
         ) : section === 'apps' ? (
           <ConnectedApps />
+        ) : section === 'phone' ? (
+          <PhoneSettings s={s} patch={patch} />
         ) : section === 'files' ? (
           <Files s={s} patch={patch} />
         ) : section === 'voice' ? (
@@ -109,6 +112,7 @@ const SETTINGS_GROUPS: Array<{ title: string; items: Array<[Section, string, str
       ['email', 'Email & calendar', 'mail'],
       ['apps', 'Connected apps', 'link'],
       ['files', 'Files', 'folder'],
+      ['phone', 'Phone (Keo Remote)', 'mobile'],
       ['video', 'Video & pictures', 'film'],
     ],
   },

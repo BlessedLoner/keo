@@ -123,6 +123,9 @@ import { checkFixes, proofreadPrompt, type WordFix } from '../shared/studioProof
 import { showcaseOps, type ShowcaseScene } from '../shared/studioShowcase';
 import { characterPicturePrompt, nearestAspect, type CharacterPictureJob } from '../shared/studioCharacterPictures';
 import { MotionBeatInput, motionPlanPrompt, transcriptForPlan, type MotionBeat, type MotionEditEnergy, type MotionEditLook } from '../shared/studioMotionEdit';
+import { RemoteLink, type WsLike } from './remote/remoteLink';
+import { ChatSync } from './sync/chatSync';
+import { KEO_CLOUD } from '../shared/cloud';
 import { aiVideoCost, filmCost, parseShotPlan, SHOT_MODELS, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlan, type ShotModelId } from '../shared/studioAiVideo';
 
 export interface ServiceDeps {
@@ -205,6 +208,10 @@ export interface ServiceDeps {
   onAccountChange?: (userId: string | null) => void;
   /** Tests: check for a confirmed email this often (ms). */
   confirmPollMs?: number;
+  /** Keo's version (Keo Remote shows it on the phone). */
+  appVersion?: string;
+  /** Keo Remote's connection to Keo Cloud (tests inject a fake; without cloudFetch injected, the real WebSocket). */
+  remoteWebSocket?: new (url: string, protocols: string[]) => WsLike;
   /** HTTP to Keo Cloud and Supabase (tests inject a fake; nothing reaches the network in tests). */
   cloudFetch?: (url: string, init?: RequestInit) => Promise<Response>;
   /** AI pictures (tests inject a fake; the app uses the OpenAI provider when a key is saved). */
@@ -402,6 +409,10 @@ export class Services {
   /** How the last voice-mode reply was spoken ('spoken', 'no_start', 'timeout'…), for diagnostics. */
   lastVoiceSpeak: string | null = null;
   readonly agent: AgentService;
+  /** Keo Remote: the user's phone follows and directs this PC's Keo through Keo Cloud. */
+  readonly remote: RemoteLink;
+  /** Chat sync: the same conversations on the user's other devices. */
+  readonly chatSync: ChatSync;
   readonly profile: ProfileInfo;
   private push: Push = () => undefined;
   private retentionTimer: NodeJS.Timeout | null = null;
@@ -463,6 +474,8 @@ export class Services {
       changed: () => this.push('account:changed', this.account.status()),
       accountChanged: (userId) => {
         if (userId) this.useKeoIfNothingElse();
+        this.remote?.accountChanged();
+        this.chatSync?.nudge(0);
         d.onAccountChange?.(userId);
       },
     });
@@ -1172,6 +1185,8 @@ export class Services {
           this.linkWork(e.conversationId, e.message);
         }
         if (e.type === 'text_delta') for (const fn of this.textListeners) fn(e.conversationId, e.delta);
+        else this.remote?.agentEvent(e);
+        if (e.type === 'turn_finished') this.chatSync?.nudge();
       },
       (capId) => {
         if (capId.startsWith('memory.')) this.push('memory:changed', { memoryId: null });
@@ -1265,6 +1280,45 @@ export class Services {
       if (reply !== null) setTimeout(() => this.push('conversations:changed', { conversationId }), 0);
       return reply;
     };
+    // Keo Remote (off until the user turns it on in Settings → Phone). Without a real network (tests
+    // inject cloudFetch) there is no real WebSocket either.
+    const NoSocket = class {
+      constructor() {
+        throw new Error('Keo Remote has no connection here.');
+      }
+    } as unknown as new (url: string, protocols: string[]) => WsLike;
+    this.remote = new RemoteLink({
+      log: this.log,
+      account: this.account,
+      secret: { get: () => this.secrets.get('keo_remote_device'), set: (v) => this.secrets.set('keo_remote_device', v), delete: () => this.secrets.delete('keo_remote_device') },
+      fetch: d.cloudFetch ?? ((url, init) => fetch(url, init)),
+      WebSocket: d.remoteWebSocket ?? (d.cloudFetch ? NoSocket : (globalThis.WebSocket as unknown as new (url: string, protocols: string[]) => WsLike)),
+      gatewayUrl: KEO_CLOUD.gatewayUrl,
+      device: { name: (os.hostname() || 'My PC').slice(0, 60), platform: process.platform, appVersion: d.appVersion ?? '' },
+      handledFile: path.join(d.profile.userData, 'remote-handled.json'),
+      agent: this.agent,
+      conversations: this.conversations,
+      tasks: { list: () => this.tasks.list(100), get: (id) => this.taskRepo.get(id), approveStep: (s, h) => this.tasks.approveStep(s, h), denyStep: (s) => this.tasks.denyStep(s), cancel: (id) => this.tasks.cancel(id) },
+      setEnabled: (on) => this.settings.update({ remote: { enabled: on } }),
+      changed: () => this.push('remote:changed', this.remote.status()),
+      synced: () => this.chatSync?.nudge(300),
+    });
+    this.chatSync = new ChatSync({
+      db: this.db,
+      log: this.log,
+      account: this.account,
+      fetch: d.cloudFetch ?? ((url, init) => fetch(url, init)),
+      gatewayUrl: KEO_CLOUD.gatewayUrl,
+      stateFile: path.join(d.profile.userData, 'chat-sync.json'),
+      enabled: () => getSettings().sync.chats,
+      pulled: (ids) => {
+        for (const conversationId of ids) this.push('conversations:changed', { conversationId });
+      },
+      changed: () => this.push('sync:changed', this.chatSync.status()),
+    });
+    // Tests inject cloudFetch: sync starts only when a test asks for it.
+    if (!d.cloudFetch) this.chatSync.start();
+    if (getSettings().remote.enabled && this.account.signedIn()) void this.remote.enable().catch((e) => this.log.warn('remote.start_failed', { error: String(e) }));
     this.presence = new PresenceService(this.registry);
     this.presence.setAutonomy(getSettings().autonomy.level);
     this.presence.onChange((p) => this.push('presence:changed', p));
@@ -1272,6 +1326,7 @@ export class Services {
       this.push('tasks:changed', { taskId });
       this.noteTaskOutcome(taskId);
       this.updateApprovals();
+      this.remote?.tasksChanged();
     });
     this.tasks.onActivity((a) => {
       const step = this.taskRepo.stepById(a.stepId);
@@ -4360,6 +4415,8 @@ export class Services {
     this.grants.revokeAll();
     this.snapshots.clear();
     this.jobs.shutdown();
+    this.remote.stop();
+    this.chatSync.stop();
     for (const id of this.agent.activeConversations()) this.agent.cancel(id);
     this.tasks.dispose();
     this.video.shutdown();

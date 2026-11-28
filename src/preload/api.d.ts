@@ -27,6 +27,8 @@ export interface PushPayloads {
   /** The real voice level (microphone or playback), relayed from the main window to Keo's bar and Keo mode. */
   'presence:level': { level: number; source: 'mic' | 'playback' | null };
   'account:changed': import('../shared/cloud').AccountStatus;
+  'remote:changed': import('../shared/remoteProtocol').RemoteStatus;
+  'sync:changed': import('../shared/chatSync').ChatSyncStatus;
   'app:switching': { mode: 'account' | 'local' | 'signed-out' };
   'app:recovered': { message: string };
   'studio:job': { jobId: string; job: import('../shared/studio').RenderJob };

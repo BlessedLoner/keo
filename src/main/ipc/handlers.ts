@@ -485,6 +485,25 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     },
     'account:status': () => s.account.status(),
     'account:creativeAccess': ({ use }) => (use ? s.creativeTrial.use() : s.creativeTrial.state()),
+    'remote:status': () => s.remote.status(),
+    'remote:enable': async () => {
+      const st = await s.remote.enable();
+      s.settings.update({ remote: { enabled: true } });
+      return st;
+    },
+    'remote:disable': () => {
+      s.settings.update({ remote: { enabled: false } });
+      return s.remote.disable();
+    },
+    'remote:state': () => s.remote.state(),
+    'remote:setPin': async ({ pin }) => (await s.remote.setPin(pin), { ok: true as const }),
+    'remote:revoke': async ({ deviceId }) => (await s.remote.revoke(deviceId), { ok: true as const }),
+    'remote:rename': async ({ deviceId, name }) => (await s.remote.rename(deviceId, name), { ok: true as const }),
+    'sync:status': () => s.chatSync.status(),
+    'sync:now': async () => {
+      await s.chatSync.sync();
+      return s.chatSync.status();
+    },
     'account:signUp': async ({ email, password }) => {
       try {
         const r = await s.account.signUp(email, password);

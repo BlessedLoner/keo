@@ -29,7 +29,9 @@ export type SecretName =
   /** Connected apps: the user's Telegram bot token, Notion integration token, Slack bot token. */
   | 'telegram_bot'
   | 'notion'
-  | 'slack';
+  | 'slack'
+  /** Keo Remote: this PC's device id and secret on the Keo account (JSON). */
+  | 'keo_remote_device';
 
 /**
  * Stores provider credentials as OS-encrypted blobs in Keo's own profile.

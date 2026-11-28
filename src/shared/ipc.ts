@@ -215,6 +215,15 @@ export const invokeSchemas = {
   'chat:attachScreenshot': empty,
   'account:status': empty,
   'account:creativeAccess': z.object({ use: z.boolean().optional() }).strict(),
+  'remote:status': z.object({}).strict(),
+  'remote:enable': z.object({}).strict(),
+  'remote:disable': z.object({}).strict(),
+  'remote:state': z.object({}).strict(),
+  'remote:setPin': z.object({ pin: z.string().regex(/^\d{4,8}$/) }).strict(),
+  'remote:revoke': z.object({ deviceId: z.string().uuid() }).strict(),
+  'remote:rename': z.object({ deviceId: z.string().uuid(), name: z.string().trim().min(1).max(60) }).strict(),
+  'sync:status': z.object({}).strict(),
+  'sync:now': z.object({}).strict(),
   'account:signUp': z.object({ email: z.string().trim().email().max(254), password: z.string().min(8).max(200) }).strict(),
   'account:signIn': z.object({ email: z.string().trim().email().max(254), password: z.string().min(1).max(200) }).strict(),
   'account:signOut': empty,
@@ -699,6 +708,15 @@ export interface InvokeOutputs {
   'picture:view': { mimeType: string; dataBase64: string };
   'account:status': AccountStatus;
   'account:creativeAccess': { signedIn: boolean; startedAt: string | null; endsAt: string | null; locked: boolean };
+  'remote:status': import('./remoteProtocol').RemoteStatus;
+  'remote:enable': import('./remoteProtocol').RemoteStatus;
+  'remote:disable': import('./remoteProtocol').RemoteStatus;
+  'remote:state': import('./remoteProtocol').RemoteSnapshot;
+  'remote:setPin': { ok: true };
+  'remote:revoke': { ok: true };
+  'remote:rename': { ok: true };
+  'sync:status': import('./chatSync').ChatSyncStatus;
+  'sync:now': import('./chatSync').ChatSyncStatus;
   'account:signUp': { needsConfirmation: boolean; status: AccountStatus };
   'account:signIn': AccountStatus;
   'account:signOut': AccountStatus;

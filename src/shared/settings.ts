@@ -458,6 +458,20 @@ export const SettingsSchema = z
       })
       .strict()
       .prefault({}),
+    /** Keo Remote: this PC connects out to Keo Cloud so the user's phone can follow and direct its Keo (off until turned on). */
+    remote: z
+      .object({
+        enabled: z.boolean().default(false),
+      })
+      .strict()
+      .prefault({}),
+    /** Chat sync: the same conversations on the user's phone and other PCs, kept encrypted in Keo Cloud (signed-in users; on by default). */
+    sync: z
+      .object({
+        chats: z.boolean().default(true),
+      })
+      .strict()
+      .prefault({}),
     /** Ask GitHub once a day whether a newer Keo is out (nothing else is sent). */
     updates: z
       .object({
