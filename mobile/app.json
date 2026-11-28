@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "Keo",
+    "slug": "keo",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/keo.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.heykeo.keo",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#050506",
+        "foregroundImage": "./assets/keo.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.heykeo.keo"
+    },
+    "web": {
+      "favicon": "./assets/keo.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-font",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#050506",
+          "image": "./assets/keo.png",
+          "imageWidth": 120
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "defaultChannel": "approvals",
+          "color": "#ffffff"
+        }
+      ],
+      "expo-sqlite",
+      "expo-audio",
+      "expo-asset"
+    ],
+    "scheme": "keo",
+    "backgroundColor": "#050506"
+  }
+}
