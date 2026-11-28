@@ -28,3 +28,13 @@ ALERT_FROM = "Keo Cloud <alerts@heykeo.com>"
 # Every 10 minutes: email the owner any new alerts (needs the RESEND_API_KEY and ALERT_EMAIL secrets).
 [triggers]
 crons = ["*/10 * * * *"]
+
+# Keo Remote: one relay per account (the PC and phones connect out to it). SQLite-backed, so it
+# works on the free Workers plan too.
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "KeoRelay"
+
+[[migrations]]
+tag = "remote-v1"
+new_sqlite_classes = ["KeoRelay"]

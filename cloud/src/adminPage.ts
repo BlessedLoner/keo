@@ -1,6 +1,6 @@
 /**
  * The admin page (/admin): sign in with a Keo account (Supabase email and password, in the
- * browser), then the overview, users, problem reports, Studio jobs and the admin log, read from
+ * browser), then the overview, users, the early-access list, problem reports, Studio jobs and the admin log, read from
  * /v1/admin/*. Everything users wrote is put on the page as text (never as HTML), and the page
  * runs only its own script (a fresh nonce each time) and talks only to this gateway and Supabase.
  */
@@ -68,6 +68,7 @@ export function adminPage(env: { SUPABASE_URL: string; SUPABASE_ANON_KEY: string
     <button data-tab="overview" class="on">Overview</button>
     <button data-tab="finance">Money</button>
     <button data-tab="users">Users</button>
+    <button data-tab="waitlist">Early access</button>
     <button data-tab="reports">Problem reports</button>
     <button data-tab="jobs">Studio jobs</button>
     <button data-tab="actions">Admin log</button>
@@ -154,7 +155,7 @@ export function adminPage(env: { SUPABASE_URL: string; SUPABASE_ANON_KEY: string
   function show(tab, arg) {
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     view(el('p', { class: 'muted' }, 'Loading…'));
-    ({ overview, finance, users, user, reports, report, jobs, actions })[tab](arg).catch(failed);
+    ({ overview, finance, users, user, waitlist, reports, report, jobs, actions })[tab](arg).catch(failed);
   }
   const stat = (n, l, cls) => el('div', { class: 'card stat' }, el('div', { class: 'n ' + (cls || '') }, n), el('div', { class: 'l' }, l));
 
@@ -166,7 +167,8 @@ export function adminPage(env: { SUPABASE_URL: string; SUPABASE_ANON_KEY: string
         stat(o.today.requests, 'AI requests today'), stat('$' + o.today.costUsd, 'AI cost today'), stat('$' + o.month.aiCostUsd, 'AI cost this month'),
         stat(o.month.studioCredits.toLocaleString(), 'Studio credits used this month'), stat('$' + o.month.falCostUsd, 'fal.ai cost this month (about)'),
         stat(o.month.payments, 'Payments this month'), stat(money(o.month.revenue), 'Revenue this month'),
-        stat(o.reportsNew, 'New problem reports', o.reportsNew ? 'warn' : ''), stat(o.blocked, 'Blocked accounts')),
+        stat(o.reportsNew, 'New problem reports', o.reportsNew ? 'warn' : ''), stat(o.blocked, 'Blocked accounts'),
+        o.waitlist ? stat(o.waitlist.total, 'On the early-access list') : ''),
       el('div', { class: 'card' }, el('h2', {}, 'Plans'), el('table', {}, el('tr', {}, el('th', {}, 'Plan'), el('th', {}, 'Users')), o.plans.map((p) => el('tr', {}, el('td', {}, p.name), el('td', {}, p.users))))),
     );
   }
@@ -254,6 +256,41 @@ export function adminPage(env: { SUPABASE_URL: string; SUPABASE_ANON_KEY: string
       el('div', { class: 'card' }, el('h2', {}, 'Payments'), el('table', {}, el('tr', {}, ['When', 'What', 'Amount', 'Status'].map((h) => el('th', {}, h))),
         d.payments.map((x) => el('tr', {}, el('td', { class: 'muted' }, when(x.paid_at || x.created_at)), el('td', {}, x.plan || (x.credits ? x.credits + ' credits' : '—')), el('td', {}, x.currency + ' ' + (x.amount / 100).toLocaleString()), el('td', {}, x.status))))),
       el('div', { class: 'card' }, el('h2', {}, 'Problem reports'), d.reports.length ? el('table', {}, d.reports.map((x) => el('tr', { class: 'click', onclick: () => show('report', x.id) }, el('td', { class: 'muted' }, when(x.created_at)), el('td', {}, x.message.slice(0, 120)), el('td', {}, x.status)))) : el('p', { class: 'muted' }, 'None.')),
+    );
+  }
+
+  // The early-access list from heykeo.com: who, which device they want Keo on, where they signed up, when.
+  async function waitlist(q) {
+    const r = await api('waitlist');
+    const all = r.people || [];
+    const needle = (q || '').toLowerCase();
+    const shown = needle ? all.filter((p) => p.email.includes(needle)) : all;
+    const count = (pl) => all.filter((p) => p.platform === pl).length;
+    const search = el('input', { type: 'search', placeholder: 'Find an email…', value: q || '' });
+    search.addEventListener('keydown', (e) => { if (e.key === 'Enter') show('waitlist', search.value.trim()); });
+    // A spreadsheet-safe CSV (a cell starting with = + - @ is kept as text, never run as a formula).
+    const cell = (v) => { let s = String(v == null ? '' : v); if (/^[=+\\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+    const download = () => {
+      const csv = ['email,platform,source,signed_up', ...all.map((p) => [p.email, p.platform, p.source, p.created_at].map(cell).join(','))].join('\\r\\n');
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      const a = el('a', { href: url, download: 'keo-early-access-' + new Date().toISOString().slice(0, 10) + '.csv' });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    };
+    const copied = el('span', { class: 'ok' });
+    const copy = async () => {
+      try { await navigator.clipboard.writeText(shown.map((p) => p.email).join(', ')); copied.textContent = 'Copied ' + shown.length + ' emails.'; }
+      catch { copied.textContent = 'Copying is blocked here. Use Download CSV.'; }
+      setTimeout(() => { copied.textContent = ''; }, 4000);
+    };
+    view(
+      el('div', { class: 'grid' }, stat(all.length, 'On the list'), stat(count('windows'), 'Want Windows'), stat(count('android'), 'Want Android'), stat(count('ios'), 'Want iPhone'), stat(count('both'), 'Want both phones')),
+      el('div', { class: 'row', style: 'margin:12px 0' }, search, el('button', { class: 'btn ghost', onclick: () => show('waitlist', search.value.trim()) }, 'Search'),
+        el('button', { class: 'btn', onclick: download, disabled: !all.length }, 'Download CSV'), el('button', { class: 'btn ghost', onclick: () => copy(), disabled: !shown.length }, 'Copy emails'), copied),
+      el('div', { class: 'card' }, shown.length
+        ? el('table', {}, el('tr', {}, ['Email', 'Wants Keo on', 'Signed up from', 'When'].map((h) => el('th', {}, h))),
+            shown.map((p) => el('tr', {}, el('td', {}, p.email), el('td', {}, p.platform), el('td', { class: 'muted' }, p.source), el('td', { class: 'muted' }, when(p.created_at)))))
+        : el('p', { class: 'muted' }, needle ? 'No email matches “' + q + '”.' : 'Nobody has joined the early-access list yet.')),
     );
   }
 

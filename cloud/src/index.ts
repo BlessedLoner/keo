@@ -1,6 +1,9 @@
 import { sendAlerts } from './alerts';
 import { handle, Supabase, type Env } from './gateway';
 
+// Keo Remote's per-account relay (wrangler.toml [[durable_objects.bindings]]).
+export { KeoRelay } from './remote/relay';
+
 export default {
   fetch(req: Request, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
     return handle(req, env, { fetch: (input, init) => fetch(input, init), waitUntil: (p) => ctx.waitUntil(p) });

@@ -15,6 +15,7 @@ import { upgradePage } from './upgradePage';
 import { handleStudio } from './studio';
 import { handleDna } from './dna';
 import { handleWaitlist } from './waitlist';
+import { handleRemote, type RemoteEnv } from './remote/relay';
 
 export interface Env {
   SUPABASE_URL: string;
@@ -662,6 +663,10 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
     const waitlist = await handleWaitlist(req, route, db, now);
     if (waitlist) return waitlist;
 
+    // Keo Remote: the phone and the PC, through the account's relay.
+    const remote = await handleRemote(req, route, env as RemoteEnv, db);
+    if (remote) return remote;
+
     if (req.method === 'POST' && route === '/v1/report') {
       const a = await account(req, db, now);
       if (a instanceof Response) return a;
@@ -892,19 +897,20 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       return new Response(wav(pcm, 24000), { status: 200, headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } });
     }
 
-    // Listening: a recording (WAV, base64) turned into text.
+    // Listening: a recording (WAV, MP3, or AAC from Android phones; base64) turned into text.
     if (req.method === 'POST' && route === '/v1/transcribe') {
       const a = await media('voice_minutes');
       if (a instanceof Response) return a;
       const body = await readJson(req, 12_000_000);
       if (body instanceof Response) return body;
       const audio = typeof body.audio === 'string' ? body.audio : '';
-      const format = body.format === 'mp3' ? 'mp3' : 'wav';
+      const format = body.format === 'mp3' || body.format === 'aac' ? body.format : 'wav';
       if (!audio) return fail(400, 'There is no recording.', 'no_audio', 'invalid_request_error');
       const language = typeof body.language === 'string' && /^[a-z]{2,3}$/i.test(body.language) ? body.language : 'en';
       // Context from the app (names, app words, what Keo just asked): plain text, short, never instructions.
       const hint = typeof body.hint === 'string' ? body.hint.replace(/[\s<>]+/g, ' ').trim().slice(0, 900) : '';
-      const seconds = format === 'wav' ? wavSeconds(b64ToBytes(audio)) : (audio.length * 0.75) / 16000;
+      // How long it is: read from a WAV; MP3 at about 128 kbit/s; the phone's AAC at about 32 kbit/s.
+      const seconds = format === 'wav' ? wavSeconds(b64ToBytes(audio)) : (audio.length * 0.75) / (format === 'aac' ? 4000 : 16000);
       const listenHold = Math.max(0.002, seconds * HOLD.listenPerSecond);
       const h = await holdFor(a, listenHold, 'listen');
       if (h instanceof Response) return h;

@@ -419,6 +419,18 @@ describe('Keo Cloud gateway', () => {
     expect(w.usage.get(`u-ana|${DAY}`)).toMatchObject({ voice_seconds: 2, cost_usd: 0.0001 });
   });
 
+  it('takes an Android phone’s AAC recording as it is', async () => {
+    const b64 = btoa('x'.repeat(7998)); // just under 2 s at 32 kbit/s (voice time is counted in whole seconds, rounded up)
+    await w.settle();
+    const before = w.usage.get(`u-ana|${DAY}`)?.voice_seconds ?? 0;
+    const r = await w.call('/v1/transcribe', { token: 'tok-ana', body: { audio: b64, format: 'aac', language: 'en' } });
+    expect(r.status).toBe(200);
+    const content = (w.upstream.at(-1)!.body.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]!.content;
+    expect(content[1]).toEqual({ type: 'input_audio', input_audio: { data: b64, format: 'aac' } });
+    await w.settle();
+    expect(w.usage.get(`u-ana|${DAY}`)!.voice_seconds - before).toBe(2);
+  });
+
   it('listens for the meaning across accents, with the app’s context words', async () => {
     const { wav } = await import('../src/gateway');
     const b64 = btoa(String.fromCharCode(...wav(new Uint8Array(16000 * 2), 16000)));
