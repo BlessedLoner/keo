@@ -20,7 +20,7 @@ import { MyPC } from './src/screens/MyPC';
 import { NeedsYou } from './src/screens/NeedsYou';
 import { SignIn } from './src/screens/SignIn';
 import { Chat } from './src/screens/Chat';
-import { CreateSoon } from './src/screens/Soon';
+import { Create } from './src/screens/Create';
 import { color, font } from './src/theme';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
@@ -89,7 +89,7 @@ function Root() {
         })}
       >
         <Tab.Screen name="Chat" component={Chat} />
-        <Tab.Screen name="Create" component={CreateSoon} />
+        <Tab.Screen name="Create" component={Create} />
         <Tab.Screen name="My PC" component={MyPC} />
         <Tab.Screen name="Needs you" component={NeedsYou} options={{ tabBarBadge: waiting || undefined, tabBarBadgeStyle: { backgroundColor: '#ffffff', color: color.onChrome, fontFamily: font.semibold } }} />
       </Tab.Navigator>

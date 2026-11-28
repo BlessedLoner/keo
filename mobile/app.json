@@ -44,7 +44,25 @@
       ],
       "expo-sqlite",
       "expo-audio",
-      "expo-asset"
+      "expo-asset",
+      "expo-sharing",
+      "expo-video",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Keo uses your photos when you pick one to create from.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "savePhotosPermission": "Keo saves the pictures and videos you make to your gallery.",
+          "photosPermission": "Keo saves the pictures and videos you make to your gallery.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ]
     ],
     "scheme": "keo",
     "backgroundColor": "#050506"

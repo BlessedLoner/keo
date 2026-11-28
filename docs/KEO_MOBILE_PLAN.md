@@ -95,7 +95,9 @@ Done:
 - Voice (2026-11-28): the mic button in a chat opens the voice screen (Keo's face, a ring that follows the user's voice). Hold to talk, or hands-free (Keo hears when the user has finished and listens again after answering); tap to interrupt Keo while it speaks. Speech goes to Keo Cloud's listening (WAV on iPhone, AAC on Android — Keo Cloud now accepts AAC) and Keo's reply is spoken with Keo Cloud's voice, in a short spoken style; both are saved in the conversation and sync to the PC. Tests: `tests/mobileVoice.test.ts`.
   - To check live after deploying: that Keo Cloud's listening model accepts Android's AAC recordings (the AI service documents WAV and MP3; AAC is passed through for providers that take it).
 
+- Create tab (2026-11-28): your Studio credits at the top; Picture or design (quick from the plan's picture allowance, or best quality for 30 credits; optional reference photo; shapes Story / Post / Square / Wide); AI video (make the first frame from words for 8 credits or start from your own photo, then film it with Veo 3.1 Fast or Kling 3 Pro, 4–10 s, with or without sound — the exact credit price is confirmed before anything is charged; failures give credits back); results kept on the phone, Save to phone (gallery) and Share; Recent, which also finishes checking videos that were still being made. Prices match the PC's Studio and Keo Cloud (tested). Tests: `tests/mobileCreate.test.ts`.
+
 Not done yet (next):
-- Create tab, Share to Keo, pictures in chat.
+- Quick video edit (phone clips into a reel; needs Android's own video tool, Media3, in a native module), Share to Keo, pictures in chat.
 - An Expo account + project id (needed for push and for building the app), then a test build on a real phone.
 - Deploying: the owner runs `npx wrangler deploy` in `cloud/` and adds the `KEO_SYNC_KEY` secret when ready.

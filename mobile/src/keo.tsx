@@ -12,6 +12,7 @@ import { ChatEngine, describePc } from './lib/chatEngine';
 import type { ChatStore } from './lib/chatStore';
 import { PhoneSync } from './lib/phoneSync';
 import { VoiceApi } from './lib/voice';
+import { CreateApi } from './lib/create';
 import { openChatStore } from './sqliteStore';
 import { streamPost } from './streamPost';
 
@@ -31,6 +32,7 @@ export interface ChatServices {
   controller: ChatController;
   sync: PhoneSync;
   voice: VoiceApi;
+  create: CreateApi;
 }
 
 interface KeoState {
@@ -130,7 +132,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
         },
       });
       const controller = new ChatController({ store, engine, changed: bump, synced: () => void sync.sync().then(bump) });
-      const services = { store, controller, sync, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
+      const services = { store, controller, sync, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
       chatRef.current = services;
       setChat(services);
       void sync.sync().then(bump);
