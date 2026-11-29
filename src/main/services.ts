@@ -57,6 +57,7 @@ import type { MailSender } from './email/smtp';
 import { DRIVE_FILE_SCOPE, GoogleAuth, GOOGLE_ENDPOINTS, MAIL_SCOPE, YOUTUBE_UPLOAD_SCOPE, type FetchLike, type GoogleTokens } from './calendar/googleAuth';
 import { DriveClient, NotionClient, SlackClient, TelegramBot, type Fetch as ConnectorFetch } from './connected/connectors';
 import { connectedAppCapabilities } from './capabilities/connectedApps';
+import { phoneCapabilities } from './capabilities/phone';
 import { uploadToYouTube, YouTubeError } from './social/youtube';
 import { parsePostText, PLATFORMS, postTextPrompt, type PlatformId, type PostText } from '../shared/social';
 import { GoogleCalendar } from './calendar/googleCalendar';
@@ -976,6 +977,11 @@ export class Services {
       }),
       ...emailCapabilities({ email: this.email, smtpHost: () => getSettings().email.smtpHost, fileAllowed: (p) => this.fileSearch.allowed(p) }),
       ...connectedAppCapabilities({ ...this.connected, unavailable: (app) => this.connectedUnavailable(app) }),
+      ...phoneCapabilities({
+        send: (file) => this.remote.sendFile(file),
+        unavailable: () => (!this.remote?.status().enabled ? 'Keo Remote is off (Settings → Phone).' : !this.remote.phones().length ? 'No phone is connected to this Keo account yet.' : null),
+        phoneName: () => this.remote?.phones()[0]?.name ?? null,
+      }),
       ...calendarCapabilities({ calendar: this.calendar, auth: this.googleAuth, clientId: () => this.googleClientId(), timeZone: () => Intl.DateTimeFormat().resolvedOptions().timeZone }),
       ...visualCapabilities({
         store: this.visuals,
@@ -1302,6 +1308,13 @@ export class Services {
       setEnabled: (on) => this.settings.update({ remote: { enabled: on } }),
       changed: () => this.push('remote:changed', this.remote.status()),
       synced: () => this.chatSync?.nudge(300),
+      filesDir: path.join(this.knownFolders().downloads, 'Keo'),
+      fileReceived: (f) => {
+        // Said in the "From your phone" chat, so the user (and Keo) know where it is.
+        const conv = this.conversations.list().find((c) => c.title === 'From your phone') ?? this.conversations.create('From your phone');
+        this.conversations.addMessage({ conversationId: conv.id, role: 'note', content: `${f.from} sent “${f.name}”. It is saved in ${f.path}.`, status: 'complete' });
+        this.push('conversations:changed', { conversationId: conv.id });
+      },
     });
     this.chatSync = new ChatSync({
       db: this.db,

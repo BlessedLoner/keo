@@ -95,6 +95,7 @@ describe('Keo Mobile ↔ Keo Remote ↔ the PC', () => {
       gatewayUrl: GATEWAY,
       device: { name: 'Home PC', platform: 'win32', appVersion: '1.24.0' },
       handledFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'keo-m-')), 'h.json'),
+      filesDir: path.join(os.tmpdir(), 'keo-m-files'),
       agent: {
         send: (conversationId) => ({ userMessageId: 'u', done: Promise.resolve({ id: 'r', conversationId, role: 'assistant', content: 'Homepage and pricing are done; sign-in is next.', status: 'complete', createdAt: '', meta: {} } as Message) }),
         cancel: () => false,

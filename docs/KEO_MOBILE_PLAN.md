@@ -97,7 +97,11 @@ Done:
 
 - Create tab (2026-11-28): your Studio credits at the top; Picture or design (quick from the plan's picture allowance, or best quality for 30 credits; optional reference photo; shapes Story / Post / Square / Wide); AI video (make the first frame from words for 8 credits or start from your own photo, then film it with Veo 3.1 Fast or Kling 3 Pro, 4–10 s, with or without sound — the exact credit price is confirmed before anything is charged; failures give credits back); results kept on the phone, Save to phone (gallery) and Share; Recent, which also finishes checking videos that were still being made. Prices match the PC's Studio and Keo Cloud (tested). Tests: `tests/mobileCreate.test.ts`.
 
+- Pictures in chat (2026-11-28): add up to four photos (library or camera) to a message; Keo's AI sees the latest three picture messages; only picture names sync, never the phone's file locations. Tests: `tests/mobilePictures.test.ts`.
+- Files between phone and PC (2026-11-28): through the account's relay, in 512 KB pieces, checked whole (SHA-256) by Keo Cloud and again by the receiver, up to 25 MB a file and 100 MB waiting per account, deleted from Keo Cloud once received or after 24 hours (and when a device is removed). Phone → PC lands in the PC's Downloads\Keo (never overwriting; a note in the "From your phone" chat says where). PC → phone through Keo's new `phone.send_file` tool (consequential: it always asks first, on the PC or with the PIN on the phone). My PC tab: send a photo, video or document; save, put in the gallery or share what the PC sent. Tests: `cloud/test/remoteFiles.test.ts`, `tests/remoteFiles.test.ts`.
+
 Not done yet (next):
+- Continue with Google on the phone; richer PC progress (Studio exports, builds, background jobs).
 - Quick video edit (phone clips into a reel; needs Android's own video tool, Media3, in a native module), Share to Keo, pictures in chat.
 - An Expo account + project id (needed for push and for building the app), then a test build on a real phone.
 - Deploying: the owner runs `npx wrangler deploy` in `cloud/` and adds the `KEO_SYNC_KEY` secret when ready.

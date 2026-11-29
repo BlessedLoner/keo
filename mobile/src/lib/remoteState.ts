@@ -4,7 +4,7 @@ import type { RemoteEvent, RemoteSnapshot } from '../../../src/shared/remoteProt
  * The phone's copy of Keo Remote's state: the cloud's snapshot on connect, then each live event
  * applied on top. Pure (no React Native), so it is tested on its own.
  */
-export const EMPTY_SNAPSHOT: RemoteSnapshot = { devices: [], tasks: [], approvals: [], commands: [], activity: [], pinSet: false };
+export const EMPTY_SNAPSHOT: RemoteSnapshot = { devices: [], tasks: [], approvals: [], commands: [], activity: [], files: [], pinSet: false };
 
 const upsert = <T>(list: T[], item: T, key: (x: T) => string, newerFirst: (a: T, b: T) => number): T[] => {
   const k = key(item);
@@ -24,6 +24,8 @@ export function applyEvent(s: RemoteSnapshot, e: RemoteEvent): RemoteSnapshot {
       return { ...s, commands: upsert(s.commands, e.command, (c) => c.commandId, (a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200) };
     case 'activity':
       return s.activity.some((a) => a.id === e.activity.id) ? s : { ...s, activity: [e.activity, ...s.activity].slice(0, 200) };
+    case 'file':
+      return { ...s, files: upsert(s.files ?? [], e.file, (f) => f.transferId, (a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50) };
     case 'sync':
       return s;
   }

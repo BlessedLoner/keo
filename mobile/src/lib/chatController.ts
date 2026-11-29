@@ -14,8 +14,20 @@ export interface ChatControllerDeps {
   changed: (conversationId: string) => void;
   /** Send the new messages to the other devices. */
   synced?: () => void;
+  /** A picture kept on the phone, as a data URL for Keo's AI (null when it is gone). */
+  loadImage?: (uri: string) => Promise<string | null>;
   now?: () => number;
 }
+
+/** A picture sent with a message (kept on the phone; only its name syncs). */
+export interface Attachment {
+  kind: 'image';
+  name: string;
+  uri: string;
+}
+
+/** The latest messages with pictures whose pictures go to Keo's AI (older ones are described by the chat). */
+const PICTURE_MESSAGES = 3;
 
 export class ChatController {
   private readonly running = new Map<string, { controller: AbortController; messageId: string; text: string }>();
@@ -50,19 +62,20 @@ export class ChatController {
   }
 
   /** Sends `text` (in a new conversation when none is given); returns the conversation id. */
-  async send(conversationId: string | null, text: string, o: { voice?: boolean; onDone?: (m: PhoneMessage) => void } = {}): Promise<string> {
+  async send(conversationId: string | null, text: string, o: { voice?: boolean; onDone?: (m: PhoneMessage) => void; attachments?: Attachment[] } = {}): Promise<string> {
     const s = this.d.store;
     const words = text.trim();
-    if (!words) throw new Error('Write something first.');
+    const pics = (o.attachments ?? []).slice(0, 4);
+    if (!words && !pics.length) throw new Error('Write something first.');
     let conv = conversationId ? await s.conversation(conversationId) : null;
     if (conversationId && this.running.has(conversationId)) throw new Error('Keo is still answering. Wait, or press Stop.');
     const at = this.iso();
     if (!conv) {
-      conv = { id: newId(), title: titleFrom(words), projectId: null, createdAt: at, updatedAt: at };
+      conv = { id: newId(), title: titleFrom(words || 'Picture'), projectId: null, createdAt: at, updatedAt: at };
       await s.saveConversation(conv);
     }
     const id = conv.id;
-    await s.saveMessage({ id: newId(), conversationId: id, role: 'user', content: words, status: 'complete', createdAt: at, meta: { from: 'phone', ...(o.voice ? { spoken: true } : {}) } });
+    await s.saveMessage({ id: newId(), conversationId: id, role: 'user', content: words, status: 'complete', createdAt: at, meta: { from: 'phone', ...(o.voice ? { spoken: true } : {}), ...(pics.length ? { attachments: pics } : {}) } });
     const reply: PhoneMessage = { id: newId(), conversationId: id, role: 'assistant', content: '', status: 'streaming', createdAt: new Date(Date.parse(at) + 1).toISOString(), meta: { from: 'phone' } };
     await s.saveMessage(reply);
     await s.saveConversation({ ...conv, updatedAt: reply.createdAt });
@@ -77,6 +90,15 @@ export class ChatController {
   private async run(id: string, reply: PhoneMessage, controller: AbortController, voice: boolean): Promise<void> {
     const s = this.d.store;
     const history = (await s.messages(id)).filter((m) => m.id !== reply.id);
+    // The pictures of the latest few messages that have them go to Keo's AI as pictures.
+    const images: Record<string, string[]> = {};
+    if (this.d.loadImage) {
+      const withPics = history.filter((m) => m.role === 'user' && Array.isArray(m.meta.attachments) && (m.meta.attachments as Attachment[]).some((a) => a.kind === 'image' && a.uri)).slice(-PICTURE_MESSAGES);
+      for (const m of withPics) {
+        const urls = (await Promise.all((m.meta.attachments as Attachment[]).filter((a) => a.uri).map((a) => this.d.loadImage!(a.uri).catch(() => null)))).filter((u): u is string => !!u);
+        if (urls.length) images[m.id] = urls;
+      }
+    }
     let final: PhoneMessage;
     try {
       const r = await this.d.engine.reply(
@@ -87,7 +109,7 @@ export class ChatController {
           this.d.changed(id);
         },
         controller.signal,
-        { voice },
+        { voice, images },
       );
       final = { ...reply, content: r.text, status: 'complete', meta: { ...reply.meta, ...(r.steps.length ? { askedPc: r.steps.map((x) => ({ request: x.request.slice(0, 300), answer: x.answer.slice(0, 600) })) } : {}) } };
     } catch (e) {

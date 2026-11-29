@@ -1,4 +1,8 @@
+import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import { useState } from 'react';
+import type { RemoteFile } from '../../../src/shared/remoteProtocol';
+import { bytesOfFile, keepBytes, saveToGallery, share } from '../media';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { TERMINAL_REMOTE_TASK, type RemoteTask } from '../../../src/shared/remoteProtocol';
 import { primaryPc } from '../lib/remoteState';
@@ -93,6 +97,8 @@ export function MyPC() {
             </Glass>
           )}
 
+          <Files pcId={pc.id} pcName={pc.name} />
+
           <Button kind="ghost" danger label="Stop all work" onPress={stopAll} disabled={!pc.online && live.length === 0} />
         </ScrollView>
       </KeyboardAvoidingView>
@@ -123,6 +129,110 @@ function TaskRow({ t, onCancel }: { t: RemoteTask; onCancel?: () => void }) {
         </Text>
       )}
     </View>
+  );
+}
+
+/** Files: send a photo, video or document to the PC; keep, save or share what the PC sent. */
+function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
+  const { remote, client } = useKeo();
+  const [sending, setSending] = useState<{ name: string; done: number } | null>(null);
+  const [kept, setKept] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const files = (remote.snapshot.files ?? []).slice(0, 12);
+  const incoming = (f: RemoteFile) => f.fromDeviceId === pcId;
+
+  const send = async (pick: 'media' | 'document') => {
+    try {
+      let file: { uri: string; name: string; mime: string } | null = null;
+      if (pick === 'media') {
+        const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'], quality: 1 });
+        const a = r.canceled ? null : r.assets[0];
+        if (a) file = { uri: a.uri, name: a.fileName ?? (a.type === 'video' ? 'video.mp4' : 'photo.jpg'), mime: a.mimeType ?? (a.type === 'video' ? 'video/mp4' : 'image/jpeg') };
+      } else {
+        const r = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+        const a = r.canceled ? null : r.assets[0];
+        if (a) file = { uri: a.uri, name: a.name, mime: a.mimeType ?? 'application/octet-stream' };
+      }
+      if (!file) return;
+      setSending({ name: file.name, done: 0 });
+      const bytes = await bytesOfFile(file.uri);
+      await client.sendFile(pcId, { name: file.name, mime: file.mime, bytes }, (done) => setSending({ name: file!.name, done }));
+    } catch (e) {
+      Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(null);
+    }
+  };
+
+  const keep = async (f: RemoteFile) => {
+    setBusy(f.transferId);
+    try {
+      const bytes = await client.downloadFile(f);
+      const uri = await keepBytes(f.name, bytes);
+      setKept((k) => ({ ...k, [f.transferId]: uri }));
+      await client.fileReceived(f.transferId, 'Saved on the phone.');
+    } catch (e) {
+      Alert.alert('Not saved', e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Glass>
+      <Text style={type.label}>FILES</Text>
+      <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.sm }}>
+        <View style={{ flex: 1 }}>
+          <Button kind="ghost" label="Photo or video" disabled={!!sending} onPress={() => void send('media')} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Button kind="ghost" label="Document" disabled={!!sending} onPress={() => void send('document')} />
+        </View>
+      </View>
+      <Text style={[type.small, { marginTop: space.xs }]}>{sending ? `Sending “${sending.name}”… ${Math.round(sending.done * 100)}%` : `Goes to ${pcName}’s Downloads\\Keo folder. Up to 25 MB.`}</Text>
+      {files.map((f) => (
+        <View key={f.transferId} style={styles.item}>
+          <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={1}>
+            {incoming(f) ? '↓ ' : '↑ '}
+            {f.name}
+          </Text>
+          <Text style={type.small} numberOfLines={2}>
+            {incoming(f)
+              ? f.status === 'ready'
+                ? kept[f.transferId]
+                  ? 'Saved on the phone.'
+                  : 'From your PC — ready to save.'
+                : f.status === 'delivered'
+                  ? (f.note ?? 'Saved.')
+                  : f.status === 'expired'
+                    ? 'Expired (not saved within 24 hours).'
+                    : f.status === 'failed'
+                      ? (f.note ?? 'Failed.')
+                      : 'Your PC is sending it…'
+              : f.status === 'uploading'
+                ? 'Sending…'
+                : f.status === 'ready'
+                  ? 'Waiting for your PC to take it…'
+                  : f.status === 'delivered'
+                    ? (f.note ?? 'Your PC has it.')
+                    : f.status === 'expired'
+                      ? 'Expired: your PC did not take it within 24 hours.'
+                      : (f.note ?? 'Failed.')}
+          </Text>
+          {incoming(f) && f.status === 'ready' && !kept[f.transferId] && <Button label="Save" busy={busy === f.transferId} onPress={() => void keep(f)} />}
+          {kept[f.transferId] && (
+            <View style={{ flexDirection: 'row', gap: space.sm }}>
+              <View style={{ flex: 1 }}>
+                <Button label="To gallery" onPress={() => void saveToGallery(kept[f.transferId]!).then(() => Alert.alert('Saved to your gallery.')).catch((e) => Alert.alert('Not saved', String(e?.message ?? e)))} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button kind="ghost" label="Share" onPress={() => void share(kept[f.transferId]!).catch((e) => Alert.alert('Not shared', String(e?.message ?? e)))} />
+              </View>
+            </View>
+          )}
+        </View>
+      ))}
+    </Glass>
   );
 }
 

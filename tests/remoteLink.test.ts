@@ -113,6 +113,7 @@ class World {
       gatewayUrl: GATEWAY,
       device: { name: 'Home PC', platform: 'win32', appVersion: '1.24.0' },
       handledFile: path.join(this.dir, 'handled.json'),
+      filesDir: path.join(this.dir, 'Downloads', 'Keo'),
       agent: {
         send: (conversationId, text) => {
           this.sent.push({ conversationId, text });

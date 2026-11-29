@@ -1,7 +1,13 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import type { AgentEvent, Conversation, Message, Task } from '../../shared/domain';
 import {
+  FILE_CHUNK_BYTES,
+  FILE_MAX_BYTES,
   REMOTE_PROTOCOL,
+  type RemoteDevice,
+  type RemoteFile,
   type DesktopMessage,
   type RemoteCommand,
   type RemoteStatus,
@@ -67,6 +73,10 @@ export interface RemoteLinkDeps {
   changed?: () => void;
   /** Synced chats changed on another device: pull them now. */
   synced?: () => void;
+  /** Where files from the phone are saved (the user's Downloads\Keo). */
+  filesDir: string;
+  /** A file from the phone was saved here (Keo tells the user in a chat). */
+  fileReceived?: (file: { name: string; path: string; from: string }) => void;
 }
 
 const OPEN = 1;
@@ -95,6 +105,10 @@ export class RemoteLink {
   /** Approvals decided on the phone (step ids), so the PC does not withdraw them. */
   private readonly decidedOnPhone = new Set<string>();
   private handled: string[] = [];
+  /** The account's devices, as last seen (to find the phone to send a file to). */
+  private devices: RemoteDevice[] = [];
+  /** Files being downloaded now (not twice at once). */
+  private readonly fetching = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly d: RemoteLinkDeps) {
@@ -326,6 +340,11 @@ export class RemoteLink {
         return;
       case 'event':
         if (m.event.kind === 'sync') this.d.synced?.();
+        if (m.event.kind === 'device') {
+          const dev = m.event.device;
+          this.devices = [dev, ...this.devices.filter((x) => x.id !== dev.id)].filter((x) => !x.revokedAt);
+        }
+        if (m.event.kind === 'file') void this.incoming(m.event.file);
         return;
       case 'error':
         this.d.log.warn('remote.error', { code: m.code, message: m.message });
@@ -337,6 +356,8 @@ export class RemoteLink {
 
   /** After (re)connecting: the cloud's picture is brought up to date with what is true here. */
   private resync(snapshot: RemoteSnapshot): void {
+    this.devices = snapshot.devices;
+    for (const f of snapshot.files ?? []) void this.incoming(f);
     this.onPhone.clear();
     for (const a of snapshot.approvals) if (a.status === 'pending' && a.deviceId === this.credential()?.deviceId) this.onPhone.set(a.stepId, a.inputHash);
     this.sendStatus();
@@ -565,7 +586,94 @@ export class RemoteLink {
     this.d.log.info('remote.approval', { decision: m.decision, ok });
     this.send({ type: 'approval.outcome', approvalId: m.approvalId, ok, message });
   }
+  // -- files between the phone and this PC ----------------------------------------------------------
+
+  private async deviceHttp(op: string, init: RequestInit = {}): Promise<Response> {
+    await this.d.account.fresh();
+    const token = this.d.account.token();
+    const c = this.credential();
+    if (!token || !c) throw new Error('Keo Remote is not connected. Turn it on in Settings → Phone.');
+    let r: Response;
+    try {
+      r = await this.d.fetch(`${this.d.gatewayUrl}/remote/${op}`, { ...init, headers: { authorization: `Bearer ${token}`, 'x-keo-device': `${c.deviceId}.${c.secret}`, ...((init.headers as Record<string, string>) ?? {}) } });
+    } catch {
+      throw new Error('Keo could not reach Keo Cloud. Check your internet connection.');
+    }
+    if (!r.ok) {
+      const j = (await r.json().catch(() => ({}))) as { error?: { message?: string } };
+      throw new Error(j.error?.message ?? `Keo Cloud answered ${r.status}.`);
+    }
+    return r;
+  }
+
+  /** A file for this PC is ready: download it, check it, save it in Downloads\Keo, tell Keo Cloud it arrived. */
+  private async incoming(f: RemoteFile): Promise<void> {
+    const me = this.credential()?.deviceId;
+    if (!me || f.toDeviceId !== me || f.status !== 'ready' || this.fetching.has(f.transferId)) return;
+    this.fetching.add(f.transferId);
+    try {
+      const parts: Buffer[] = [];
+      for (let n = 0; n < f.chunks; n++) parts.push(Buffer.from(await (await this.deviceHttp(`files/${f.transferId}/${n}`)).arrayBuffer()));
+      const bytes = Buffer.concat(parts);
+      if (bytes.length !== f.size || crypto.createHash('sha256').update(bytes).digest('hex') !== f.sha256) throw new Error('The file arrived damaged.');
+      fs.mkdirSync(this.d.filesDir, { recursive: true });
+      const file = freeName(this.d.filesDir, f.name);
+      fs.writeFileSync(file, bytes);
+      await this.deviceHttp(`files/${f.transferId}/received`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: `Saved on the PC in ${file}` }) });
+      const from = this.devices.find((x) => x.id === f.fromDeviceId)?.name ?? 'your phone';
+      this.d.log.info('remote.file_received', { size: f.size });
+      this.d.fileReceived?.({ name: path.basename(file), path: file, from });
+    } catch (e) {
+      this.d.log.warn('remote.file_failed', { error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      this.fetching.delete(f.transferId);
+    }
+  }
+
+  /** The phone a file goes to: the one asked for, else the one online (or seen) most recently. */
+  phones(): RemoteDevice[] {
+    return this.devices.filter((x) => x.kind === 'phone' && !x.revokedAt).sort((a, b) => Number(b.online) - Number(a.online) || (b.lastSeenAt ?? '').localeCompare(a.lastSeenAt ?? ''));
+  }
+
+  /** Sends a file on this PC to the user's phone (through Keo Cloud, kept there until the phone takes it, at most 24 hours). */
+  async sendFile(file: string, phoneId?: string): Promise<{ name: string; size: number; phone: string }> {
+    if (!this.enabled || !this.connected) throw new Error('Keo Remote is not connected. Turn it on in Settings → Phone.');
+    const phone = phoneId ? this.phones().find((p) => p.id === phoneId) : this.phones()[0];
+    if (!phone) throw new Error('No phone is connected to this Keo account yet. Sign in to the Keo app on the phone first.');
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) throw new Error('That is not a file.');
+    if (stat.size > FILE_MAX_BYTES) throw new Error(`Files up to ${FILE_MAX_BYTES / 1024 / 1024} MB can be sent to the phone.`);
+    if (stat.size === 0) throw new Error('That file is empty.');
+    const bytes = fs.readFileSync(file);
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    const name = path.basename(file);
+    const created = (await (await this.deviceHttp('files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: phone.id, name, mime: mimeOf(name), size: bytes.length, sha256 }) })).json()) as RemoteFile;
+    for (let n = 0; n < created.chunks; n++) {
+      const piece = bytes.subarray(n * FILE_CHUNK_BYTES, Math.min(bytes.length, (n + 1) * FILE_CHUNK_BYTES));
+      await this.deviceHttp(`files/${created.transferId}/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(piece) });
+    }
+    await this.deviceHttp(`files/${created.transferId}/done`, { method: 'POST' });
+    this.d.log.info('remote.file_sent', { size: bytes.length });
+    return { name, size: bytes.length, phone: phone.name };
+  }
 }
+
+/** A name in `dir` that does not overwrite anything ("photo.jpg", then "photo (2).jpg"…). */
+function freeName(dir: string, name: string): string {
+  // Control characters are removed from file names on purpose.
+  // eslint-disable-next-line no-control-regex
+  const safe = name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '_').slice(0, 120) || 'file';
+  const ext = path.extname(safe);
+  const base = safe.slice(0, safe.length - ext.length);
+  for (let i = 1; i < 1000; i++) {
+    const p = path.join(dir, i === 1 ? safe : `${base} (${i})${ext}`);
+    if (!fs.existsSync(p)) return p;
+  }
+  return path.join(dir, `${base}-${Date.now()}${ext}`);
+}
+
+const MIME: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.pdf': 'application/pdf', '.txt': 'text/plain', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', '.zip': 'application/zip' };
+const mimeOf = (name: string) => MIME[path.extname(name).toLowerCase()] ?? 'application/octet-stream';
 
 function phaseWords(phase: string): string {
   return phase.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());

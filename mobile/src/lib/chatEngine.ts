@@ -59,14 +59,19 @@ interface ToolCall {
 export class ChatEngine {
   constructor(private readonly d: ChatEngineDeps) {}
 
-  async reply(history: PhoneMessage[], onText: (soFar: string) => void, signal: AbortSignal, o: { voice?: boolean } = {}): Promise<ReplyResult> {
+  /** `images`: pictures (data URLs) by message id, for the messages that have them (the latest few). */
+  async reply(history: PhoneMessage[], onText: (soFar: string) => void, signal: AbortSignal, o: { voice?: boolean; images?: Record<string, string[]> } = {}): Promise<ReplyResult> {
     const steps: ReplyResult['steps'] = [];
     const messages: Array<Record<string, unknown>> = [
       { role: 'system', content: systemPrompt(this.d.pcContext(), this.d.now?.() ?? new Date(), o.voice) },
       ...history
-        .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && m.status !== 'streaming')
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content.trim() || o.images?.[m.id]?.length) && m.status !== 'streaming')
         .slice(-30)
-        .map((m) => ({ role: m.role, content: m.content.slice(0, 12_000) })),
+        .map((m) => {
+          const pics = m.role === 'user' ? (o.images?.[m.id] ?? []) : [];
+          const text = m.content.slice(0, 12_000) || 'What do you see?';
+          return pics.length ? { role: m.role, content: [{ type: 'text', text }, ...pics.map((url) => ({ type: 'image_url', image_url: { url } }))] } : { role: m.role, content: text };
+        }),
     ];
     let shown = '';
     for (let round = 0; round < 4; round++) {

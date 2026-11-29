@@ -428,7 +428,7 @@ describe('Keo Cloud gateway', () => {
     const content = (w.upstream.at(-1)!.body.messages as Array<{ content: Array<Record<string, unknown>> }>)[0]!.content;
     expect(content[1]).toEqual({ type: 'input_audio', input_audio: { data: b64, format: 'aac' } });
     await w.settle();
-    expect(w.usage.get(`u-ana|${DAY}`)!.voice_seconds - before).toBe(2);
+    expect((w.usage.get(`u-ana|${DAY}`)?.voice_seconds ?? 0) - before).toBe(2);
   });
 
   it('listens for the meaning across accents, with the app’s context words', async () => {

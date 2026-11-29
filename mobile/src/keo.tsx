@@ -1,4 +1,5 @@
 import Constants from 'expo-constants';
+import * as Crypto from 'expo-crypto';
 import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -15,6 +16,7 @@ import { VoiceApi } from './lib/voice';
 import { CreateApi } from './lib/create';
 import { openChatStore } from './sqliteStore';
 import { streamPost } from './streamPost';
+import { imageDataUrl } from './media';
 
 /**
  * The app's shared state: the Keo account (secure storage), and Keo Remote's live view of the PC.
@@ -75,6 +77,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
       device: { name: (Device.deviceName || Device.modelName || 'My phone').slice(0, 60), platform: Platform.OS, appVersion: Constants.expoConfig?.version ?? '' },
       onView: setRemote,
       onSync: () => void chatRef.current?.sync.sync(),
+      sha256: async (bytes) => [...new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join(''),
     });
   }
   const client = clientRef.current;
@@ -131,7 +134,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
           return r.result ?? `The PC answered: ${r.status}.`;
         },
       });
-      const controller = new ChatController({ store, engine, changed: bump, synced: () => void sync.sync().then(bump) });
+      const controller = new ChatController({ store, engine, changed: bump, synced: () => void sync.sync().then(bump), loadImage: imageDataUrl });
       const services = { store, controller, sync, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
       chatRef.current = services;
       setChat(services);

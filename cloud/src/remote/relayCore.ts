@@ -12,6 +12,10 @@
 import {
   APPROVAL_TTL_MS,
   COMMAND_TTL_MS,
+  FILE_CHUNK_BYTES,
+  FILE_MAX_BYTES,
+  FILE_TTL_MS,
+  FILES_PENDING_MAX_BYTES,
   MAX_DEVICES,
   parseClientMessage,
   TERMINAL_REMOTE_TASK,
@@ -24,6 +28,7 @@ import {
   type RemoteCommand,
   type RemoteDevice,
   type RemoteEvent,
+  type RemoteFile,
   type RemoteSnapshot,
   type RemoteTask,
   type ServerMessage,
@@ -213,6 +218,10 @@ export class RelayCore {
         }
       }
       this.live.delete(s.id);
+      // Files to or from a removed device are deleted.
+      for (const f of await this.fileList()) {
+        if ((f.toDeviceId === s.id || f.fromDeviceId === s.id) && (f.status === 'uploading' || f.status === 'ready')) await this.dropFile(f, 'expired', 'The device was removed from your account.');
+      }
       // Instructions waiting for a removed PC never run.
       for (const c of await this.commandList()) {
         if (c.targetDeviceId === s.id && (c.status === 'queued' || c.status === 'delivered')) await this.setCommand({ ...c, status: 'rejected', result: 'The PC was removed from your account.', updatedAt: this.iso() });
@@ -435,6 +444,101 @@ export class RelayCore {
     return { type: 'approval.decision', approvalId: a.approvalId, stepId: a.stepId, inputHash: a.inputHash, decision: a.status === 'approved' ? 'approve' : 'deny', by: a.decidedBy ?? '' };
   }
 
+  // -- files between the phone and the PC ---------------------------------------------------
+
+  private async fileList(): Promise<RemoteFile[]> {
+    return [...(await this.store.list<RemoteFile>('file:')).values()];
+  }
+
+  private async setFile(f: RemoteFile): Promise<RemoteFile> {
+    await this.store.put(`file:${f.transferId}`, f);
+    await this.broadcast({ kind: 'file', file: f });
+    return f;
+  }
+
+  /** Deletes a file's bytes (its record stays, for the history). */
+  private async dropFile(f: RemoteFile, status: RemoteFile['status'], note: string | null): Promise<void> {
+    for (let n = 0; n < f.chunks; n++) await this.store.delete(`fc:${f.transferId}:${n}`);
+    await this.setFile({ ...f, status, note: note ?? f.note });
+  }
+
+  /** A device starts sending a file to another of the account's devices. */
+  async createFile(byId: string, bySecret: string, body: Record<string, unknown>): Promise<RemoteFile> {
+    const by = await this.authenticate(byId, bySecret);
+    const to = await this.store.get<StoredDevice>(`device:${String(body.to ?? '')}`);
+    if (!to || to.revokedAt || to.id === by.id) throw new RelayError(404, 'no_such_device', 'That device is not on your account.');
+    // Control characters are removed from file names on purpose.
+    // eslint-disable-next-line no-control-regex
+    const name = String(body.name ?? '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 120);
+    const size = Number(body.size);
+    const sha256 = String(body.sha256 ?? '').toLowerCase();
+    const mime = /^[\w.+-]+\/[\w.+-]+$/.test(String(body.mime ?? '')) ? String(body.mime) : 'application/octet-stream';
+    if (!name || !Number.isInteger(size) || size <= 0 || !/^[0-9a-f]{64}$/.test(sha256)) throw new RelayError(400, 'bad_request', 'Say the file’s name, size and SHA-256.');
+    if (size > FILE_MAX_BYTES) throw new RelayError(413, 'too_big', `Files can be up to ${FILE_MAX_BYTES / 1024 / 1024} MB.`);
+    const waiting = (await this.fileList()).filter((f) => f.status === 'uploading' || f.status === 'ready').reduce((t, f) => t + f.size, 0);
+    if (waiting + size > FILES_PENDING_MAX_BYTES) throw new RelayError(507, 'files_full', 'Too many files are waiting to be picked up. Open Keo on the other device first.');
+    const now = this.d.now();
+    return this.setFile({ transferId: crypto.randomUUID(), fromDeviceId: by.id, toDeviceId: to.id, name, mime, size, sha256, chunks: Math.ceil(size / FILE_CHUNK_BYTES), status: 'uploading', createdAt: this.iso(now), expiresAt: this.iso(now + FILE_TTL_MS), note: null });
+  }
+
+  async putChunk(byId: string, bySecret: string, transferId: string, n: number, bytes: Uint8Array): Promise<void> {
+    const by = await this.authenticate(byId, bySecret);
+    const f = await this.store.get<RemoteFile>(`file:${transferId}`);
+    if (!f || f.fromDeviceId !== by.id) throw new RelayError(404, 'not_found', 'No such file from this device.');
+    if (f.status !== 'uploading') throw new RelayError(409, 'not_uploading', 'This file is not being sent any more.');
+    if (!Number.isInteger(n) || n < 0 || n >= f.chunks) throw new RelayError(400, 'bad_chunk', 'No such piece of the file.');
+    const want = n === f.chunks - 1 ? f.size - n * FILE_CHUNK_BYTES : FILE_CHUNK_BYTES;
+    if (bytes.byteLength !== want) throw new RelayError(400, 'bad_chunk', `This piece should be ${want} bytes.`);
+    await this.store.put(`fc:${transferId}:${n}`, bytes);
+  }
+
+  /** The sender has sent every piece: it is checked (size and SHA-256) and the other device is told. */
+  async finishFile(byId: string, bySecret: string, transferId: string): Promise<RemoteFile> {
+    const by = await this.authenticate(byId, bySecret);
+    const f = await this.store.get<RemoteFile>(`file:${transferId}`);
+    if (!f || f.fromDeviceId !== by.id) throw new RelayError(404, 'not_found', 'No such file from this device.');
+    if (f.status !== 'uploading') return f;
+    const all = new Uint8Array(f.size);
+    let at = 0;
+    for (let n = 0; n < f.chunks; n++) {
+      const p = await this.store.get<Uint8Array>(`fc:${transferId}:${n}`);
+      if (!p) throw new RelayError(409, 'missing_chunk', `Piece ${n + 1} of ${f.chunks} has not arrived. Send it again.`);
+      all.set(new Uint8Array(p), at);
+      at += p.byteLength;
+    }
+    if ((await hex(all)) !== f.sha256) {
+      await this.dropFile(f, 'failed', 'The file arrived damaged. Send it again.');
+      throw new RelayError(422, 'damaged', 'The file arrived damaged. Send it again.');
+    }
+    const ready = await this.setFile({ ...f, status: 'ready' });
+    const to = await this.store.get<StoredDevice>(`device:${f.toDeviceId}`);
+    if (to?.kind === 'phone') await this.notify('answers', 'Your PC sent you a file', f.name, `keo://file/${f.transferId}`);
+    return ready;
+  }
+
+  async getChunk(byId: string, bySecret: string, transferId: string, n: number): Promise<Uint8Array<ArrayBuffer>> {
+    const by = await this.authenticate(byId, bySecret);
+    const f = await this.store.get<RemoteFile>(`file:${transferId}`);
+    if (!f || f.toDeviceId !== by.id) throw new RelayError(404, 'not_found', 'No such file for this device.');
+    if (f.status !== 'ready') throw new RelayError(409, 'not_ready', f.status === 'uploading' ? 'The file is still being sent.' : 'This file is no longer here.');
+    const p = await this.store.get<Uint8Array>(`fc:${transferId}:${n}`);
+    if (!p) throw new RelayError(404, 'not_found', 'No such piece of the file.');
+    return new Uint8Array(p);
+  }
+
+  /** The receiver has the file (checked on its side): Keo Cloud deletes its copy. */
+  async receivedFile(byId: string, bySecret: string, transferId: string, note: unknown): Promise<RemoteFile> {
+    const by = await this.authenticate(byId, bySecret);
+    const f = await this.store.get<RemoteFile>(`file:${transferId}`);
+    if (!f || f.toDeviceId !== by.id) throw new RelayError(404, 'not_found', 'No such file for this device.');
+    if (f.status !== 'ready') return f;
+    const why = typeof note === 'string' ? note.slice(0, 300) : null;
+    await this.dropFile(f, 'delivered', why);
+    const from = await this.store.get<StoredDevice>(`device:${f.fromDeviceId}`);
+    await this.activity({ kind: 'device', title: `${from?.kind === 'phone' ? 'Phone' : 'PC'} sent “${f.name}”`, detail: why, deviceId: f.toDeviceId, taskId: null });
+    return (await this.store.get<RemoteFile>(`file:${transferId}`))!;
+  }
+
   /** Synced chats changed: every connected device is told to pull. */
   async syncChanged(rev: number): Promise<void> {
     await this.broadcast({ kind: 'sync', rev });
@@ -443,13 +547,14 @@ export class RelayCore {
   // -- state ------------------------------------------------------------------
 
   async snapshot(): Promise<RemoteSnapshot> {
-    const [devices, tasks, approvals, commands, activity, pin] = await Promise.all([
+    const [devices, tasks, approvals, commands, activity, pin, files] = await Promise.all([
       this.devices(),
       this.store.list<RemoteTask>('task:'),
       this.approvalList(),
       this.commandList(),
       this.store.list<RemoteActivity>('act:'),
       this.store.get<PinRecord>('pin'),
+      this.fileList(),
     ]);
     return {
       devices: devices.filter((x) => !x.revokedAt).map((x) => this.view(x)),
@@ -457,6 +562,7 @@ export class RelayCore {
       approvals: approvals.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       commands: commands.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       activity: [...activity.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([, v]) => v),
+      files: files.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50),
       pinSet: !!pin,
     };
   }
@@ -476,6 +582,12 @@ export class RelayCore {
       const expired = await this.setCommand({ ...c, status: 'expired', result: c.status === 'queued' ? 'Your PC was offline for 24 hours, so this was not done.' : 'Your PC did not finish this within 24 hours.', updatedAt: this.iso(now) });
       await this.activity({ kind: 'command', title: `Expired: ${label(expired)}`, detail: expired.result, deviceId: c.targetDeviceId, taskId: c.taskId });
       await this.notify('failed', 'An instruction expired', label(expired), `keo://command/${c.commandId}`);
+    }
+    for (const f of await this.fileList()) {
+      if (f.status !== 'uploading' && f.status !== 'ready') continue;
+      const at = Date.parse(f.expiresAt);
+      if (at > now) soon(at);
+      else await this.dropFile(f, 'expired', f.status === 'ready' ? 'Not picked up within 24 hours.' : 'The upload did not finish.');
     }
     for (const a of await this.approvalList()) {
       if (a.status !== 'pending') continue;
@@ -575,6 +687,11 @@ export class RelayCore {
 
 const label = (c: RemoteCommand) => (c.kind === 'ask' ? (c.text ?? '').slice(0, 80) : c.kind === 'stop_all' ? 'Stop all work' : 'Cancel a task');
 const ref = (m: ClientMessage): string | null => (m.type === 'command.send' ? m.clientId : m.type === 'approval.decide' ? m.approvalId : null);
+
+async function hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function randomToken(bytes = 32): string {
   const b = new Uint8Array(bytes);

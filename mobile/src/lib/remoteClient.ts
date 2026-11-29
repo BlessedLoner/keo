@@ -1,5 +1,8 @@
 import {
   DEFAULT_PUSH_PREFS,
+  FILE_CHUNK_BYTES,
+  FILE_MAX_BYTES,
+  type RemoteFile,
   REMOTE_PROTOCOL,
   type PhoneMessage,
   type PushPrefs,
@@ -50,6 +53,8 @@ export interface RemoteClientDeps {
   /** Synced chats changed on another device. */
   onSync?: () => void;
   newId?: () => string;
+  /** SHA-256 of bytes, as hex (the phone's native hashing). */
+  sha256?: (bytes: Uint8Array) => Promise<string>;
 }
 
 const OPEN = 1;
@@ -293,6 +298,59 @@ export class RemoteClient {
 
   registerPush(token: string, prefs: PushPrefs = DEFAULT_PUSH_PREFS): boolean {
     return this.raw({ type: 'push.register', token, prefs });
+  }
+
+  // -- files between the phone and the PC ----------------------------------------------------
+
+  private async deviceHttp(op: string, init: RequestInit = {}): Promise<Response> {
+    const token = await this.d.auth.token();
+    if (!token) throw new Error('Sign in to your Keo account first.');
+    const c = await this.credential();
+    let r: Response;
+    try {
+      r = await this.d.fetch(`${this.d.gatewayUrl}/remote/${op}`, { ...init, headers: { authorization: `Bearer ${token}`, 'x-keo-device': `${c.deviceId}.${c.secret}`, ...((init.headers as Record<string, string>) ?? {}) } });
+    } catch {
+      throw new Error('Keo could not reach Keo Cloud. Check your internet connection.');
+    }
+    if (!r.ok) {
+      const j = (await r.json().catch(() => ({}))) as { error?: { message?: string } };
+      throw new Error(j.error?.message ?? `Keo Cloud answered ${r.status}.`);
+    }
+    return r;
+  }
+
+  /** Sends a file to the PC through Keo Cloud (it waits there until the PC takes it, at most 24 hours). */
+  async sendFile(pcId: string, file: { name: string; mime: string; bytes: Uint8Array }, progress?: (done: number) => void): Promise<RemoteFile> {
+    if (!this.d.sha256) throw new Error('This phone cannot check files.');
+    if (!file.bytes.byteLength) throw new Error('That file is empty.');
+    if (file.bytes.byteLength > FILE_MAX_BYTES) throw new Error(`Files up to ${FILE_MAX_BYTES / 1024 / 1024} MB can be sent to the PC.`);
+    const sha256 = await this.d.sha256(file.bytes);
+    const created = (await (await this.deviceHttp('files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: pcId, name: file.name, mime: file.mime, size: file.bytes.byteLength, sha256 }) })).json()) as RemoteFile;
+    for (let n = 0; n < created.chunks; n++) {
+      const piece = file.bytes.slice(n * FILE_CHUNK_BYTES, Math.min(file.bytes.byteLength, (n + 1) * FILE_CHUNK_BYTES));
+      await this.deviceHttp(`files/${created.transferId}/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: piece });
+      progress?.((n + 1) / created.chunks);
+    }
+    return (await (await this.deviceHttp(`files/${created.transferId}/done`, { method: 'POST' })).json()) as RemoteFile;
+  }
+
+  /** Downloads a file the PC sent (checked against its SHA-256), for the app to keep. */
+  async downloadFile(f: RemoteFile, progress?: (done: number) => void): Promise<Uint8Array> {
+    const all = new Uint8Array(f.size);
+    let at = 0;
+    for (let n = 0; n < f.chunks; n++) {
+      const piece = new Uint8Array(await (await this.deviceHttp(`files/${f.transferId}/${n}`)).arrayBuffer());
+      all.set(piece, at);
+      at += piece.byteLength;
+      progress?.((n + 1) / f.chunks);
+    }
+    if (at !== f.size || (this.d.sha256 && (await this.d.sha256(all)) !== f.sha256)) throw new Error('The file arrived damaged. Try again.');
+    return all;
+  }
+
+  /** Tells Keo Cloud the phone has the file (its copy there is deleted). */
+  async fileReceived(transferId: string, note: string): Promise<void> {
+    await this.deviceHttp(`files/${transferId}/received`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note }) });
   }
 
   private async http<T>(op: string, body?: unknown): Promise<T> {

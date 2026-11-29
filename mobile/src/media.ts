@@ -49,3 +49,33 @@ export function asReference(b64: string, mime: string | undefined): { data: stri
   const type = mime === 'image/png' || mime === 'image/webp' ? mime : 'image/jpeg';
   return { data: b64, type, dataUrl: `data:${type};base64,${b64}` };
 }
+
+/** A picture the user attached to a chat, copied into Keo's own folder (the picker's copy is temporary). */
+export async function keepAttachment(id: string, uri: string, mime: string | undefined): Promise<string> {
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+  const to = new File(folder(), `chat-${id}.${ext}`);
+  new File(uri).copy(to);
+  return to.uri;
+}
+
+/** A picture on the phone as a data URL for Keo's AI (null when it was deleted). */
+export async function imageDataUrl(uri: string): Promise<string | null> {
+  const f = new File(uri);
+  if (!f.exists) return null;
+  const type = uri.endsWith('.png') ? 'image/png' : uri.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
+  return `data:${type};base64,${await f.base64()}`;
+}
+
+/** A file the PC sent, kept in Keo's own folder on the phone; returns its address. */
+export async function keepBytes(name: string, bytes: Uint8Array): Promise<string> {
+  const safe = name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || 'file';
+  let f = new File(folder(), safe);
+  for (let i = 2; f.exists && i < 1000; i++) f = new File(folder(), safe.replace(/(\.[^.]*)?$/, ` (${i})$1`));
+  await f.write(bytes);
+  return f.uri;
+}
+
+/** The bytes of a file picked on the phone. */
+export async function bytesOfFile(uri: string): Promise<Uint8Array> {
+  return new File(uri).bytes();
+}

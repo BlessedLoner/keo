@@ -66,7 +66,7 @@ export async function handleRemote(req: Request, route: string, env: RemoteEnv, 
   if (!user) return fail(401, 'Your Keo sign-in has expired. Sign in again.', 'sign_in_expired', 'authentication_error');
   const op = sync ? route.slice('/v1/'.length) : route.slice('/v1/remote/'.length);
   if (op === 'connect' && !upgrade) return fail(426, 'Connect with a WebSocket.', 'upgrade_required');
-  const ok = sync || op === 'connect' || op === 'state' || op === 'devices' || op === 'pin' || /^devices\/[0-9a-f-]{36}\/(revoke|rename)$/.test(op);
+  const ok = sync || op === 'connect' || op === 'state' || op === 'devices' || op === 'pin' || /^devices\/[0-9a-f-]{36}\/(revoke|rename)$/.test(op) || op === 'files' || /^files\/[0-9a-f-]{36}\/(\d{1,4}|done|received)$/.test(op);
   if (!ok) return fail(404, 'No such Keo Remote route.', 'not_found');
   // The relay is reached only through here, with who it is for set by the Worker.
   const headers = new Headers(req.headers);
@@ -124,6 +124,23 @@ export class KeoRelay {
         const r = await (await this.chatStore(req)).push(await req.json().catch(() => null));
         if (r.applied) await this.core.syncChanged(r.rev);
         return json(200, r);
+      }
+      // Files: the device sending or receiving proves which one it is (x-keo-device: id.secret).
+      const f = /^files(?:\/([0-9a-f-]{36})\/(\d{1,4}|done|received))?$/.exec(op);
+      if (f) {
+        const dev = req.headers.get('x-keo-device') ?? '';
+        const dot = dev.indexOf('.');
+        const [id, secret] = dot > 0 ? [dev.slice(0, dot), dev.slice(dot + 1)] : ['', ''];
+        if (!f[1] && req.method === 'POST') return json(201, await this.core.createFile(id, secret, (await req.json().catch(() => ({}))) as Record<string, unknown>));
+        if (f[2] === 'done' && req.method === 'POST') return json(200, await this.core.finishFile(id, secret, f[1]!));
+        if (f[2] === 'received' && req.method === 'POST') return json(200, await this.core.receivedFile(id, secret, f[1]!, ((await req.json().catch(() => ({}))) as { note?: unknown }).note));
+        if (f[1] && /^\d+$/.test(f[2]!) && req.method === 'PUT') {
+          if (Number(req.headers.get('content-length') ?? 0) > 600 * 1024) return fail(413, 'That piece is too big.', 'too_large');
+          await this.core.putChunk(id, secret, f[1], Number(f[2]), new Uint8Array(await req.arrayBuffer()));
+          return json(200, { ok: true });
+        }
+        if (f[1] && /^\d+$/.test(f[2]!) && req.method === 'GET') return new Response(await this.core.getChunk(id, secret, f[1], Number(f[2])), { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' } });
+        return fail(405, 'That is not allowed here.', 'method_not_allowed');
       }
       const body = req.method === 'POST' ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {};
       if (op === 'devices' && req.method === 'POST') return json(201, await this.core.register(body as never));

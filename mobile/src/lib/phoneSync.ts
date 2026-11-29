@@ -70,7 +70,7 @@ export class PhoneSync {
         }
         if (m.status === 'streaming') continue;
         const content = m.content.length > SYNC_TEXT_MAX ? `${m.content.slice(0, SYNC_TEXT_MAX)}\n\n[The rest of this message is on the phone.]` : m.content;
-        changes.push({ kind: 'msg', id: m.id, conversationId: m.conversationId, updatedAt: now, role: m.role, content, status: m.status as 'complete', createdAt: m.createdAt, meta: m.meta });
+        changes.push({ kind: 'msg', id: m.id, conversationId: m.conversationId, updatedAt: now, role: m.role, content, status: m.status as 'complete', createdAt: m.createdAt, meta: syncMeta(m.meta) });
         sent.push(r);
       }
       if (!changes.length) return;
@@ -129,4 +129,13 @@ export class PhoneSync {
     if (!r.ok) throw new Error(j.error?.message ?? `Keo Cloud answered ${r.status}.`);
     return j;
   }
+}
+
+/** The part of a message's details other devices may see: never this phone's file locations. */
+export function syncMeta(meta: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of ['from', 'spoken', 'model', 'error'] as const) if (meta[k] !== undefined) out[k] = meta[k];
+  if (Array.isArray(meta.askedPc)) out.askedPc = meta.askedPc;
+  if (Array.isArray(meta.attachments)) out.attachments = (meta.attachments as Array<{ name?: unknown; kind?: unknown; size?: unknown }>).slice(0, 20).map((a) => ({ name: String(a.name ?? 'file').slice(0, 200), kind: a.kind === 'image' ? 'image' : 'file', ...(typeof a.size === 'number' ? { size: a.size } : {}) }));
+  return out;
 }

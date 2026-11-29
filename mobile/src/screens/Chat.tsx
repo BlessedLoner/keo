@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, Image, type ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { PhoneConversation, PhoneMessage } from '../lib/chatStore';
 import { useKeo } from '../keo';
@@ -8,6 +8,10 @@ import { color, font, radius, space, type } from '../theme';
 import { Empty, KeoFace, Screen } from '../ui';
 import { AccountButton } from './Account';
 import { Rich } from './Rich';
+import * as ImagePicker from 'expo-image-picker';
+import { newId } from '../lib/chatStore';
+import type { Attachment } from '../lib/chatController';
+import { keepAttachment } from '../media';
 import { Voice } from './Voice';
 
 /** Chat: the same conversations as the PC, and talking to Keo from the phone. */
@@ -70,6 +74,25 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
   const [msgs, setMsgs] = useState<PhoneMessage[]>([]);
   const [text, setText] = useState('');
   const [voice, setVoice] = useState(false);
+  const [pics, setPics] = useState<Attachment[]>([]);
+
+  const addPicture = () =>
+    Alert.alert('Add a picture', undefined, [
+      { text: 'Photo library', onPress: () => void pick('library') },
+      { text: 'Camera', onPress: () => void pick('camera') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  const pick = async (from: 'library' | 'camera') => {
+    try {
+      if (from === 'camera' && !(await ImagePicker.requestCameraPermissionsAsync()).granted) return Alert.alert('Camera not allowed', 'Allow Keo to use the camera in your phone’s settings.');
+      const r = from === 'camera' ? await ImagePicker.launchCameraAsync({ quality: 0.6 }) : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.6, allowsMultipleSelection: true, selectionLimit: 4 });
+      if (r.canceled) return;
+      const kept = await Promise.all(r.assets.slice(0, 4 - pics.length).map(async (a) => ({ kind: 'image' as const, name: a.fileName ?? 'picture.jpg', uri: await keepAttachment(newId(), a.uri, a.mimeType ?? undefined) })));
+      setPics((p) => [...p, ...kept].slice(0, 4));
+    } catch (e) {
+      Alert.alert('Not added', e instanceof Error ? e.message : String(e));
+    }
+  };
   const scroll = useRef<ScrollViewInstance>(null);
   const controller = chat!.controller;
   const live = id ? controller.live(id) : null;
@@ -89,13 +112,16 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
 
   const send = async () => {
     const words = text.trim();
-    if (!words) return;
+    if (!words && !pics.length) return;
+    const attached = pics;
     setText('');
+    setPics([]);
     try {
-      const cid = await controller.send(id, words);
+      const cid = await controller.send(id, words, { attachments: attached });
       if (!id) onCreated(cid);
     } catch (e) {
       setText(words);
+      setPics(attached);
       Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
     }
   };
@@ -122,13 +148,28 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
           <Bubble key={m.id} m={m} live={live?.messageId === m.id ? live.text : null} />
         ))}
       </ScrollView>
+      {pics.length > 0 && (
+        <View style={styles.tray}>
+          {pics.map((p, i) => (
+            <View key={p.uri}>
+              <Image source={{ uri: p.uri }} style={styles.trayImg} />
+              <Pressable accessibilityLabel="Remove picture" onPress={() => setPics((all) => all.filter((_, j) => j !== i))} style={styles.trayX} hitSlop={8}>
+                <Ionicons name="close" size={14} color={color.onChrome} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      )}
       <View style={[styles.composer, { paddingBottom: space.sm }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Add a picture" onPress={addPicture} disabled={pics.length >= 4} style={[styles.plus, pics.length >= 4 && { opacity: 0.4 }]}>
+          <Ionicons name="add" size={22} color={color.text} />
+        </Pressable>
         <TextInput style={styles.input} placeholder="Message Keo" placeholderTextColor={color.text3} value={text} onChangeText={setText} multiline maxLength={8000} />
         {id && controller.busy(id) ? (
           <Pressable accessibilityRole="button" accessibilityLabel="Stop" onPress={() => controller.stop(id)} style={styles.send}>
             <Ionicons name="stop" size={18} color={color.onChrome} />
           </Pressable>
-        ) : text.trim() ? (
+        ) : text.trim() || pics.length ? (
           <Pressable accessibilityRole="button" accessibilityLabel="Send" onPress={() => void send()} style={styles.send}>
             <Ionicons name="arrow-up" size={20} color={color.onChrome} />
           </Pressable>
@@ -152,12 +193,34 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
 }
 
 function Bubble({ m, live }: { m: PhoneMessage; live: string | null }) {
-  if (m.role === 'user')
+  if (m.role === 'user') {
+    const pics = ((m.meta.attachments as Attachment[] | undefined) ?? []).filter((a) => a.kind === 'image');
     return (
-      <View style={styles.user}>
-        <Text style={type.body}>{m.content}</Text>
+      <View style={{ alignSelf: 'flex-end', maxWidth: '85%', gap: space.xs, alignItems: 'flex-end' }}>
+        {pics.length > 0 && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, justifyContent: 'flex-end' }}>
+            {pics.map((p, i) =>
+              p.uri ? (
+                <Image key={i} source={{ uri: p.uri }} style={styles.sentImg} />
+              ) : (
+                <View key={i} style={[styles.sentImg, { alignItems: 'center', justifyContent: 'center', backgroundColor: color.glass2 }]}>
+                  <Ionicons name="image-outline" size={22} color={color.text3} />
+                  <Text style={[type.small, { fontSize: 10 }]} numberOfLines={1}>
+                    {p.name}
+                  </Text>
+                </View>
+              ),
+            )}
+          </View>
+        )}
+        {m.content ? (
+          <View style={styles.user}>
+            <Text style={type.body}>{m.content}</Text>
+          </View>
+        ) : null}
       </View>
     );
+  }
   if (m.role === 'note') return <Text style={[type.small, { textAlign: 'center' }]}>{m.content}</Text>;
   const text = live ?? m.content;
   const asked = (m.meta.askedPc as Array<{ request: string }> | undefined) ?? [];
@@ -178,7 +241,12 @@ const styles = StyleSheet.create({
   search: { height: 42, borderRadius: radius.pill, borderWidth: 1, borderColor: color.hair, backgroundColor: color.glass, color: color.text, paddingHorizontal: space.lg, fontFamily: font.regular, fontSize: 15, marginBottom: space.sm },
   row: { paddingVertical: space.md, paddingHorizontal: space.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.hair, gap: 2, borderRadius: radius.sm },
   head: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingBottom: space.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.hair },
-  user: { alignSelf: 'flex-end', maxWidth: '85%', backgroundColor: color.glass3, borderRadius: radius.md, borderBottomRightRadius: 6, paddingHorizontal: space.md, paddingVertical: space.sm },
+  tray: { flexDirection: 'row', gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm },
+  trayImg: { width: 56, height: 56, borderRadius: radius.sm },
+  trayX: { position: 'absolute', top: -6, right: -6, width: 20, height: 20, borderRadius: 10, backgroundColor: '#e8e9ec', alignItems: 'center', justifyContent: 'center' },
+  plus: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: color.hair2, alignItems: 'center', justifyContent: 'center' },
+  sentImg: { width: 120, height: 120, borderRadius: radius.md },
+  user: { alignSelf: 'flex-end', maxWidth: '100%', backgroundColor: color.glass3, borderRadius: radius.md, borderBottomRightRadius: 6, paddingHorizontal: space.md, paddingVertical: space.sm },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hair },
   input: { flex: 1, minHeight: 44, maxHeight: 140, borderRadius: 22, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass, color: color.text, paddingHorizontal: space.lg, paddingTop: 11, paddingBottom: 11, fontFamily: font.regular, fontSize: 15 },
   send: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#e8e9ec', alignItems: 'center', justifyContent: 'center' },

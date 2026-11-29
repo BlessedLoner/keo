@@ -51,7 +51,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Keo uses your photos when you pick one to create from.",
-          "cameraPermission": false,
+          "cameraPermission": "Keo uses the camera when you take a picture to send it.",
           "microphonePermission": false
         }
       ],

@@ -17,6 +17,31 @@ export const APPROVAL_TTL_MS = 10 * 60 * 1000;
 /** Most devices (PCs + phones) one account may have. */
 export const MAX_DEVICES = 10;
 
+/** Files between the phone and the PC: sent in pieces of this size, at most this big, kept this long. */
+export const FILE_CHUNK_BYTES = 512 * 1024;
+export const FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const FILE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Most bytes of files waiting for a device, per account. */
+export const FILES_PENDING_MAX_BYTES = 100 * 1024 * 1024;
+
+/** A file on its way between two of the account's devices (kept in Keo Cloud until it arrives, at most 24 hours). */
+export interface RemoteFile {
+  transferId: string;
+  fromDeviceId: string;
+  toDeviceId: string;
+  name: string;
+  mime: string;
+  size: number;
+  /** SHA-256 of the whole file (hex): checked when it is complete, and again by the receiver. */
+  sha256: string;
+  chunks: number;
+  status: 'uploading' | 'ready' | 'delivered' | 'expired' | 'failed';
+  createdAt: string;
+  expiresAt: string;
+  /** Where it was saved, or why it failed (from the receiver). */
+  note: string | null;
+}
+
 export type DeviceKind = 'desktop' | 'phone';
 
 export interface RemoteDevice {
@@ -148,6 +173,7 @@ export interface RemoteSnapshot {
   approvals: RemoteApproval[];
   commands: RemoteCommand[];
   activity: RemoteActivity[];
+  files: RemoteFile[];
   pinSet: boolean;
 }
 
@@ -182,6 +208,7 @@ export type RemoteEvent =
   | { kind: 'approval'; approval: RemoteApproval }
   | { kind: 'command'; command: RemoteCommand }
   | { kind: 'activity'; activity: RemoteActivity }
+  | { kind: 'file'; file: RemoteFile }
   /** Synced chats changed (up to `rev`): devices pull what is new. */
   | { kind: 'sync'; rev: number };
 
