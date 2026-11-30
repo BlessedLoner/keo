@@ -99,8 +99,12 @@ export interface LiveChatDeps {
   };
   /** WhatsApp and Telegram in the background (Keo's own web apps): live chats that need no screen. */
   backgrounds?: { whatsapp_bg?: ChatBackground; telegram_bg?: ChatBackground };
-  /** Where answer-everyone mode is kept across restarts. */
-  autoStore?: { load(): AutoAnswer | null; save(a: AutoAnswer | null): void };
+  /** Where answer-everyone mode is kept across restarts (one per place; older files hold a single one). */
+  autoStore?: { load(): AutoAnswer[] | AutoAnswer | null; save(a: AutoAnswer[]): void };
+  /** Answer-everyone cannot open chats (said once, in its conversation and as a notification). */
+  autoProblem?: (a: AutoAnswer, text: string) => void;
+  /** A stronger model for replies on sensitive topics (money, meetings, personal), or null to keep the usual one. */
+  strongModel?: () => string | null;
   /** Where running live chats are kept, so they carry on after Keo restarts (tests may omit it). */
   store?: { load(): LiveChatSession[] | null; save(sessions: LiveChatSession[]): void };
   /** Finds the WhatsApp window again after a restart (its handle may have changed). */
@@ -210,13 +214,14 @@ export class LiveChatService {
       n++;
     }
     if (n) this.changed();
-    // Answer-everyone mode carries on too (within its time).
+    // Answer-everyone carries on too (within its time), for every place it was on.
     try {
-      const a = this.d.autoStore?.load() ?? null;
-      if (a && Date.parse(a.endsAt) > this.now() && (a.channel === 'telegram' ? !!this.d.telegram : !!this.d.backgrounds?.[a.channel])) {
-        this.auto = a;
-        this.scheduleAuto(1000);
-        this.d.log.info('livechat.auto_restored', {});
+      const saved = this.d.autoStore?.load() ?? null;
+      for (const a of Array.isArray(saved) ? saved : saved ? [saved] : []) {
+        if (!a || Date.parse(a.endsAt) <= this.now() || !(a.channel === 'telegram' ? !!this.d.telegram : !!this.d.backgrounds?.[a.channel])) continue;
+        this.autos.set(a.channel, { ...a, problem: null });
+        this.scheduleAuto(a.channel, 1000);
+        this.d.log.info('livechat.auto_restored', { channel: a.channel });
       }
     } catch {
       /* not restored */
@@ -230,37 +235,69 @@ export class LiveChatService {
 
   // -- answer everyone -------------------------------------------------------
 
-  private auto: AutoAnswer | null = null;
-  private autoTimer: NodeJS.Timeout | null = null;
-  private autoBusy = false;
-  /** Background accounts: unread counts when answer-everyone was turned on (those messages are old). */
-  private autoBaseline = new Map<string, number>();
+  /** Answer-everyone, one per place (your Telegram bot, your WhatsApp, your Telegram): each runs on its own. */
+  private readonly autos = new Map<AutoAnswer['channel'], AutoAnswer>();
+  private readonly autoTimers = new Map<AutoAnswer['channel'], NodeJS.Timeout>();
+  private readonly autoBusy = new Set<AutoAnswer['channel']>();
+  /** Background accounts: unread counts when answer-everyone was turned on (those messages are old), per place. */
+  private readonly autoBaseline = new Map<AutoAnswer['channel'], Map<string, number>>();
+  /** Chats that could not be opened: tried again later, more slowly each time (never in a tight loop). */
+  private readonly autoFailures = new Map<string, { count: number; until: number }>();
 
   /** Answer-everyone on the user's own WhatsApp or Telegram (in the background): chats with new unread messages. */
   private async autoTickBackground(a: AutoAnswer): Promise<void> {
     const channel = a.channel as 'whatsapp_bg' | 'telegram_bg';
     const bg = this.d.backgrounds?.[channel];
     if (!bg) return;
+    const baseline = this.autoBaseline.get(channel) ?? new Map<string, number>();
+    this.autoBaseline.set(channel, baseline);
+    let opened = 0;
+    let failedAgain = 0;
+    let lastError = '';
     for (const u of await bg.unread()) {
-      if (!this.auto) break;
-      const base = this.autoBaseline.get(u.title) ?? 0;
+      if (this.autos.get(channel) !== a) break;
+      const base = baseline.get(u.title) ?? 0;
       // Fewer than before: the user read them; from now on any unread message is new.
       if (u.count <= base) {
-        if (u.count < base) this.autoBaseline.set(u.title, u.count);
+        if (u.count < base) baseline.set(u.title, u.count);
         continue;
       }
       if ([...this.live.values()].some((r) => r.s.channel === channel && normName(r.s.contact) === normName(u.title))) continue;
       if (this.count(channel) >= MAX_BACKGROUND) break;
-      this.autoBaseline.delete(u.title);
+      const key = `${channel}|${normName(u.title)}`;
+      const failed = this.autoFailures.get(key);
+      if (failed && failed.until > this.now()) continue;
       try {
         const minutes = Math.max(5, Math.round((Date.parse(a.endsAt) - this.now()) / 60_000));
         const s = await this.startBackground({ channel, contact: u.title, goal: a.goal, instructions: a.instructions, opening: null, maxMinutes: minutes, maxReplies: a.maxReplies, conversationId: a.conversationId });
         this.replyToLatest(s.id);
+        baseline.delete(u.title);
+        this.autoFailures.delete(key);
+        opened++;
         a.started++;
+        if (a.problem) a.problem = null;
         this.saveAuto();
+        this.changed();
         this.d.log.info('livechat.auto_chat', { sessionId: s.id, channel });
       } catch (e) {
-        this.d.log.warn('livechat.auto_chat_failed', { error: errorMessage(e).slice(0, 200) });
+        const error = errorMessage(e).slice(0, 200);
+        const count = (failed?.count ?? 0) + 1;
+        // 30 s, 1 min, 2 min… at most 15 min between tries of the same chat.
+        this.autoFailures.set(key, { count, until: this.now() + Math.min(15 * 60_000, 30_000 * 2 ** (count - 1)) });
+        if (count > 1) failedAgain++;
+        lastError = error;
+        if (count === 1) this.d.log.warn('livechat.auto_chat_failed', { channel, error });
+      }
+    }
+    // Chats keep failing and none opened: say so (once) instead of seeming to work.
+    if (failedAgain && !opened) {
+      const problem = `Keo could not open new chats on ${channelLabel(channel)} (${lastError.replace(/\.$/, '')}), so nobody is being answered there right now.`;
+      if (a.problem !== problem) {
+        a.problem = problem;
+        this.saveAuto();
+        this.changed();
+        this.d.log.warn('livechat.auto_problem', { channel });
+        this.d.autoProblem?.(a, problem);
       }
     }
   }
@@ -268,14 +305,21 @@ export class LiveChatService {
   /** Per chat: the newest message already handled (a chat that ended starts again only for a newer one). */
   private readonly autoSeen = new Map<string, number>();
 
-  autoStatus(): AutoAnswer | null {
-    return this.auto ? { ...this.auto, instructions: [...this.auto.instructions] } : null;
+  /** Answer-everyone for one place (or the first one running). */
+  autoStatus(channel?: AutoAnswer['channel']): AutoAnswer | null {
+    const a = channel ? this.autos.get(channel) : [...this.autos.values()][0];
+    return a ? { ...a, instructions: [...a.instructions] } : null;
+  }
+
+  /** Every place answer-everyone is on. */
+  autoAll(): AutoAnswer[] {
+    return [...this.autos.values()].map((a) => ({ ...a, instructions: [...a.instructions] }));
   }
 
   /**
-   * Answer everyone who messages the user's Telegram bot: each new private chat gets its own live
-   * chat (same rules: asks the user about money, meetings, personal matters…), answering from its
-   * latest message. Messages from before it was turned on are not answered.
+   * Answer everyone who messages one place: each new private chat gets its own live chat (same
+   * rules), answering from its latest message. Messages from before it was turned on are not
+   * answered. Other places keep running: WhatsApp and Telegram can both be on at once.
    */
   async startAuto(p: { channel?: AutoAnswer['channel']; goal: string; instructions: string[]; maxMinutes: number; maxReplies: number; conversationId: string | null }): Promise<AutoAnswer> {
     const channel = p.channel ?? 'telegram';
@@ -288,60 +332,72 @@ export class LiveChatService {
       const bg = this.d.backgrounds?.[channel];
       if (!bg) throw new KeoError('unavailable', `${channelLabel(channel)} is not available.`);
       // Chats unread right now are old news: only chats that get new messages from now on are answered.
-      this.autoBaseline = new Map((await bg.unread()).map((u) => [u.title, u.count]));
+      this.autoBaseline.set(channel, new Map((await bg.unread()).map((u) => [u.title, u.count])));
+      for (const k of [...this.autoFailures.keys()]) if (k.startsWith(`${channel}|`)) this.autoFailures.delete(k);
     }
-    this.auto = { channel, goal: p.goal, instructions: [...p.instructions], since: new Date(t).toISOString(), endsAt: new Date(t + p.maxMinutes * 60_000).toISOString(), maxReplies: p.maxReplies, conversationId: p.conversationId, started: 0 };
+    const a: AutoAnswer = { channel, goal: p.goal, instructions: [...p.instructions], since: new Date(t).toISOString(), endsAt: new Date(t + p.maxMinutes * 60_000).toISOString(), maxReplies: p.maxReplies, conversationId: p.conversationId, started: 0, problem: null };
+    this.autos.set(channel, a);
     this.d.audit.record({ kind: 'livechat', decision: 'auto_started', detail: { channel, maxMinutes: p.maxMinutes } });
     this.saveAuto();
     this.changed();
-    this.scheduleAuto(200);
-    return this.autoStatus()!;
+    this.scheduleAuto(channel, 200);
+    return this.autoStatus(channel)!;
   }
 
-  /** Turns answer-everyone off (chats already running keep going, each with its own Stop). */
-  stopAuto(reason = 'Turned off by you'): boolean {
-    if (!this.auto) return false;
-    this.auto = null;
-    if (this.autoTimer) clearTimeout(this.autoTimer);
-    this.autoTimer = null;
-    this.d.audit.record({ kind: 'livechat', decision: 'auto_stopped', detail: { reason } });
-    this.saveAuto();
-    this.changed();
-    return true;
+  /** Turns answer-everyone off for one place, or everywhere (chats already running keep going, each with its own Stop). */
+  stopAuto(reason = 'Turned off by you', channel?: AutoAnswer['channel']): boolean {
+    const which = channel ? [channel] : [...this.autos.keys()];
+    let stopped = false;
+    for (const c of which) {
+      if (!this.autos.delete(c)) continue;
+      const timer = this.autoTimers.get(c);
+      if (timer) clearTimeout(timer);
+      this.autoTimers.delete(c);
+      stopped = true;
+      this.d.audit.record({ kind: 'livechat', decision: 'auto_stopped', detail: { reason, channel: c } });
+    }
+    if (stopped) {
+      this.saveAuto();
+      this.changed();
+    }
+    return stopped;
   }
 
   private saveAuto(): void {
     try {
-      this.d.autoStore?.save(this.auto);
+      this.d.autoStore?.save([...this.autos.values()]);
     } catch {
       /* kept in memory */
     }
   }
 
-  private scheduleAuto(ms?: number): void {
-    if (!this.auto) return;
-    if (this.autoTimer) clearTimeout(this.autoTimer);
-    this.autoTimer = setTimeout(() => void this.autoTick(), ms ?? Math.max(1000, (this.d.pollMs ?? 1500) * 2));
-    this.autoTimer.unref?.();
+  private scheduleAuto(channel: AutoAnswer['channel'], ms?: number): void {
+    if (!this.autos.has(channel)) return;
+    const was = this.autoTimers.get(channel);
+    if (was) clearTimeout(was);
+    const timer = setTimeout(() => void this.autoTick(channel), ms ?? Math.max(1000, (this.d.pollMs ?? 1500) * 2));
+    timer.unref?.();
+    this.autoTimers.set(channel, timer);
   }
 
-  private async autoTick(): Promise<void> {
-    this.autoTimer = null;
-    const a = this.auto;
-    if (!a || this.autoBusy) return this.scheduleAuto();
+  private async autoTick(channel: AutoAnswer['channel']): Promise<void> {
+    this.autoTimers.delete(channel);
+    const a = this.autos.get(channel);
+    if (!a) return;
+    if (this.autoBusy.has(channel)) return this.scheduleAuto(channel);
     if (Date.parse(a.endsAt) <= this.now()) {
-      this.stopAuto('Time limit reached');
+      this.stopAuto('Time limit reached', channel);
       return;
     }
-    this.autoBusy = true;
-    if (a.channel !== 'telegram') {
+    this.autoBusy.add(channel);
+    if (channel !== 'telegram') {
       try {
         await this.autoTickBackground(a);
       } catch (e) {
-        this.d.log.warn('livechat.auto_read_failed', { error: errorMessage(e).slice(0, 200) });
+        this.d.log.warn('livechat.auto_read_failed', { channel, error: errorMessage(e).slice(0, 200) });
       } finally {
-        this.autoBusy = false;
-        this.scheduleAuto();
+        this.autoBusy.delete(channel);
+        this.scheduleAuto(channel);
       }
       return;
     }
@@ -351,7 +407,7 @@ export class LiveChatService {
       const latest = new Map<string, (typeof msgs)[number]>();
       for (const m of msgs) if (!latest.has(String(m.chatId))) latest.set(String(m.chatId), m);
       for (const [chatId, m] of latest) {
-        if (!this.auto) break;
+        if (this.autos.get(channel) !== a) break;
         if (m.id <= (this.autoSeen.get(chatId) ?? 0)) continue;
         if ([...this.live.values()].some((r) => r.s.channel === 'telegram' && r.s.telegramChatId === chatId)) continue;
         if (this.count('telegram') >= MAX_TELEGRAM) break;
@@ -370,8 +426,8 @@ export class LiveChatService {
     } catch (e) {
       this.d.log.warn('livechat.auto_read_failed', { error: errorMessage(e).slice(0, 200) });
     } finally {
-      this.autoBusy = false;
-      this.scheduleAuto();
+      this.autoBusy.delete(channel);
+      this.scheduleAuto(channel);
     }
   }
 
@@ -384,8 +440,9 @@ export class LiveChatService {
     return r ? this.copy(r.s) : (this.ended.find((s) => s.id === id) ?? null);
   }
 
-  activeFor(contact: string): LiveChatSession | null {
-    for (const r of this.live.values()) if (normName(r.s.contact) === normName(contact)) return this.copy(r.s);
+  /** The running live chat with this person (in one place when `channel` is given: the same name on WhatsApp and Telegram may be two chats). */
+  activeFor(contact: string, channel?: LiveChannel): LiveChatSession | null {
+    for (const r of this.live.values()) if (normName(r.s.contact) === normName(contact) && (!channel || (r.s.channel ?? 'whatsapp') === channel)) return this.copy(r.s);
     return null;
   }
 
@@ -534,7 +591,7 @@ export class LiveChatService {
     const bot = this.d.telegram;
     if (!bot) throw new KeoError('unavailable', 'Telegram is not connected: add your bot in Settings → Connected apps.');
     if (this.count('telegram') >= MAX_TELEGRAM) throw new KeoError('limit_reached', `At most ${MAX_TELEGRAM} Telegram live chats can run at once. Stop one first.`);
-    const existing = [...this.live.values()].find((r) => r.s.channel === 'telegram' && r.s.telegramChatId === p.chatId)?.s ?? this.activeFor(p.contact);
+    const existing = [...this.live.values()].find((r) => r.s.channel === 'telegram' && r.s.telegramChatId === p.chatId)?.s ?? this.activeFor(p.contact, 'telegram');
     if (existing) throw new KeoError('already_running', `A live chat with ${existing.contact} is already running (${existing.id}).`);
     const before = (await bot.recent()).filter((m) => String(m.chatId) === p.chatId);
     // The chat must be the person the user named: a bot only sees chats that messaged the bot itself.
@@ -601,7 +658,7 @@ export class LiveChatService {
     const wa = this.d.backgrounds?.[p.channel];
     if (!wa) throw new KeoError('unavailable', `${channelLabel(p.channel)} is not available.`);
     if (this.count(p.channel) >= MAX_BACKGROUND) throw new KeoError('limit_reached', `At most ${MAX_BACKGROUND} ${channelLabel(p.channel)} chats can run at once. Stop one first.`);
-    const existing = this.activeFor(p.contact);
+    const existing = this.activeFor(p.contact, p.channel);
     if (existing) throw new KeoError('already_running', `A live chat with ${existing.contact} is already running (${existing.id}).`);
     const o = await wa.openChat(p.contact);
     if (!o.opened) {
@@ -840,8 +897,8 @@ export class LiveChatService {
    */
   shutdown(): void {
     // Answer-everyone stays saved (it carries on at the next start); only its timer stops.
-    if (this.autoTimer) clearTimeout(this.autoTimer);
-    this.autoTimer = null;
+    for (const t of this.autoTimers.values()) clearTimeout(t);
+    this.autoTimers.clear();
     for (const r of this.live.values()) {
       r.ending = true;
       if (r.timer) clearTimeout(r.timer);
@@ -954,10 +1011,12 @@ export class LiveChatService {
     r.s.activity = 'Thinking about a reply';
     this.changed();
     const notes = r.answered ? await this.researchIfAsked(r, incoming) : null;
-    let decision = await this.decide(r, view, notes);
-    // "wait" is for a lone emoji / "ok" only; for a real message ask once more, requiring a reply.
-    if (decision?.action === 'wait' && hasRealText(incoming)) decision = (await this.decide(r, view, notes, true)) ?? decision;
     const topic = attentionTopic(incoming.join('\n'), st.liveChat.attentionTopics);
+    // Money, meetings, personal matters: the reply that speaks for the user is written by the stronger model.
+    const strong = topic ? (this.d.strongModel?.() ?? null) : null;
+    let decision = await this.decide(r, view, notes, false, strong);
+    // "wait" is for a lone emoji / "ok" only; for a real message ask once more, requiring a reply.
+    if (decision?.action === 'wait' && hasRealText(incoming)) decision = (await this.decide(r, view, notes, true, strong)) ?? decision;
     let d: Decision = decision ?? { action: 'ask_user', message: '', question: '', covered: false };
     // Built-in attention topics override the model unless the user settled them: by answering just
     // now, or (except identity, secrets and emergencies) through earlier guidance that covers them.
@@ -968,7 +1027,7 @@ export class LiveChatService {
     }
     if (autonomous && d.action === 'ask_user') {
       // Hands-free: never stop the conversation to ask; get a careful, non-committal reply instead.
-      const again = await this.decide(r, view, notes, true);
+      const again = await this.decide(r, view, notes, true, strong);
       d = again && again.action !== 'ask_user' ? again : { action: 'wait', message: '', question: '', covered: false, reason: 'no reply could be written without the user' };
     }
     if (d.board) this.d.board?.post(helperName(r.s), d.board);
@@ -1169,17 +1228,17 @@ export class LiveChatService {
     return this.d.settings().autonomy.level === 'hands_free';
   }
 
-  private async decide(r: Runtime, view: WaView, notes: string | null = null, mustReply = false): Promise<Decision | null> {
-    const first = await this.decideOnce(r, view, notes, mustReply);
+  private async decide(r: Runtime, view: WaView, notes: string | null = null, mustReply = false, model: string | null = null): Promise<Decision | null> {
+    const first = await this.decideOnce(r, view, notes, mustReply, model);
     if (first || r.abort.signal.aborted) return first;
     // An unreadable answer: ask the model once more instead of bothering the user.
     this.d.log.info('livechat.decision_retry', { sessionId: r.s.id });
-    return this.decideOnce(r, view, notes, mustReply);
+    return this.decideOnce(r, view, notes, mustReply, model);
   }
 
-  private async decideOnce(r: Runtime, view: WaView, notes: string | null, mustReply: boolean): Promise<Decision | null> {
+  private async decideOnce(r: Runtime, view: WaView, notes: string | null, mustReply: boolean, strongModel: string | null = null): Promise<Decision | null> {
     const provider = this.d.providers.active();
-    const model = provider.selectedModel();
+    const model = strongModel ?? provider.selectedModel();
     const recent = view.messages.slice(-24).map((m) => `${m.from === 'me' ? 'Me' : m.from === 'them' ? r.s.contact : 'Unknown'}: ${m.text}`);
     const system = liveChatPrompt(r.s, this.autonomous());
     const res = await provider.stream(
@@ -1349,6 +1408,7 @@ Rules:
 - Facts about the user (prices, availability, dates, places, plans, promises, personal details) come ONLY from the instructions above; never invent them and never agree to anything the user has not told you. If a good reply needs any of that, choose ask_user.
 - When the user tells you to explain something, answer a question, help with a problem or research something for ${s.contact}, you may use your own knowledge (and any web research provided) to write a correct, clear, friendly answer — WhatsApp length, plain text, short code snippets only if needed. Say so honestly if you are not sure.
 ${autonomous ? '' : `- If ${s.contact} asks whether they are talking to a bot, an AI or an assistant, choose ask_user. Never deny it and never claim to be human.`}
+- Match how ${s.contact} writes: playful and casual with "wassup bro", professional with "Good day sir/ma", in their language and slang (Pidgin, Yoruba, Igbo, Hausa, English…). You may joke, tease kindly, show excitement or emotion, and flirt lightly when ${s.contact} clearly does — always polite and respectful: never crude, sexual, pushy or mocking. A meeting, visit or call is not a date unless ${s.contact} makes it one, and a date or meeting is never agreed for the user (that is the user's decision).
 - Greetings and small talk ("hi", "hey how are you", "what's up", "good morning", "how was your day") are answered naturally and warmly as the user would ("I'm good, thanks! How about you?") — no need to ask. Keep it general: don't invent specific events, plans or facts.
 ${autonomous
   ? `- The user turned on hands-free: never stop to ask them. Answer everything yourself. When a reply would need facts or decisions only the user has (money, prices, payments, meetings, times, places, commitments, files, personal matters), reply politely WITHOUT committing to anything or inventing facts — e.g. "Let me check and get back to you on that" — and keep the conversation friendly. Never share codes, passwords or account numbers. If ${s.contact} asks whether they are talking to a bot, an AI or an assistant, answer honestly that an assistant (Keo) is replying for the user; never claim to be human. Do not use ask_user.`

@@ -145,8 +145,8 @@ function LiveChats() {
   const q = useInvoke('livechat:list', {}, { refreshOn: ['livechat:changed'], pollMs: 15000 });
   const autoQ = useInvoke('livechat:auto', {}, { refreshOn: ['livechat:changed'], pollMs: 15000 });
   const list = q.data ?? [];
-  const auto = autoQ.data ?? null;
-  if (!list.length && !auto) return null;
+  const autos = autoQ.data ?? [];
+  if (!list.length && !autos.length) return null;
   const running = list.filter((s) => s.status !== 'ended');
   const ended = list.filter((s) => s.status === 'ended').slice(0, 3);
   return (
@@ -161,8 +161,8 @@ function LiveChats() {
           </button>
         )}
       </div>
-      {auto && (
-        <div className="card livechat active">
+      {autos.map((auto) => (
+        <div key={auto.channel} className="card livechat active">
           <div className="row">
             <Icon name="chat" size={16} />
             <strong className="grow">Answering everyone on {auto.channel === 'telegram' ? 'your Telegram bot' : auto.channel === 'telegram_bg' ? 'your Telegram' : 'your WhatsApp'}</strong>
@@ -170,15 +170,20 @@ function LiveChats() {
             <span className="muted small">
               {auto.started} chat{auto.started === 1 ? '' : 's'} so far · until {new Date(auto.endsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             </span>
-            <button className="btn sm danger" onClick={() => void invoke('livechat:autoStop', {})}>
+            <button className="btn sm danger" onClick={() => void invoke('livechat:autoStop', { channel: auto.channel })}>
               Stop
             </button>
           </div>
           <div className="muted small" style={{ marginTop: 4 }}>
             Goal: {auto.goal}
           </div>
+          {auto.problem && (
+            <div className="small" style={{ marginTop: 4, color: 'var(--danger, #ff6b6b)' }}>
+              {auto.problem}
+            </div>
+          )}
         </div>
-      )}
+      ))}
       {[...running, ...ended].map((s) => (
         <LiveChatCard key={s.id} s={s} />
       ))}

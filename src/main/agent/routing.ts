@@ -34,6 +34,13 @@ const SEQUENCE = /\b(and then|then|after that|afterwards|once (that|it'?s|you'?r
 
 const LONG_TYPED = 280;
 
+/** Someone asking for guidance, advice or support: answered by the strongest model, whatever the length. */
+const GUIDANCE =
+  /\b(how (do|can|should|would) (i|we)|how to|help me|guide me|walk me through|what should i do|what do you think|advice|advise|i (can'?t|cannot|couldn'?t|could not) (get|find|create|open|sign|log|make|figure)|i'?m (stuck|trying to|confused|discouraged|worried|stressed|sad|lost)|i am (stuck|trying to|confused|discouraged|worried|stressed|sad|lost)|not working|doesn'?t work|keeps failing|error|sign(ed)? ?up|set ?up|verify|verification|account (for|on)|discourag\w*|depress\w*|anxious|overwhelm\w*|heartbroken|lonely|give up)\b/i;
+
+/** Does this message ask for guidance, advice or support (so it deserves the strongest model)? */
+export const wantsGuidance = (text: string): boolean => GUIDANCE.test(text);
+
 /** Work that always takes several tool calls (searching and reading, comparing, investigating). */
 const MANY_CALLS = /\b(research|investigate|compare|comparison|deep dive|step[- ]by[- ]step)\b/i;
 
@@ -58,6 +65,7 @@ export function chooseRoute(input: RouteInput): RouteDecision {
   if (input.images) return { route: 'strong', reason: 'picture' };
   if (/```|\b(function|const|def|class|import)\b.*[({=:]/.test(text)) return { route: 'strong', reason: 'code' };
   if (COMPLEX_WORK.test(text)) return { route: 'strong', reason: 'complex work' };
+  if (!input.voice && GUIDANCE.test(text)) return { route: 'strong', reason: 'guidance or advice' };
   const actions = new Set((text.match(ACTION) ?? []).map((v) => v.toLowerCase()));
   if (actions.size >= 2 && SEQUENCE.test(text)) return { route: 'strong', reason: 'multi-step task' };
   // Spoken transcripts run long without being complex, so length only counts for typed messages.

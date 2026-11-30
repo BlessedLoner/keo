@@ -544,7 +544,7 @@ export const invokeSchemas = {
   'grants:revokeAll': empty,
   'livechat:list': empty,
   'livechat:auto': empty,
-  'livechat:autoStop': empty,
+  'livechat:autoStop': z.object({ channel: z.enum(['telegram', 'whatsapp_bg', 'telegram_bg']).optional() }).strict(),
   'livechat:autoStart': z
     .object({ where: z.enum(['whatsapp', 'telegram', 'telegram_bot']), goal: z.string().trim().min(1).max(600), minutes: z.number().int().min(5).max(1440) })
     .strict(),
@@ -932,7 +932,7 @@ export interface InvokeOutputs {
   'grants:revokeAll': { revoked: number };
   'grants:approveAndGrant': Task;
   'livechat:list': LiveChatSession[];
-  'livechat:auto': AutoAnswer | null;
+  'livechat:auto': AutoAnswer[];
   'livechat:autoStop': { stopped: boolean };
   'livechat:autoStart': AutoAnswer;
   'chats:accounts': Array<{ app: 'whatsapp' | 'telegram'; status: 'not_linked' | 'linking' | 'loading' | 'ready'; phone: string | null; name: string | null; linkedAt: string | null }>;

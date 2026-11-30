@@ -75,7 +75,9 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
           ...(i.opening ? [`First message: “${i.opening}”`] : []),
           ...(i.replyToLatest ? ['Replies to their latest message right away.'] : []),
           `Keo reads new messages and replies for you — up to ${replies} replies over ${minutes} minutes, ending earlier after ${s.liveChat.quietMinutes} quiet minutes or when you say stop.`,
-          'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
+          s.autonomy.level === 'hands_free'
+            ? 'Hands-free is on: it never stops to ask you. On money, prices, payments, meetings, personal or urgent matters it replies carefully without agreeing to anything (“let me check and get back to you”) and tells you right away.'
+            : 'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
           `Keo types only after you have been idle for ${s.liveChat.idleSeconds} s, then gives your window back.`,
         ],
         dataExport: `Their messages are sent to ${d.activeProviderDestination()} to write replies.`,
@@ -162,7 +164,9 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
           ...(i.opening ? [`First message: “${i.opening}”`] : []),
           ...(i.replyToLatest ? ['Replies to their latest message right away.'] : []),
           `Keo reads new messages and replies from your bot — up to ${replies} replies over ${minutes} minutes, ending earlier after ${s.liveChat.quietMinutes} quiet minutes or when you say stop.`,
-          'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
+          s.autonomy.level === 'hands_free'
+            ? 'Hands-free is on: it never stops to ask you. On money, prices, payments, meetings, personal or urgent matters it replies carefully without agreeing to anything (“let me check and get back to you”) and tells you right away.'
+            : 'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
           'It needs no screen: your mouse and keyboard stay yours.',
         ],
         dataExport: `Their messages are sent to ${d.activeProviderDestination()} to write replies; replies go to Telegram.`,
@@ -285,7 +289,9 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
           ...(i.opening ? [`First message: “${i.opening}”`] : []),
           ...(i.replyToLatest ? ['Replies to their latest message right away.'] : []),
           `Keo reads new messages and replies for you — up to ${replies} replies over ${minutes} minutes, ending earlier after ${s.liveChat.quietMinutes} quiet minutes or when you say stop.`,
-          'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
+          s.autonomy.level === 'hands_free'
+            ? 'Hands-free is on: it never stops to ask you. On money, prices, payments, meetings, personal or urgent matters it replies carefully without agreeing to anything (“let me check and get back to you”) and tells you right away.'
+            : 'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
           'It needs no screen: your mouse and keyboard stay yours.',
         ],
         dataExport: `Their messages are sent to ${d.activeProviderDestination()} to write replies.`,
@@ -352,7 +358,9 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
           `Goal: ${i.goal}`,
           ...(i.instructions.length ? [`Your instructions: ${i.instructions.join(' · ')}`] : []),
           `For ${minutes} minutes, each person who writes gets their own live chat (up to ${i.where === 'telegram_bot' ? 10 : 5} at once), answering their latest message. Messages that were already waiting are left for you.`,
-          'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
+          s.autonomy.level === 'hands_free'
+            ? 'Hands-free is on: it never stops to ask you. On money, prices, payments, meetings, personal or urgent matters it replies carefully without agreeing to anything (“let me check and get back to you”) and tells you right away.'
+            : 'It pauses and asks you about money, prices, payments, meetings, personal or urgent matters, “are you a bot?”, and anything it is unsure about.',
           'It needs no screen: your mouse and keyboard stay yours.',
         ],
         dataExport: `Their messages are sent to ${d.activeProviderDestination()} to write replies.`,
@@ -361,8 +369,9 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
     auditView: (i) => ({ where: i.where, on: i.on, instructions: i.instructions.length }),
     async execute(i, ctx) {
       if (!i.on) {
-        const was = d.live.autoStatus();
-        d.live.stopAuto();
+        const channel = i.where === 'telegram_bot' ? 'telegram' : i.where === 'telegram' ? 'telegram_bg' : 'whatsapp_bg';
+        const was = d.live.autoStatus(channel);
+        d.live.stopAuto('Turned off by you', channel);
         return { on: false, where: i.where, endsAt: null, started: was?.started ?? 0 };
       }
       if (i.where === 'telegram_bot') {
@@ -496,5 +505,49 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
     },
   });
 
-  return [start, startTelegram, everyone, link, startBackground, answer, stop, sendNow, status] as AnyCapability[];
+  const inbox = defineCapability({
+    id: 'chat.background_inbox',
+    version: '1.0.0',
+    title: 'Check WhatsApp or Telegram in the background',
+    description:
+      'What is waiting on the user’s OWN WhatsApp or Telegram (Keo’s linked web version, no screen): private chats with unread messages and how many, the live chats running there (and whether one is waiting for the user), and whether "answer everyone" is on, until when, and any problem. Use it for "any new messages on WhatsApp?", "who messaged me?", "is answer everyone working?" — never look at the screen or open the WhatsApp app for that when it is linked.',
+    input: z.object({ app: App }).strict(),
+    output: z.object({
+      app: z.string(),
+      linked: z.boolean(),
+      unread: z.array(z.object({ chat: z.string(), messages: z.number() })),
+      liveChats: z.array(z.object({ contact: z.string(), status: z.string(), activity: z.string().nullable(), question: z.string().nullable() })),
+      answerEveryone: z.object({ on: z.boolean(), until: z.string().nullable(), chatsStarted: z.number(), problem: z.string().nullable() }),
+    }),
+    risk: 'read',
+    approval: 'never',
+    permissions: [],
+    consequential: false,
+    idempotent: true,
+    timeoutMs: 60000,
+    maxAttempts: 1,
+    modelVisible: true,
+    // Chat names are written by other people.
+    outputTrust: 'external',
+    category: 'context',
+    verificationPolicy: 'Read from the linked web app.',
+    unavailableReason: () => (d.backgrounds ? null : 'Chats in the background are not available.'),
+    autonomy: () => ({ tier: 'routine' as const }),
+    preview: (i) => ({ summary: `Check ${appLabel(i.app)} in the background`, target: `Keo’s own ${appLabel(i.app)} Web`, consequences: [], dataExport: null }),
+    auditView: (i) => ({ app: i.app }),
+    async execute(i) {
+      const bg = bgOf(i.app);
+      const channel = i.app === 'telegram' ? 'telegram_bg' : 'whatsapp_bg';
+      const linked = !!bg && (await bg.status()) !== 'not_linked';
+      const unread = linked ? (await bg!.unread()).map((u) => ({ chat: u.title, messages: u.count })) : [];
+      const liveChats = d.live
+        .list()
+        .filter((s) => s.channel === channel && s.status !== 'ended')
+        .map((s) => ({ contact: s.contact, status: s.status, activity: s.activity ?? null, question: s.question ?? null }));
+      const a = d.live.autoStatus(channel);
+      return { app: i.app, linked, unread, liveChats, answerEveryone: { on: !!a, until: a?.endsAt ?? null, chatsStarted: a?.started ?? 0, problem: a?.problem ?? null } };
+    },
+  });
+
+  return [start, startTelegram, everyone, link, startBackground, answer, stop, sendNow, status, inbox] as AnyCapability[];
 }

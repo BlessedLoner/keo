@@ -67,7 +67,7 @@ export function ChatAccounts() {
     if (ok) await act(`unlink:${app}`, () => invoke('chats:unlink', { app }), `${INFO[app].label} unlinked.`);
   };
 
-  const on = auto.data ?? null;
+  const on = auto.data ?? [];
 
   return (
     <div className="chat-accounts">
@@ -79,7 +79,7 @@ export function ChatAccounts() {
         const a = list.find((x) => x.app === app);
         const linked = !!a && (a.status === 'ready' || a.status === 'loading');
         const who = a ? [a.name, a.phone].filter(Boolean).join(' · ') : '';
-        const answering = on && on.channel === INFO[app].channel ? on : null;
+        const answering = on.find((x) => x.channel === INFO[app].channel) ?? null;
         return (
           <div key={app} className="connected-row">
             <div className="row" style={{ gap: 8 }}>
@@ -112,7 +112,7 @@ export function ChatAccounts() {
                     disabled={!!busy}
                     onChange={(e) => {
                       if (e.target.checked) setEditing(app);
-                      else void act(`auto:${app}`, () => invoke('livechat:autoStop', {}), 'Keo stopped answering everyone. Chats already running keep going.');
+                      else void act(`auto:${app}`, () => invoke('livechat:autoStop', { channel: INFO[app].channel }), 'Keo stopped answering everyone. Chats already running keep going.');
                     }}
                   />
                   <span className="small">
@@ -126,6 +126,7 @@ export function ChatAccounts() {
                   </span>
                 </label>
                 {answering && <p className="small muted">“{answering.goal}”</p>}
+                {answering?.problem && <p className="small" style={{ color: 'var(--danger, #ff6b6b)' }}>{answering.problem}</p>}
                 {editing === app && !answering && (
                   <div className="auto-setup">
                     <textarea className="input" rows={2} value={goal[app]} maxLength={600} onChange={(e) => setGoal({ ...goal, [app]: e.target.value })} />

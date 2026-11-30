@@ -536,6 +536,8 @@ export interface AutoAnswer {
   conversationId: string | null;
   /** How many chats it started so far. */
   started: number;
+  /** Why it is not answering right now (chats could not be opened), so nobody is told it works when it does not. */
+  problem?: string | null;
 }
 
 export interface NavigationGrant {

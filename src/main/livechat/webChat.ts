@@ -103,17 +103,30 @@ export const WHATSAPP_SITE: WebChatSite = {
   const h = main.querySelector('header span[dir="auto"][title]') || main.querySelector('header span[dir="auto"]');
   const header = h ? (h.getAttribute('title') || h.textContent || '').trim() : null;
   const rows = [...main.querySelectorAll('div[role="row"]')].slice(-40);
+  const box = main.getBoundingClientRect();
+  // WhatsApp changes its page: the user's own messages have been .message-out, then a "You:" label
+  // and a status ("Delivered", "Read"); a bubble's tail points its way; and they sit on the right.
+  const STATUS = /^\\s*(pending|sent|delivered|read|played)\\s*$/i;
   const messages = rows.map((r) => {
-    const from = r.querySelector('.message-out') ? 'me' : r.querySelector('.message-in') ? 'them' : 'unknown';
+    const labels = [...r.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label') || '');
+    const statusLabel = labels.find((l) => STATUS.test(l));
+    const bubble = r.querySelector('.copyable-text') || r.querySelector('span.selectable-text');
+    const b = bubble ? bubble.getBoundingClientRect() : null;
+    const side = b && b.width ? (b.left + b.width / 2 > box.left + box.width / 2 ? 'me' : 'them') : 'unknown';
+    const from = r.querySelector('.message-out') || labels.includes('You:') || statusLabel || r.querySelector('[data-icon="tail-out"]') ? 'me'
+      : r.querySelector('.message-in') || r.querySelector('[data-icon="tail-in"]') ? 'them'
+      : side;
     const el = r.querySelector('.copyable-text .selectable-text') || r.querySelector('span.selectable-text');
     const text = el ? textOf(el).replace(/\\s+/g, ' ').trim() : '';
     const icon = r.querySelector('[data-icon^="msg-"]');
-    return { from, text, status: icon ? icon.getAttribute('data-icon').replace('msg-', '') : null };
+    const status = statusLabel ? statusLabel.trim().toLowerCase() : icon ? icon.getAttribute('data-icon').replace('msg-', '') : null;
+    return { from, text, status };
   }).filter((m) => m.text);
   return { header, messages };
 })()`,
-  search: center('#side div[contenteditable="true"]'),
-  compose: center('#main footer div[contenteditable="true"]'),
+  // WhatsApp changes its page now and then: the search box has been a contenteditable div and an input.
+  search: center('#side div[contenteditable="true"], #side input[type="text"], #side [role="textbox"], [aria-label="Search input textbox"], input[aria-label*="Search" i], div[contenteditable="true"][data-tab="3"]'),
+  compose: center('#main footer div[contenteditable="true"], #main footer [role="textbox"], #main div[contenteditable="true"][data-tab="10"]'),
   chats: entries('#pane-side span[title]', '[role="listitem"], [role="row"]'),
   unread: `(() => {
   const out = [];
@@ -349,12 +362,22 @@ export class WebChat implements ChatBackground {
       const b = this.d.browser;
       const now = await this.readPage();
       if (headerMatches(now.header, contact)) return { opened: true, header: now.header, candidates: [] };
+      const want = normName(contact);
+      // A chat already in the list (an unread one is at the top): click it, no search needed.
+      const listed = (await b.evaluate<Array<{ title: string; x: number; y: number }>>(this.site.chats(want)).catch(() => [])).find((f) => normName(f.title) === want);
+      if (listed) {
+        await b.clickPoint(listed.x, listed.y);
+        for (let k = 0; k < 16; k++) {
+          await sleep(250);
+          const r = await this.readPage();
+          if (headerMatches(r.header, contact) || headerMatches(r.header, listed.title)) return { opened: true, header: r.header, candidates: [listed.title] };
+        }
+      }
       const box = await b.evaluate<{ x: number; y: number } | null>(this.site.search);
       if (!box) throw new KeoError('not_recognized', `Could not find ${this.site.appName}’s search box.`);
       await b.clickPoint(box.x, box.y);
       await b.press('ctrl+a');
       await b.insertText(contact);
-      const want = normName(contact);
       let found: Array<{ title: string; x: number; y: number }> = [];
       for (let k = 0; k < 20 && !signal?.aborted; k++) {
         await sleep(250);

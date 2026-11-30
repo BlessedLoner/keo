@@ -208,6 +208,66 @@ describe('WhatsApp in the background', () => {
     expect(h.services.live.autoStatus()).toBeNull();
   });
 
+  it('answers everyone on WhatsApp and Telegram at the same time; stopping one leaves the other on', async () => {
+    const { conv } = setup();
+    const wa = new FakeWaWeb();
+    const tg = new FakeWaWeb();
+    (h.services.live as unknown as { d: { backgrounds?: unknown } }).d.backgrounds = { whatsapp_bg: wa, telegram_bg: tg };
+    await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await h.services.live.startAuto({ channel: 'telegram_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    expect(h.services.live.autoAll().map((a) => a.channel).sort()).toEqual(['telegram_bg', 'whatsapp_bg']);
+    brain.push(JSON.stringify({ action: 'reply', message: 'Hi from WhatsApp!' }), JSON.stringify({ action: 'reply', message: 'Hi from Telegram!' }));
+    wa.chats['Ma Glo']!.push({ from: 'them', text: 'Hello?', status: null });
+    wa.unreadCounts['Ma Glo'] = 1;
+    await waitFor(() => wa.sent.length === 1, 8000);
+    tg.chats['Ma Glo']!.push({ from: 'them', text: 'Hello there?', status: null });
+    tg.unreadCounts['Ma Glo'] = 1;
+    await waitFor(() => tg.sent.length === 1, 8000);
+    expect(h.services.live.stopAuto('Turned off by you', 'telegram_bg')).toBe(true);
+    expect(h.services.live.autoAll().map((a) => a.channel)).toEqual(['whatsapp_bg']);
+    h.services.live.stopAll();
+    expect(h.services.live.autoAll()).toEqual([]);
+  });
+
+  it('when chats cannot be opened it tries again slowly (never in a loop) and says plainly that nobody is being answered', async () => {
+    const { wa, conv } = withWa();
+    let tries = 0;
+    wa.openChat = async () => {
+      tries++;
+      throw new Error('Could not find WhatsApp’s search box.');
+    };
+    let clock = Date.now();
+    (h.services.live as unknown as { now: () => number }).now = () => clock;
+    await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    wa.unreadCounts = { 'Ma Glo': 1 };
+    await waitFor(() => tries === 1, 5000);
+    // Many ticks later (no time passed): still one try, not one every few seconds.
+    await new Promise((r) => setTimeout(r, 300));
+    expect(tries).toBe(1);
+    expect(h.services.live.autoStatus('whatsapp_bg')?.problem ?? null).toBeNull();
+    // After the wait it tries again; failing twice, it tells the user instead of seeming to work.
+    clock += 31_000;
+    await waitFor(() => tries === 2, 5000);
+    await waitFor(() => !!h.services.live.autoStatus('whatsapp_bg')?.problem, 5000);
+    expect(h.services.live.autoStatus('whatsapp_bg')!.problem).toMatch(/could not open new chats on .*search box.*nobody is being answered/i);
+    expect(h.services.conversations.messages(conv.id).some((m) => m.content.startsWith('⚠️ **Answer everyone:**'))).toBe(true);
+    h.services.live.stopAll();
+  });
+
+  it('writes replies about meetings and money with the stronger model, matching the person’s tone but never agreeing to a date for the user', async () => {
+    const { wa, conv } = withWa();
+    (h.services.live as unknown as { d: { strongModel?: () => string | null } }).d.strongModel = () => 'strong-model';
+    brainCalls = [];
+    brain.push(JSON.stringify({ action: 'ask_user', question: 'Mum asks to meet. What should I say?' }));
+    await h.services.live.startBackground({ channel: 'whatsapp_bg', contact: 'Mum', goal: 'Keep Mum company', instructions: [], opening: null, maxMinutes: 30, maxReplies: 5, conversationId: conv.id });
+    wa.chats.Mum!.push({ from: 'them', text: 'Can we meet tomorrow at 5 at the mall?', status: null });
+    await waitFor(() => brainCalls.length >= 1, 5000);
+    expect(brainCalls[0]!.model).toBe('strong-model');
+    expect(brainCalls[0]!.system).toMatch(/flirt lightly when Mum clearly does — always polite and respectful/);
+    expect(brainCalls[0]!.system).toMatch(/a date or meeting is never agreed for the user/);
+    h.services.live.stopAll();
+  });
+
   it('a reply that does not show pauses (never sent twice); an unknown or unclear chat is refused', async () => {
     const { wa, conv } = withWa();
     const base = { channel: 'whatsapp_bg' as const, goal: 'Chat', instructions: [], opening: null, maxMinutes: 30, maxReplies: 5, conversationId: conv.id };

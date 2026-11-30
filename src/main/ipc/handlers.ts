@@ -1422,8 +1422,8 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       return { ok: true as const };
     },
     'livechat:list': () => s.live.list(),
-    'livechat:auto': () => s.live.autoStatus(),
-    'livechat:autoStop': () => ({ stopped: s.live.stopAuto() }),
+    'livechat:auto': () => s.live.autoAll(),
+    'livechat:autoStop': ({ channel }) => ({ stopped: s.live.stopAuto('Turned off by you', channel) }),
     // Turned on by the user in Settings → Connected apps (their own click is the approval).
     'livechat:autoStart': ({ where, goal, minutes }) => s.startAnswerEveryone(where, goal, minutes),
     'chats:accounts': () => s.chatAccounts(),

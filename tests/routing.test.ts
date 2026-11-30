@@ -134,3 +134,26 @@ describe('routed turns', () => {
     expect(models).toEqual(['keo-fast']);
   });
 });
+
+describe('Guidance, advice and support get the strongest model', () => {
+  it('routes “how do I…”, “I’m stuck”, advice and feelings to the strong model, everyday requests stay fast', async () => {
+    const { chooseRoute, wantsGuidance } = await import('../src/main/agent/routing');
+    const r = (text: string) => chooseRoute({ text, voice: false, images: false, openQuestion: false }).route;
+    expect(r('I signed up to Paystack but I can’t create a payments gateway account, how do I go about a USD account?')).toBe('strong');
+    expect(r('I’m discouraged, a guy said Keo has no value. What do you think?')).toBe('strong');
+    expect(r('How do I verify my business on Flutterwave?')).toBe('strong');
+    expect(r('open notepad')).toBe('fast');
+    expect(r('what time is it in Lagos?')).toBe('fast');
+    expect(r('thanks!')).toBe('fast');
+    expect(wantsGuidance('my laptop is not working after the update')).toBe(true);
+    expect(wantsGuidance('play some music')).toBe(false);
+  });
+
+  it('tells Keo to guide step by step from the service’s current help pages, and to answer feelings honestly', async () => {
+    const { SYSTEM_PROMPT } = await import('../src/main/agent/systemPrompt');
+    expect(SYSTEM_PROMPT).toMatch(/numbered steps with the exact place to go and the exact buttons, menus and fields/);
+    expect(SYSTEM_PROMPT).toMatch(/check its current steps first with web__search and its official help pages/);
+    expect(SYSTEM_PROMPT).toMatch(/never invent menu names/);
+    expect(SYSTEM_PROMPT).toMatch(/honest, balanced view/);
+  });
+});

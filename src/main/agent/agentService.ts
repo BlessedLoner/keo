@@ -117,6 +117,8 @@ export class AgentService {
    * on this provider (the Keo account's best model in its plan); null = keep the chosen model.
    */
   heavyModel: ((provider: ChatProvider, currentModel: string, text: string) => string | null) | null = null;
+  /** A stronger model for a thoughtful turn (advice, guidance, a long or complex request) when the provider has one (Keo Cloud: Keo Strong). */
+  thinkingModel: ((provider: ChatProvider, currentModel: string, text: string, o: { voice: boolean; images: boolean }) => string | null) | null = null;
   /** This turn is building something (a build already in this chat, or a request to make one). */
   isBuildWork: ((conversationId: string, text: string) => boolean) | null = null;
   /**
@@ -508,7 +510,23 @@ export class AgentService {
       } catch {
         heavyOn = false;
       }
-      let info = modelInfo(provider, model, !!route || heavyOn);
+      // Advice, guidance and complex requests: the stronger model (Keo Cloud has no separate smart routing).
+      let thinkingOn = false;
+      if (!heavyOn) {
+        try {
+          const strong = this.thinkingModel?.(provider, model, latestText, { voice: spokenTurn, images: !!pics.length }) ?? null;
+          if (strong && strong !== model) {
+            model = strong;
+            meta.model = model;
+            meta.route = 'strong';
+            thinkingOn = true;
+            this.log.info('agent.thinking_model', { providerId: provider.id, model }, correlationId);
+          }
+        } catch {
+          /* keep the usual model */
+        }
+      }
+      let info = modelInfo(provider, model, !!route || heavyOn || thinkingOn);
       // A build on Keo Best: say once per conversation that it uses the allowance about twice as fast.
       if (provider.id === 'keo' && model === 'keo-best' && !this.warnedBest.has(conversationId)) {
         let building = false;

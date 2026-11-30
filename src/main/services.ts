@@ -125,6 +125,7 @@ import { showcaseOps, type ShowcaseScene } from '../shared/studioShowcase';
 import { characterPicturePrompt, nearestAspect, type CharacterPictureJob } from '../shared/studioCharacterPictures';
 import { MotionBeatInput, motionPlanPrompt, transcriptForPlan, type MotionBeat, type MotionEditEnergy, type MotionEditLook } from '../shared/studioMotionEdit';
 import { RemoteLink, type WsLike } from './remote/remoteLink';
+import { chooseRoute } from './agent/routing';
 import { ChatSync } from './sync/chatSync';
 import { KEO_CLOUD } from '../shared/cloud';
 import { aiVideoCost, filmCost, parseShotPlan, SHOT_MODELS, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlan, type ShotModelId } from '../shared/studioAiVideo';
@@ -662,6 +663,18 @@ export class Services {
       log: this.log,
       conversations: this.conversations,
       alert: (session, text, kind) => this.liveChatAlert(session, text, kind),
+      autoProblem: (a, text) => {
+        if (a.conversationId && this.conversations.get(a.conversationId)) {
+          this.conversations.addMessage({ conversationId: a.conversationId, role: 'assistant', content: `⚠️ **Answer everyone:** ${text}`, status: 'complete' });
+          this.push('conversations:changed', { conversationId: a.conversationId });
+        }
+        if (this.settings.get().liveChat.notify) this.ui.notify('Answer everyone needs a look', text);
+      },
+      strongModel: () => {
+        const p = this.providers.active();
+        if (p.id !== 'keo') return null;
+        return this.account.models().some((m) => m.id === 'keo-strong') ? 'keo-strong' : null;
+      },
       telegram: { recent: (signal) => this.connected.telegram.recent(signal), send: (chatId, text, signal) => this.connected.telegram.send(chatId, text, signal) },
       board: this.board,
       backgrounds: this.backgrounds,
@@ -674,7 +687,7 @@ export class Services {
       },
       findWhatsApp: () => resolveWhatsApp(capDeps, undefined, getSettings()),
       autoStore: {
-        load: () => (fs.existsSync(autoFile) ? (JSON.parse(fs.readFileSync(autoFile, 'utf8')) as AutoAnswer | null) : null),
+        load: () => (fs.existsSync(autoFile) ? (JSON.parse(fs.readFileSync(autoFile, 'utf8')) as AutoAnswer[] | AutoAnswer | null) : null),
         save: (a) => {
           fs.writeFileSync(`${autoFile}.tmp`, JSON.stringify(a));
           fs.renameSync(`${autoFile}.tmp`, autoFile);
@@ -1231,6 +1244,13 @@ export class Services {
       const have = new Set(this.account.models().map((m) => m.id));
       if (have.has('keo-best') && wantsBestModel(text)) return 'keo-best';
       return have.has('keo-strong') && current !== 'keo-strong' ? 'keo-strong' : null;
+    };
+    // Keo Cloud: thoughtful turns (advice, guidance, complex or long requests, pictures) get Keo Strong;
+    // quick everyday requests stay on the user's model. A model the user picked themselves is kept.
+    this.agent.thinkingModel = (provider, current, text, o) => {
+      if (provider.id !== 'keo' || current !== 'keo-fast') return null;
+      if (chooseRoute({ text, voice: o.voice, images: o.images, openQuestion: false }).route !== 'strong') return null;
+      return this.account.models().some((m) => m.id === 'keo-strong') ? 'keo-strong' : null;
     };
     this.agent.isBuildWork = (conversationId, text) =>
       !!this.builds.forConversation(conversationId) ||
