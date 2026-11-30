@@ -125,6 +125,7 @@ import { showcaseOps, type ShowcaseScene } from '../shared/studioShowcase';
 import { characterPicturePrompt, nearestAspect, type CharacterPictureJob } from '../shared/studioCharacterPictures';
 import { MotionBeatInput, motionPlanPrompt, transcriptForPlan, type MotionBeat, type MotionEditEnergy, type MotionEditLook } from '../shared/studioMotionEdit';
 import { RemoteLink, type WsLike } from './remote/remoteLink';
+import { freeKeoProfile } from './web/freeProfile';
 import { chooseRoute } from './agent/routing';
 import { ChatSync } from './sync/chatSync';
 import { KEO_CLOUD } from '../shared/cloud';
@@ -328,14 +329,18 @@ export class Services {
       throw new KeoError('not_linked', `Link your ${where === 'telegram' ? 'Telegram' : 'WhatsApp'} first.`);
     }
     this.audit.record({ kind: 'livechat', decision: 'auto_from_settings', detail: { where, minutes } });
-    return this.live.startAuto({
+    return this.live
+      .startAuto({
       channel: where === 'telegram_bot' ? 'telegram' : where === 'telegram' ? 'telegram_bg' : 'whatsapp_bg',
       goal,
       instructions: [],
       maxMinutes: minutes,
       maxReplies: this.settings.get().liveChat.maxReplies,
       conversationId: null,
-    });
+    })
+      .catch((e: unknown) => {
+        throw e instanceof KeoError ? e : new KeoError('background_failed', e instanceof Error ? e.message : String(e));
+      });
   }
 
   /** WhatsApp and Telegram in the background (Keo's own web apps). */
@@ -601,6 +606,7 @@ export class Services {
           },
           headless: () => !visible,
           log: (event, detail) => this.log.info(event, detail),
+          freeProfile: d.cloudFetch ? undefined : freeKeoProfile,
         }),
         linkedFile: path.join(d.profile.userData, `${name}.linked`),
         profileDir: path.join(d.profile.userData, name),

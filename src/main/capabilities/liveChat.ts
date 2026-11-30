@@ -323,7 +323,7 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
     version: '1.0.0',
     title: 'Answer everyone who messages',
     description:
-      'Turn on (on: true) or off (on: false) "answer everyone": Keo starts a live chat for each person who messages from now on (private chats only), with the same rules as any live chat — it asks the user about money, meetings, personal matters and "are you a bot?". where: "whatsapp" = the user\'s own WhatsApp, "telegram" = the user\'s own Telegram (both in the background, linked once with chat__link_background), "telegram_bot" = people who message the user\'s Telegram bot. Use for "answer anyone who messages me on Telegram", "reply to everyone on WhatsApp while I work". Put the user\'s purpose in goal and their facts/rules in instructions, in their own words. Each chat shows with its own Stop; turning it off keeps running chats going.',
+      'Turn on (on: true) or off (on: false) "answer everyone": Keo starts a live chat for each person who messages from now on (private chats only), with the same rules as any live chat — it asks the user about money, meetings, personal matters and "are you a bot?". where: "whatsapp" = the user\'s own WhatsApp, "telegram" = the user\'s own Telegram (both in the background, linked once with chat__link_background), "telegram_bot" = people who message the user\'s Telegram bot. Use for "answer anyone who messages me on Telegram", "reply to everyone on WhatsApp while I work". Put the user\'s purpose in goal and their facts/rules in instructions, in their own words. Each chat shows with its own Stop; turning it off ends the chats it started.',
     input: z
       .object({
         where: z.enum(['whatsapp', 'telegram', 'telegram_bot']),
@@ -349,7 +349,7 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
     // Turning it off is always fine; turning it on answers people for the user.
     autonomy: (i) => (i.on ? { tier: 'important' as const, reason: `Keo will answer anyone who messages ${WHERE_LABEL[i.where]}.` } : { tier: 'routine' as const }),
     preview: (i, s) => {
-      if (!i.on) return { summary: 'Stop answering everyone', target: WHERE_LABEL[i.where], consequences: ['Chats already running keep going (each has its own Stop).'], dataExport: null };
+      if (!i.on) return { summary: 'Stop answering everyone', target: WHERE_LABEL[i.where], consequences: ['The chats it started end too.'], dataExport: null };
       const minutes = i.maxMinutes ?? s.liveChat.maxMinutes;
       return {
         summary: `Answer everyone who messages ${WHERE_LABEL[i.where]}`,

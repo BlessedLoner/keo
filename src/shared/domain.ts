@@ -495,6 +495,8 @@ export interface LiveChatLine {
 }
 export interface LiveChatSession {
   id: string;
+  /** Started by answer-everyone in this place: it ends when that is turned off. */
+  fromAuto?: 'telegram' | 'whatsapp_bg' | 'telegram_bg';
   contact: string;
   target: { hwnd: string; pid: number; processName: string };
   goal: string;

@@ -229,6 +229,42 @@ describe('WhatsApp in the background', () => {
     expect(h.services.live.autoAll()).toEqual([]);
   });
 
+  it('answers a new message even in a chat that has no unread badge (open in Keo’s WhatsApp, or read on the phone)', async () => {
+    const { wa, conv } = withWa();
+    // The chat list's latest message per chat; the open chat never shows an unread badge.
+    const list: Record<string, { sig: string; incoming: boolean }> = { Mum: { sig: 'Call me later', incoming: true }, 'Ma Glo': { sig: 'You: ok', incoming: false } };
+    (wa as unknown as { latest: () => Promise<Array<{ title: string; sig: string; incoming: boolean }>> }).latest = async () => Object.entries(list).map(([title, v]) => ({ title, ...v }));
+    brain.push(JSON.stringify({ action: 'reply', message: 'Hey! I am a bit busy, will get back to you soon.' }));
+    await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(wa.sent).toEqual([]); // what was there before is left for the user
+    // The user's own message in a chat is not something to answer.
+    list.Mum = { sig: 'You: hi', incoming: false };
+    await new Promise((r) => setTimeout(r, 200));
+    expect(wa.sent).toEqual([]);
+    // A new message from Ma Glo, no badge at all.
+    wa.chats['Ma Glo']!.push({ from: 'them', text: 'Are you around?', status: null });
+    list['Ma Glo'] = { sig: 'Are you around?', incoming: true };
+    await waitFor(() => wa.sent.length === 1, 8000);
+    expect(wa.sent[0]).toEqual({ to: 'Ma Glo', text: 'Hey! I am a bit busy, will get back to you soon.' });
+    h.services.live.stopAll();
+  });
+
+  it('turning answer-everyone off ends the chats it started, and leaves a chat the user started', async () => {
+    const { wa, conv } = withWa();
+    await h.services.live.startBackground({ channel: 'whatsapp_bg', contact: 'Mum', goal: 'Keep Mum company', instructions: [], opening: null, maxMinutes: 30, maxReplies: 5, conversationId: conv.id });
+    brain.push(JSON.stringify({ action: 'reply', message: 'Hi! Busy now, talk soon.' }));
+    await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    wa.chats['Ma Glo']!.push({ from: 'them', text: 'Hello?', status: null });
+    wa.unreadCounts['Ma Glo'] = 1;
+    await waitFor(() => h.services.live.list().some((x) => x.contact === 'Ma Glo' && x.status !== 'ended'), 8000);
+    expect(h.services.live.list().find((x) => x.contact === 'Ma Glo')!.fromAuto).toBe('whatsapp_bg');
+    h.services.live.stopAuto('Turned off by you', 'whatsapp_bg');
+    const running = h.services.live.list().filter((x) => x.status !== 'ended').map((x) => x.contact);
+    expect(running).toEqual(['Mum']);
+    h.services.live.stopAll();
+  });
+
   it('when chats cannot be opened it tries again slowly (never in a loop) and says plainly that nobody is being answered', async () => {
     const { wa, conv } = withWa();
     let tries = 0;

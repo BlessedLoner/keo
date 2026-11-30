@@ -112,7 +112,7 @@ export function ChatAccounts() {
                     disabled={!!busy}
                     onChange={(e) => {
                       if (e.target.checked) setEditing(app);
-                      else void act(`auto:${app}`, () => invoke('livechat:autoStop', { channel: INFO[app].channel }), 'Keo stopped answering everyone. Chats already running keep going.');
+                      else void act(`auto:${app}`, () => invoke('livechat:autoStop', { channel: INFO[app].channel }), 'Keo stopped answering everyone and ended the chats it had started.');
                     }}
                   />
                   <span className="small">

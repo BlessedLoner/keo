@@ -20,6 +20,12 @@ export interface ChatBackground {
   send(contact: string, text: string, signal?: AbortSignal): Promise<{ appears: boolean }>;
   /** Private chats with unread messages, from the chat list (for answer-everyone). */
   unread(): Promise<Array<{ title: string; count: number }>>;
+  /**
+   * Each private chat's latest message as the chat list shows it: a signature that changes with every
+   * new message, and whether that message came from the other person. New messages are found this way
+   * even in a chat that is open (it never gets an unread badge) or that the user already read.
+   */
+  latest?(): Promise<Array<{ title: string; sig: string; incoming: boolean }>>;
   /** The linked account (number and/or name), as remembered when it was linked; null when not linked. */
   account(): WebChatAccount | null;
   /** Signs Keo's copy out on this PC (its own data is removed). */
@@ -66,6 +72,8 @@ export interface WebChatSite {
   chats: (want: string) => string;
   /** Private chats with unread messages: [{ title, count }]. */
   unread: string;
+  /** Private chats' latest message: [{ title, sig, incoming }] (optional: apps without it use unread badges). */
+  latest?: string;
   /** The signed-in account: { phone, name } (either may be null). */
   account: string;
 }
@@ -137,6 +145,24 @@ export const WHATSAPP_SITE: WebChatSite = {
     if (row.querySelector('[data-icon="default-group"], [data-icon="group"]')) continue;
     const n = parseInt((badge.getAttribute('aria-label') || '').replace(/\\D+/g, ' '), 10);
     out.push({ title: (t.getAttribute('title') || '').trim(), count: n > 0 ? n : 1 });
+  }
+  return out;
+})()`,
+  latest: `(() => {
+  const MINE = /^\\s*(pending|sent|delivered|read|played)\\s*$/i;
+  const out = [];
+  for (const row of document.querySelectorAll('#pane-side [role="row"], #pane-side [role="listitem"]')) {
+    const t = row.querySelector('span[title]');
+    if (!t || row.querySelector('[data-icon="default-group"], [data-icon="group"]')) continue;
+    const labels = [...row.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label') || '');
+    const svgs = [...row.querySelectorAll('svg title')].map((e) => e.textContent || '');
+    const icons = [...row.querySelectorAll('[data-icon]')].map((e) => e.getAttribute('data-icon') || '');
+    // The user's own last message shows its ticks (Sent, Delivered, Read) or "You:".
+    const mine = labels.some((l) => MINE.test(l) || l === 'You:') || svgs.some((x) => /ic-(read|check|dblcheck|double-check|sent|delivered|pending|clock|time)/i.test(x)) || icons.some((x) => /^(msg|status)-(check|dblcheck|time)/.test(x));
+    const badge = row.querySelector('[aria-label*="unread message"]');
+    let sig = (row.innerText || '').replace(/\\s+/g, ' ').trim();
+    if (badge) sig = sig.replace((badge.textContent || '').trim(), '').trim();
+    out.push({ title: (t.getAttribute('title') || '').trim(), sig: sig.slice(0, 400), incoming: !mine });
   }
   return out;
 })()`,
@@ -224,6 +250,8 @@ const mineWith = (ms: WaMessage[], text: string) => ms.filter((m) => m.from === 
 export class WebChat implements ChatBackground {
   private queue: Promise<unknown> = Promise.resolve();
   private visible = false;
+  /** Closed for good: a check still under way must not start the browser again (it would hold the profile). */
+  private closed = false;
   readonly appName: string;
 
   constructor(
@@ -296,13 +324,14 @@ export class WebChat implements ChatBackground {
   /** Starts the web app (without a window once linked) and waits until the chats show. */
   private async ensure(): Promise<void> {
     const app = this.site.appName;
+    if (this.closed) throw new KeoError('closed', `${app} in the background was closed.`);
     if (!this.linked()) throw new KeoError('not_linked', `${app} in the background is not linked yet: ask the user to link it (Keo shows the QR code to scan with their phone).`);
     if (!this.d.browser.running()) {
       this.visible = false;
       this.d.setVisible(false);
       await this.d.browser.open(this.site.url, true);
     } else if (!(await this.d.browser.tabs()).some((t) => t.url.startsWith(new URL(this.site.url).origin))) await this.d.browser.open(this.site.url, false);
-    const until = Date.now() + (this.d.waitMs ?? 60_000);
+    const until = Date.now() + (this.d.waitMs ?? 180_000);
     for (;;) {
       const s = await this.state();
       if (s.ready) {
@@ -407,6 +436,14 @@ export class WebChat implements ChatBackground {
     });
   }
 
+  async latest(): Promise<Array<{ title: string; sig: string; incoming: boolean }>> {
+    if (!this.site.latest) return [];
+    return this.one(async () => {
+      await this.ensure();
+      return this.d.browser.evaluate<Array<{ title: string; sig: string; incoming: boolean }>>(this.site.latest!);
+    });
+  }
+
   async unread(): Promise<Array<{ title: string; count: number }>> {
     return this.one(async () => {
       await this.ensure();
@@ -452,7 +489,9 @@ export class WebChat implements ChatBackground {
     });
   }
 
+  /** Closes it for good (Keo shutting down or switching account): nothing reopens it afterwards. */
   async close(): Promise<void> {
+    this.closed = true;
     this.visible = false;
     await this.d.browser.close();
   }

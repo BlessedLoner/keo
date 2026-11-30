@@ -51,6 +51,11 @@ export interface KeoBrowserOptions {
   /** Without a window (tests, or WhatsApp running in the background); read at each start. */
   headless?: boolean | (() => boolean);
   log?: (event: string, detail: Record<string, unknown>) => void;
+  /**
+   * Closes a leftover browser of Keo's own still using this profile folder (from before Keo restarted
+   * or switched account), so this start can use it; true when one was closed. Never the user's browser.
+   */
+  freeProfile?: (dir: string) => Promise<boolean>;
 }
 
 /** A browser-side failure, with whether anything may have happened on the page. */
@@ -194,6 +199,18 @@ export class KeoBrowser {
   }
 
   private async start(): Promise<void> {
+    try {
+      await this.startOnce();
+    } catch (e) {
+      if (!(e instanceof WebError) || e.code !== 'browser_start_failed' || !this.o.freeProfile) throw e;
+      if (!(await this.o.freeProfile(this.o.profileDir()).catch(() => false))) throw e;
+      this.o.log?.('web.browser_profile_freed', {});
+      await new Promise((r) => setTimeout(r, 800));
+      await this.startOnce();
+    }
+  }
+
+  private async startOnce(): Promise<void> {
     const pick = this.o.pick();
     if (!pick) throw new WebError('no_browser', 'Neither Google Chrome nor Microsoft Edge is installed, so Keo cannot open its browser window.');
     const dir = this.o.profileDir();

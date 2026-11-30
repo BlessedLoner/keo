@@ -180,7 +180,15 @@ export class LiveChatService {
       return 0;
     }
     let n = 0;
+    let autosOn: string[];
+    try {
+      const a = this.d.autoStore?.load() ?? null;
+      autosOn = (Array.isArray(a) ? a : a ? [a] : []).filter((x) => x && Date.parse(x.endsAt) > this.now()).map((x) => x.channel);
+    } catch {
+      autosOn = [];
+    }
     for (const s of saved) {
+      if (s.fromAuto && !autosOn.includes(s.fromAuto)) continue;
       if (this.live.has(s.id) || this.count(s.channel ?? 'whatsapp') >= (s.channel === 'telegram' ? MAX_TELEGRAM : isBackground(s.channel) ? MAX_BACKGROUND : MAX_LIVE)) continue;
       if (Date.parse(s.endsAt) <= this.now()) continue;
       const telegram = s.channel === 'telegram';
@@ -241,6 +249,8 @@ export class LiveChatService {
   private readonly autoBusy = new Set<AutoAnswer['channel']>();
   /** Background accounts: unread counts when answer-everyone was turned on (those messages are old), per place. */
   private readonly autoBaseline = new Map<AutoAnswer['channel'], Map<string, number>>();
+  /** Each chat's latest message as last seen in the chat list (per place); null until the first look. */
+  private readonly autoLatest = new Map<AutoAnswer['channel'], Map<string, string> | null>();
   /** Chats that could not be opened: tried again later, more slowly each time (never in a tight loop). */
   private readonly autoFailures = new Map<string, { count: number; until: number }>();
 
@@ -254,14 +264,29 @@ export class LiveChatService {
     let opened = 0;
     let failedAgain = 0;
     let lastError = '';
+    // Chats with something new for Keo to answer: a new message from the other person in the chat list
+    // (found even when the chat is open or already read), or more unread messages than before.
+    const due = new Map<string, number>();
+    if (bg.latest) {
+      const now = await bg.latest();
+      const seen = this.autoLatest.get(channel) ?? null;
+      const next = new Map(now.map((c) => [c.title, c.sig]));
+      // The first look only learns what is there (old messages are left for the user).
+      if (seen) for (const c of now) if (c.incoming && seen.get(c.title) !== c.sig) due.set(c.title, 1);
+      this.autoLatest.set(channel, next);
+    }
     for (const u of await bg.unread()) {
-      if (this.autos.get(channel) !== a) break;
       const base = baseline.get(u.title) ?? 0;
       // Fewer than before: the user read them; from now on any unread message is new.
       if (u.count <= base) {
         if (u.count < base) baseline.set(u.title, u.count);
         continue;
       }
+      due.set(u.title, u.count);
+    }
+    for (const [title] of due) {
+      const u = { title };
+      if (this.autos.get(channel) !== a) break;
       if ([...this.live.values()].some((r) => r.s.channel === channel && normName(r.s.contact) === normName(u.title))) continue;
       if (this.count(channel) >= MAX_BACKGROUND) break;
       const key = `${channel}|${normName(u.title)}`;
@@ -270,6 +295,7 @@ export class LiveChatService {
       try {
         const minutes = Math.max(5, Math.round((Date.parse(a.endsAt) - this.now()) / 60_000));
         const s = await this.startBackground({ channel, contact: u.title, goal: a.goal, instructions: a.instructions, opening: null, maxMinutes: minutes, maxReplies: a.maxReplies, conversationId: a.conversationId });
+        this.markAuto(s.id, channel);
         this.replyToLatest(s.id);
         baseline.delete(u.title);
         this.autoFailures.delete(key);
@@ -286,6 +312,8 @@ export class LiveChatService {
         this.autoFailures.set(key, { count, until: this.now() + Math.min(15 * 60_000, 30_000 * 2 ** (count - 1)) });
         if (count > 1) failedAgain++;
         lastError = error;
+        // Not answered yet: it stays new for the next try (after the wait above).
+        this.autoLatest.get(channel)?.delete(u.title);
         if (count === 1) this.d.log.warn('livechat.auto_chat_failed', { channel, error });
       }
     }
@@ -333,6 +361,8 @@ export class LiveChatService {
       if (!bg) throw new KeoError('unavailable', `${channelLabel(channel)} is not available.`);
       // Chats unread right now are old news: only chats that get new messages from now on are answered.
       this.autoBaseline.set(channel, new Map((await bg.unread()).map((u) => [u.title, u.count])));
+      // What every chat shows now is old: only messages that arrive from now on are answered.
+      this.autoLatest.set(channel, bg.latest ? new Map((await bg.latest()).map((c) => [c.title, c.sig])) : null);
       for (const k of [...this.autoFailures.keys()]) if (k.startsWith(`${channel}|`)) this.autoFailures.delete(k);
     }
     const a: AutoAnswer = { channel, goal: p.goal, instructions: [...p.instructions], since: new Date(t).toISOString(), endsAt: new Date(t + p.maxMinutes * 60_000).toISOString(), maxReplies: p.maxReplies, conversationId: p.conversationId, started: 0, problem: null };
@@ -344,10 +374,19 @@ export class LiveChatService {
     return this.autoStatus(channel)!;
   }
 
-  /** Turns answer-everyone off for one place, or everywhere (chats already running keep going, each with its own Stop). */
+  private markAuto(sessionId: string, channel: AutoAnswer['channel']): void {
+    const r = this.live.get(sessionId);
+    if (r) {
+      r.s.fromAuto = channel;
+      this.changed();
+    }
+  }
+
+  /** Turns answer-everyone off for one place, or everywhere: the chats it started end too (chats the user started keep going). */
   stopAuto(reason = 'Turned off by you', channel?: AutoAnswer['channel']): boolean {
     const which = channel ? [channel] : [...this.autos.keys()];
     let stopped = false;
+    for (const r of [...this.live.values()]) if (r.s.fromAuto && which.includes(r.s.fromAuto)) this.stop(r.s.id, reason);
     for (const c of which) {
       if (!this.autos.delete(c)) continue;
       const timer = this.autoTimers.get(c);
@@ -415,6 +454,7 @@ export class LiveChatService {
         try {
           const minutes = Math.max(5, Math.round((Date.parse(a.endsAt) - this.now()) / 60_000));
           const s = await this.startTelegram({ chatId, contact: m.chat, goal: a.goal, instructions: a.instructions, opening: null, maxMinutes: minutes, maxReplies: a.maxReplies, conversationId: a.conversationId });
+          this.markAuto(s.id, channel);
           this.replyToLatest(s.id);
           a.started++;
           this.saveAuto();
