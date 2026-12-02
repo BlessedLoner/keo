@@ -540,6 +540,8 @@ export interface AutoAnswer {
   started: number;
   /** Why it is not answering right now (chats could not be opened), so nobody is told it works when it does not. */
   problem?: string | null;
+  /** Turned on, still loading the app in the background (it answers new messages once ready). */
+  starting?: boolean;
 }
 
 export interface NavigationGrant {

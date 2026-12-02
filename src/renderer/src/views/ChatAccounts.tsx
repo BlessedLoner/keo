@@ -3,6 +3,7 @@ import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
 import { errText, invoke } from '../lib/api';
 import { useInvoke } from '../lib/hooks';
+import { TelegramLogin } from './TelegramLogin';
 
 type App = 'whatsapp' | 'telegram';
 
@@ -11,7 +12,7 @@ const INFO: Record<App, { label: string; steps: string; channel: 'whatsapp_bg' |
   telegram: { label: 'Telegram', steps: 'On your phone: Telegram → Settings → Devices → Link Desktop Device, then scan the code in the window Keo opens.', channel: 'telegram_bg' },
 };
 
-const DEFAULT_GOAL = 'Reply for me: be friendly and short, and say I’ll get back to them for anything important.';
+const DEFAULT_GOAL = 'Chat for me like I would: match their energy, keep the conversation going, and only say I’ll get back to them when something needs my decision.';
 const LENGTHS = [
   { minutes: 60, label: '1 hour' },
   { minutes: 180, label: '3 hours' },
@@ -34,6 +35,7 @@ export function ChatAccounts() {
   const [goal, setGoal] = useState<Record<App, string>>({ whatsapp: DEFAULT_GOAL, telegram: DEFAULT_GOAL });
   const [minutes, setMinutes] = useState<Record<App, number>>({ whatsapp: 180, telegram: 180 });
   const [editing, setEditing] = useState<App | null>(null);
+  const [tgLogin, setTgLogin] = useState(false);
   const list = accounts.data ?? [];
   const linking = list.some((a) => a.status === 'linking');
 
@@ -102,7 +104,26 @@ export function ChatAccounts() {
               )}
             </div>
             {a?.status === 'linking' && <p className="small muted">{INFO[app].steps}</p>}
-            {!linked && a?.status !== 'linking' && <p className="small muted">{INFO[app].steps.replace('then scan the code in the window Keo opens.', 'after you click Link.')}</p>}
+            {!linked && a?.status !== 'linking' && !(app === 'telegram' && tgLogin) && <p className="small muted">{INFO[app].steps.replace('then scan the code in the window Keo opens.', 'after you click Link.')}</p>}
+            {app === 'telegram' && !a?.official && a?.status !== 'linking' && !tgLogin && (
+              <p className="small muted">
+                {linked ? 'Faster and steadier: ' : 'Or, recommended: '}
+                <a href="#" onClick={(e) => (e.preventDefault(), setTgLogin(true))}>
+                  sign in with Telegram’s official login
+                </a>{' '}
+                (a code sent to your Telegram, once) — no hidden browser page.
+              </p>
+            )}
+            {app === 'telegram' && a?.official && <p className="small muted">Signed in with Telegram’s official login.</p>}
+            {app === 'telegram' && tgLogin && (
+              <TelegramLogin
+                onDone={() => {
+                  setTgLogin(false);
+                  accounts.refresh();
+                }}
+                onCancel={() => setTgLogin(false)}
+              />
+            )}
             {linked && (
               <div className="auto-answer">
                 <label className="toggle">
@@ -126,6 +147,7 @@ export function ChatAccounts() {
                   </span>
                 </label>
                 {answering && <p className="small muted">“{answering.goal}”</p>}
+                {answering?.starting && !answering.problem && <p className="small muted">Getting {INFO[app].label} ready in the background… new messages are answered as soon as it has loaded.</p>}
                 {answering?.problem && <p className="small" style={{ color: 'var(--danger, #ff6b6b)' }}>{answering.problem}</p>}
                 {editing === app && !answering && (
                   <div className="auto-setup">

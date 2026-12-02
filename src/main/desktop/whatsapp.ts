@@ -20,6 +20,10 @@ export interface WaMessage {
   from: 'me' | 'them' | 'unknown';
   text: string;
   status: string | null;
+  /** The app's own id for the message, when it gives one (exact: never read as new twice). */
+  id?: string;
+  /** When it was sent (ms), when the app says. */
+  at?: number;
   /** The message row (used to read text a web page hides from the control view). */
   row?: UiaNodeRaw;
 }
@@ -88,10 +92,15 @@ export function headerMatches(header: string | null, contact: string): boolean {
   return sameChat(cleanHeader(header), contact);
 }
 
-/** Same chat name, normalised; "Name (You)" — your own chat — also matches "Name". */
+/**
+ * Same chat name, normalised; "Name (You)" — your own chat — also matches "Name". Spaces do not count:
+ * an emoji or flag in a name (drawn as a picture in WhatsApp's header) or a phone number's grouping
+ * must not make the same chat look different.
+ */
 export function sameChat(a: string, b: string): boolean {
   const bare = (s: string) => normName(s.replace(/\s*\(you\)\s*$/i, ''));
-  return normName(a) === normName(b) || bare(a) === bare(b);
+  const tight = (s: string) => bare(s).replace(/\s+/g, '');
+  return normName(a) === normName(b) || bare(a) === bare(b) || (tight(a).length > 0 && tight(a) === tight(b));
 }
 
 const GENERIC_HEADER = /^(search|menu|more options|new chat|profile details|contact info|end icon button|start icon button|read more|voice message|emojis, gifs, stickers|disappearing messages|encrypted|click here for contact info|video call|voice call|call|chats|status|channels|communities|settings|profile|get the app|attach|emoji|archived|filter|unread|all|groups|favourites|favorites|whatsapp|back|close|search\.\.\.|search messages?)$/i;

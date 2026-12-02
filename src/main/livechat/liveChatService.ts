@@ -125,6 +125,14 @@ interface Runtime {
    * latest unanswered messages as new (after the user's answer / "reply").
    */
   handled: Map<string, number> | null;
+  /** Message ids already handled (when the app gives ids: exact, unlike counting by content). */
+  seenIds?: Set<string>;
+  /** Message ids already written into the transcript. */
+  linedIds?: Set<string>;
+  /** The ids of the messages the last newIncoming returned. */
+  incomingIds?: string[];
+  /** Started by answer-everyone: messages sent before this (ms) are old news, never answered. */
+  notBefore?: number;
   pending: { sig: string; since: number; texts: string[] } | null;
   lastActivity: number;
   lastSend: number;
@@ -139,6 +147,18 @@ interface Runtime {
   reportSend: boolean;
   /** Telegram: the chat so far (as read from the bot), message ids already seen, and the contact's unanswered messages. */
   tg?: { history: WaMessage[]; seen: Set<number>; unanswered: string[]; lastIn: number };
+  /** Background chats: something happened (a new message, the user's answer…): the inbox worker gives it a turn soon. */
+  due?: boolean;
+}
+
+type BgChannel = 'whatsapp_bg' | 'telegram_bg';
+
+/** How a background app's inbox worker is doing, for the user and for Keo. */
+export interface InboxHealth {
+  running: boolean;
+  lastCheckAt: string | null;
+  lastError: string | null;
+  chats: number;
 }
 
 const MAX_TRANSCRIPT = 60;
@@ -227,7 +247,7 @@ export class LiveChatService {
       const saved = this.d.autoStore?.load() ?? null;
       for (const a of Array.isArray(saved) ? saved : saved ? [saved] : []) {
         if (!a || Date.parse(a.endsAt) <= this.now() || !(a.channel === 'telegram' ? !!this.d.telegram : !!this.d.backgrounds?.[a.channel])) continue;
-        this.autos.set(a.channel, { ...a, problem: null });
+        this.autos.set(a.channel, { ...a, problem: null, starting: false });
         this.scheduleAuto(a.channel, 1000);
         this.d.log.info('livechat.auto_restored', { channel: a.channel });
       }
@@ -253,12 +273,28 @@ export class LiveChatService {
   private readonly autoLatest = new Map<AutoAnswer['channel'], Map<string, string> | null>();
   /** Chats that could not be opened: tried again later, more slowly each time (never in a tight loop). */
   private readonly autoFailures = new Map<string, { count: number; until: number }>();
+  /** Just turned on: the first look at the chat list only learns what is already there (old messages). */
+  private readonly autoLearning = new Set<AutoAnswer['channel']>();
 
-  /** Answer-everyone on the user's own WhatsApp or Telegram (in the background): chats with new unread messages. */
-  private async autoTickBackground(a: AutoAnswer): Promise<void> {
+  /** Answer-everyone on the user's own WhatsApp or Telegram (in the background): chats with new messages. */
+  private async autoTickBackground(a: AutoAnswer, lists?: { latest: Array<{ title: string; sig: string; incoming: boolean; at?: number }> | null; unread: Array<{ title: string; count: number }> }): Promise<void> {
     const channel = a.channel as 'whatsapp_bg' | 'telegram_bg';
     const bg = this.d.backgrounds?.[channel];
     if (!bg) return;
+    if (this.autoLearning.has(channel)) {
+      // First look since it was turned on: everything shown now is old (left for the user).
+      const unread = lists?.unread ?? (await bg.unread());
+      const latest = bg.latest ? (lists?.latest ?? (await bg.latest())) : null;
+      if (this.autos.get(channel) !== a) return;
+      this.autoBaseline.set(channel, new Map(unread.map((u) => [u.title, u.count])));
+      this.autoLatest.set(channel, latest ? new Map(latest.map((c) => [c.title, c.sig])) : null);
+      this.autoLearning.delete(channel);
+      a.starting = false;
+      this.saveAuto();
+      this.changed();
+      this.d.log.info('livechat.auto_ready', { channel });
+      return;
+    }
     const baseline = this.autoBaseline.get(channel) ?? new Map<string, number>();
     this.autoBaseline.set(channel, baseline);
     let opened = 0;
@@ -267,15 +303,22 @@ export class LiveChatService {
     // Chats with something new for Keo to answer: a new message from the other person in the chat list
     // (found even when the chat is open or already read), or more unread messages than before.
     const due = new Map<string, number>();
+    // When the app says when each latest message was sent: only messages sent after it was turned
+    // on count (a chat list that fills in after linking again is not "new").
+    const since = Date.parse(a.since);
+    const sentAt = new Map<string, number>();
     if (bg.latest) {
-      const now = await bg.latest();
+      const now = lists?.latest ?? (await bg.latest());
       const seen = this.autoLatest.get(channel) ?? null;
       const next = new Map(now.map((c) => [c.title, c.sig]));
+      for (const c of now) if (c.at !== undefined) sentAt.set(c.title, c.at);
       // The first look only learns what is there (old messages are left for the user).
-      if (seen) for (const c of now) if (c.incoming && seen.get(c.title) !== c.sig) due.set(c.title, 1);
+      if (seen) for (const c of now) if (c.incoming && seen.get(c.title) !== c.sig && (c.at === undefined || c.at > since)) due.set(c.title, 1);
       this.autoLatest.set(channel, next);
     }
-    for (const u of await bg.unread()) {
+    for (const u of lists?.unread ?? (await bg.unread())) {
+      const at = sentAt.get(u.title);
+      if (at !== undefined && at <= since) continue;
       const base = baseline.get(u.title) ?? 0;
       // Fewer than before: the user read them; from now on any unread message is new.
       if (u.count <= base) {
@@ -294,7 +337,7 @@ export class LiveChatService {
       if (failed && failed.until > this.now()) continue;
       try {
         const minutes = Math.max(5, Math.round((Date.parse(a.endsAt) - this.now()) / 60_000));
-        const s = await this.startBackground({ channel, contact: u.title, goal: a.goal, instructions: a.instructions, opening: null, maxMinutes: minutes, maxReplies: a.maxReplies, conversationId: a.conversationId });
+        const s = await this.startBackgroundNow({ channel, contact: u.title, goal: a.goal, instructions: a.instructions, opening: null, maxMinutes: minutes, maxReplies: a.maxReplies, conversationId: a.conversationId });
         this.markAuto(s.id, channel);
         this.replyToLatest(s.id);
         baseline.delete(u.title);
@@ -359,13 +402,12 @@ export class LiveChatService {
     } else {
       const bg = this.d.backgrounds?.[channel];
       if (!bg) throw new KeoError('unavailable', `${channelLabel(channel)} is not available.`);
-      // Chats unread right now are old news: only chats that get new messages from now on are answered.
-      this.autoBaseline.set(channel, new Map((await bg.unread()).map((u) => [u.title, u.count])));
-      // What every chat shows now is old: only messages that arrive from now on are answered.
-      this.autoLatest.set(channel, bg.latest ? new Map((await bg.latest()).map((c) => [c.title, c.sig])) : null);
+      // The switch turns on at once: the first look (once the app has loaded in the background) learns
+      // what is already there, so only messages that arrive from then on are answered.
+      this.autoLearning.add(channel);
       for (const k of [...this.autoFailures.keys()]) if (k.startsWith(`${channel}|`)) this.autoFailures.delete(k);
     }
-    const a: AutoAnswer = { channel, goal: p.goal, instructions: [...p.instructions], since: new Date(t).toISOString(), endsAt: new Date(t + p.maxMinutes * 60_000).toISOString(), maxReplies: p.maxReplies, conversationId: p.conversationId, started: 0, problem: null };
+    const a: AutoAnswer = { channel, goal: p.goal, instructions: [...p.instructions], since: new Date(t).toISOString(), endsAt: new Date(t + p.maxMinutes * 60_000).toISOString(), maxReplies: p.maxReplies, conversationId: p.conversationId, started: 0, problem: null, starting: channel !== 'telegram' };
     this.autos.set(channel, a);
     this.d.audit.record({ kind: 'livechat', decision: 'auto_started', detail: { channel, maxMinutes: p.maxMinutes } });
     this.saveAuto();
@@ -378,6 +420,8 @@ export class LiveChatService {
     const r = this.live.get(sessionId);
     if (r) {
       r.s.fromAuto = channel;
+      const since = this.autos.get(channel)?.since;
+      if (since) r.notBefore = Date.parse(since);
       this.changed();
     }
   }
@@ -388,6 +432,7 @@ export class LiveChatService {
     let stopped = false;
     for (const r of [...this.live.values()]) if (r.s.fromAuto && which.includes(r.s.fromAuto)) this.stop(r.s.id, reason);
     for (const c of which) {
+      this.autoLearning.delete(c);
       if (!this.autos.delete(c)) continue;
       const timer = this.autoTimers.get(c);
       if (timer) clearTimeout(timer);
@@ -412,6 +457,7 @@ export class LiveChatService {
 
   private scheduleAuto(channel: AutoAnswer['channel'], ms?: number): void {
     if (!this.autos.has(channel)) return;
+    if (channel !== 'telegram') return this.kickInbox(channel, ms);
     const was = this.autoTimers.get(channel);
     if (was) clearTimeout(was);
     const timer = setTimeout(() => void this.autoTick(channel), ms ?? Math.max(1000, (this.d.pollMs ?? 1500) * 2));
@@ -428,18 +474,8 @@ export class LiveChatService {
       this.stopAuto('Time limit reached', channel);
       return;
     }
+    if (channel !== 'telegram') return this.kickInbox(channel);
     this.autoBusy.add(channel);
-    if (channel !== 'telegram') {
-      try {
-        await this.autoTickBackground(a);
-      } catch (e) {
-        this.d.log.warn('livechat.auto_read_failed', { channel, error: errorMessage(e).slice(0, 200) });
-      } finally {
-        this.autoBusy.delete(channel);
-        this.scheduleAuto(channel);
-      }
-      return;
-    }
     try {
       const msgs = (await this.d.telegram!.recent()).filter((m) => m.chatId > 0 && Date.parse(m.at) >= Date.parse(a.since) - 1000 && m.text.trim());
       // Newest message per private chat.
@@ -609,7 +645,7 @@ export class LiveChatService {
     try {
       const view = await waView(this.d.cap, s.target);
       if (headerMatches(view.header, s.contact)) {
-        r.handled = this.contactCounts(view.messages, new Set());
+        r.handled = this.handledFrom(r, view.messages, new Set());
         for (const m of view.messages.slice(-8)) this.line(r, m.from === 'me' ? 'you' : 'them', m.text);
       }
     } catch {
@@ -695,6 +731,11 @@ export class LiveChatService {
    * through the page, so the user keeps their mouse, keyboard and screen.
    */
   async startBackground(p: { channel: 'whatsapp_bg' | 'telegram_bg'; contact: string; goal: string; instructions: string[]; opening: string | null; maxMinutes: number; maxReplies: number; conversationId: string | null }): Promise<LiveChatSession> {
+    return this.withPage(p.channel, () => this.startBackgroundNow(p));
+  }
+
+  /** Starts a background chat; the caller holds the app's page (see withPage). */
+  private async startBackgroundNow(p: { channel: 'whatsapp_bg' | 'telegram_bg'; contact: string; goal: string; instructions: string[]; opening: string | null; maxMinutes: number; maxReplies: number; conversationId: string | null }): Promise<LiveChatSession> {
     const wa = this.d.backgrounds?.[p.channel];
     if (!wa) throw new KeoError('unavailable', `${channelLabel(p.channel)} is not available.`);
     if (this.count(p.channel) >= MAX_BACKGROUND) throw new KeoError('limit_reached', `At most ${MAX_BACKGROUND} ${channelLabel(p.channel)} chats can run at once. Stop one first.`);
@@ -728,6 +769,8 @@ export class LiveChatService {
     };
     const r: Runtime = { s, timer: null, busy: false, abort: new AbortController(), handled: this.contactCounts(view.messages, new Set()), pending: null, lastActivity: t, lastSend: 0, lastFocusRead: 0, ending: false, answered: false, sendNow: false, draftPrompted: false, reportSend: false };
     for (const m of view.messages.slice(-8)) this.line(r, m.from === 'me' ? 'you' : 'them', m.text);
+    // Those are in the transcript already: never written twice.
+    r.linedIds = new Set(view.messages.slice(-8).map((m) => m.id ?? '').filter(Boolean));
     this.live.set(s.id, r);
     this.d.audit.record({ kind: 'livechat', decision: 'started', detail: { sessionId: s.id, channel: p.channel, maxMinutes: p.maxMinutes, maxReplies: p.maxReplies } });
     if (p.opening) await this.sendReply(r, p.opening);
@@ -743,6 +786,8 @@ export class LiveChatService {
     const o = await wa.openChat(r.s.contact, r.abort.signal);
     if (!o.opened) return;
     const page = await wa.read();
+    // Answer-everyone answers people, never a group (only a chat the user started may be a group).
+    if (page.group && r.s.fromAuto) return this.finish(r, 'This is a group: answering everyone only answers people who message you');
     if (!headerMatches(page.header, r.s.contact) && !o.opened) return;
     const view: WaView = { search: null, compose: null, send: null, header: page.header, chats: [], messages: page.messages };
     const incoming = this.newIncoming(r, view.messages, sentByUsOf(r));
@@ -758,7 +803,19 @@ export class LiveChatService {
     const sig = incoming.map((m) => normName(m)).join('');
     if (!r.pending || r.pending.sig !== sig) {
       r.pending = { sig, since: t, texts: incoming };
-      for (const m of incoming) this.line(r, 'them', m);
+      // Each message goes into the transcript once (by id when the app gives one).
+      const ids = r.incomingIds ?? [];
+      r.linedIds ??= new Set();
+      // Without an id (the page was read instead of the app's own data), the same text written in the
+      // last two minutes is the same message.
+      const recentlyLined = (text: string) => r.s.transcript.slice(-12).some((l) => l.from === 'them' && l.text === text.slice(0, 1500) && Date.now() - Date.parse(l.at) < 120_000);
+      incoming.forEach((m, k) => {
+        const id = ids[k];
+        if (id && r.linedIds!.has(id)) return;
+        if (id) r.linedIds!.add(id);
+        if (recentlyLined(m)) return;
+        this.line(r, 'them', m);
+      });
       r.lastActivity = t;
       r.s.activity = `${r.s.contact} wrote`;
       this.changed();
@@ -780,7 +837,12 @@ export class LiveChatService {
       if (r.abort.signal.aborted) return;
       return this.pauseFor(r, `I could not send to ${r.s.contact} (${wa.appName} in the background): ${errorMessage(e).slice(0, 200)} Resume when it's fixed, or stop.`);
     }
-    if (!appears) return this.pauseFor(r, `I pressed Send to ${r.s.contact} but could not confirm the message arrived. Please check ${wa.appName}, then resume or stop the live chat.`);
+    if (!appears) {
+      // Pressed Send but the message did not show yet (a slow page): it is not sent again, and the
+      // chat carries on — pausing here would leave everyone after it unanswered.
+      this.d.log.warn('livechat.send_unconfirmed', { sessionId: r.s.id, channel: r.s.channel });
+      this.line(r, 'note', `${wa.appName} did not show this reply yet; it is not sent twice.`);
+    }
     r.lastSend = this.now();
     r.lastActivity = r.lastSend;
     r.s.replies++;
@@ -791,12 +853,13 @@ export class LiveChatService {
       r.reportSend = false;
       this.d.alert(this.copy(r.s), `Sent to ${r.s.contact}: “${text.length > 300 ? `${text.slice(0, 300)}…` : text}”`, 'sent');
     }
-    // Handled = everything up to and including Keo's reply.
-    const after = await wa.read().catch(() => null);
+    // Handled = everything up to and including Keo's reply (a reply that did not show yet: what
+    // Keo answered stays handled as it was, so nothing is answered twice).
+    const after = appears ? await wa.read().catch(() => null) : null;
     if (after) {
       const recent = after.messages.slice(-30);
       const mine = recent.map((m) => m.from).lastIndexOf('me');
-      r.handled = this.contactCounts(mine >= 0 ? recent.slice(0, mine + 1) : recent, sentByUsOf(r));
+      r.handled = this.handledFrom(r, mine >= 0 ? recent.slice(0, mine + 1) : recent, sentByUsOf(r));
     }
     this.changed();
     if (r.s.replies >= r.s.maxReplies) this.finish(r, `Reached the limit of ${r.s.maxReplies} replies`);
@@ -939,6 +1002,9 @@ export class LiveChatService {
     // Answer-everyone stays saved (it carries on at the next start); only its timer stops.
     for (const t of this.autoTimers.values()) clearTimeout(t);
     this.autoTimers.clear();
+    for (const w of this.inboxes.values()) if (w.timer) clearTimeout(w.timer);
+    this.inboxes.clear();
+    this.closing = true;
     for (const r of this.live.values()) {
       r.ending = true;
       if (r.timer) clearTimeout(r.timer);
@@ -954,10 +1020,160 @@ export class LiveChatService {
     return ids.length;
   }
 
+  // -- inbox workers (WhatsApp and Telegram in the background) -------------------------------
+
+  /**
+   * One worker per background app, like a person minding one phone: every few seconds it reads the
+   * chat list (cheap: no chat is opened), starts chats for answer-everyone, then gives each chat that
+   * needs it a turn, ONE AT A TIME — open it, read, reply, check the reply arrived — so no other chat
+   * can switch the page in the middle. Each chat keeps its own memory and rules (a small agent of its
+   * own); the worker only decides who goes next. A chat is opened only when something happened in it
+   * (or once a minute as a safety net), so far fewer read receipts and far less work for the computer.
+   */
+  private readonly inboxes = new Map<BgChannel, { timer: NodeJS.Timeout | null; running: boolean; again: boolean; sigs: Map<string, string> | null; checked: Map<string, number>; lastCheckAt: string | null; lastError: string | null }>();
+  private readonly pageLocks = new Map<BgChannel, Promise<unknown>>();
+  private closing = false;
+
+  /** Runs `fn` with the app's page to itself (another chat cannot switch it meanwhile). */
+  private withPage<T>(channel: BgChannel, fn: () => Promise<T>): Promise<T> {
+    const prev = this.pageLocks.get(channel) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.pageLocks.set(channel, run.catch(() => undefined));
+    return run;
+  }
+
+  private inbox(channel: BgChannel) {
+    let w = this.inboxes.get(channel);
+    if (!w) {
+      w = { timer: null, running: false, again: false, sigs: null, checked: new Map(), lastCheckAt: null, lastError: null };
+      this.inboxes.set(channel, w);
+    }
+    return w;
+  }
+
+  /** Asks the app's worker to look soon (now, or after `ms`). */
+  private kickInbox(channel: BgChannel, ms?: number): void {
+    if (this.closing) return;
+    const w = this.inbox(channel);
+    if (w.running) {
+      w.again = true;
+      return;
+    }
+    if (w.timer) clearTimeout(w.timer);
+    w.timer = setTimeout(() => void this.inboxCycle(channel), Math.max(0, ms ?? 0));
+    w.timer.unref?.();
+  }
+
+  /** How each background app's worker is doing. */
+  inboxHealth(channel: BgChannel): InboxHealth {
+    const w = this.inboxes.get(channel);
+    return { running: !!w && (w.running || !!w.timer), lastCheckAt: w?.lastCheckAt ?? null, lastError: w?.lastError ?? null, chats: this.count(channel) };
+  }
+
+  private async inboxCycle(channel: BgChannel): Promise<void> {
+    const w = this.inbox(channel);
+    w.timer = null;
+    if (w.running || this.closing) return;
+    const bg = this.d.backgrounds?.[channel];
+    const chats = () => [...this.live.values()].filter((r) => r.s.channel === channel && !r.ending);
+    const auto = this.autos.get(channel);
+    if (!bg || (!chats().length && !auto)) {
+      this.inboxes.delete(channel);
+      return;
+    }
+    w.running = true;
+    w.again = false;
+    let pause = Math.max(1000, (this.d.pollMs ?? 1500) * 2);
+    try {
+      await this.withPage(channel, async () => {
+        // 1. The chat list, once (nothing is opened).
+        const latest = bg.latest ? await bg.latest() : null;
+        const unread = await bg.unread();
+        const t = this.now();
+        w.lastCheckAt = new Date(t).toISOString();
+        w.lastError = null;
+        const a0 = this.autos.get(channel);
+        if (a0?.problem?.includes('is not linked to Keo')) {
+          a0.problem = null;
+          this.saveAuto();
+        }
+        const changed = new Set<string>();
+        if (latest) {
+          if (w.sigs) for (const c of latest) if (c.incoming && w.sigs.get(c.title) !== c.sig) changed.add(normName(c.title));
+          w.sigs = new Map(latest.map((c) => [c.title, c.sig]));
+        }
+        for (const u of unread) changed.add(normName(u.title));
+        // 2. Answer-everyone: new people get their own chat.
+        if (auto && this.autos.get(channel) === auto) {
+          if (Date.parse(auto.endsAt) <= t) this.stopAuto('Time limit reached', channel);
+          else await this.autoTickBackground(auto, { latest, unread });
+        }
+        // 3. Each chat that needs it gets a turn, one at a time (things the user did first).
+        const order = chats().sort((a, b) => Number(!!b.due || b.answered || b.sendNow) - Number(!!a.due || a.answered || a.sendNow));
+        for (const r of order) {
+          if (r.ending || this.closing) continue;
+          const now = this.now();
+          const expired = now >= Date.parse(r.s.endsAt) || now - r.lastActivity > this.d.settings().liveChat.quietMinutes * 60_000;
+          const waiting = !!r.pending && now - r.pending.since >= (this.d.debounceMs ?? 2500);
+          const due = r.due || r.answered || r.sendNow || !!r.s.draft || waiting || expired || changed.has(normName(r.s.contact)) || now - (w.checked.get(r.s.id) ?? 0) > 60_000;
+          if (!due) continue;
+          r.due = false;
+          r.busy = true;
+          try {
+            await this.step(r);
+          } catch (e) {
+            this.d.log.warn('livechat.step_failed', { sessionId: r.s.id, error: errorMessage(e) });
+            r.s.activity = `Problem reading ${channelLabel(channel)}: ${errorMessage(e).slice(0, 140)}`;
+            this.changed();
+          } finally {
+            r.busy = false;
+            w.checked.set(r.s.id, this.now());
+          }
+          // A reply is still being held back (they may be typing): look again soon.
+          if (r.pending && !r.ending) pause = Math.min(pause, this.d.debounceMs ?? 2500);
+        }
+      });
+    } catch (e) {
+      // The app is loading or closed: say so, and try again a little later.
+      const again = w.lastError === errorMessage(e).slice(0, 200);
+      w.lastError = errorMessage(e).slice(0, 200);
+      if (!again) this.d.log.warn('livechat.inbox_failed', { channel, error: w.lastError });
+      pause = 10_000;
+      // Signed out (or being linked again): say so plainly where the switch is, and look less often.
+      const a = this.autos.get(channel);
+      if (e instanceof KeoError && e.code === 'not_linked') {
+        pause = 30_000;
+        const problem = `${channelLabel(channel)} is not linked to Keo right now, so nobody is being answered there. Link it again in Settings → Connected apps.`;
+        if (a && a.problem !== problem) {
+          a.problem = problem;
+          this.saveAuto();
+          this.d.autoProblem?.(a, problem);
+        }
+      }
+    } finally {
+      w.running = false;
+    }
+    if (this.closing) return;
+    if (!chats().length && !this.autos.get(channel)) {
+      this.inboxes.delete(channel);
+      return;
+    }
+    this.changed();
+    if (w.timer) clearTimeout(w.timer);
+    w.timer = setTimeout(() => void this.inboxCycle(channel), w.again ? 0 : pause);
+    w.timer.unref?.();
+  }
+
   // -- loop ---------------------------------------------------------------------
 
   private schedule(r: Runtime, ms?: number): void {
     if (r.ending) return;
+    if (isBackground(r.s.channel)) {
+      // An explicit wake-up (a new chat, the user's answer, resume, send now) gets a turn soon.
+      if (ms !== undefined) r.due = true;
+      this.kickInbox(r.s.channel as BgChannel, ms);
+      return;
+    }
     if (r.timer) clearTimeout(r.timer);
     r.timer = setTimeout(() => void this.tick(r), ms ?? this.d.pollMs ?? 1500);
     r.timer.unref?.();
@@ -1072,7 +1288,7 @@ export class LiveChatService {
     }
     if (d.board) this.d.board?.post(helperName(r.s), d.board);
     r.answered = false;
-    r.handled = this.contactCounts(view.messages, sentByUsOf(r));
+    r.handled = this.handledFrom(r, view.messages, sentByUsOf(r));
     r.pending = null;
     const quote = incoming.join(' / ').slice(0, 300);
     if (d.action === 'ask_user') {
@@ -1173,7 +1389,7 @@ export class LiveChatService {
     if (after && headerMatches(after.header, r.s.contact)) {
       const recent = after.messages.slice(-30);
       const mine = recent.map((m) => m.from).lastIndexOf('me');
-      r.handled = this.contactCounts(mine >= 0 ? recent.slice(0, mine + 1) : recent, sentByUsOf(r));
+      r.handled = this.handledFrom(r, mine >= 0 ? recent.slice(0, mine + 1) : recent, sentByUsOf(r));
     }
     this.changed();
     if (r.s.replies >= r.s.maxReplies) this.finish(r, `Reached the limit of ${r.s.maxReplies} replies`);
@@ -1324,6 +1540,15 @@ export class LiveChatService {
   }
 
   /** Counts of the contact's messages by content (WhatsApp's "1 unread message" divider and empty rows ignored). */
+  /** Everything in `messages` counts as handled (by content, and by id when the app gives ids). */
+  private handledFrom(r: Runtime, messages: WaMessage[], sentByUs: Set<string>): Map<string, number> {
+    if (messages.length && messages.every((m) => m.id)) {
+      r.seenIds ??= new Set();
+      for (const m of messages) r.seenIds.add(m.id!);
+    }
+    return this.contactCounts(messages, sentByUs);
+  }
+
   private contactCounts(messages: WaMessage[], sentByUs: Set<string>): Map<string, number> {
     const m = new Map<string, number>();
     for (const x of messages.slice(-30)) {
@@ -1344,7 +1569,32 @@ export class LiveChatService {
     const recent = messages.slice(-30).filter((m) => !isNoise(m.text));
     const lastMine = recent.map((m) => m.from).lastIndexOf('me');
     const trailing = recent.slice(lastMine + 1).filter((m) => isContactMessage(m, sentByUs));
-    if (!r.handled) return trailing.map((m) => m.text).slice(-8);
+    r.incomingIds = [];
+    if (!r.handled) {
+      // Answer-everyone: only what was sent after it was turned on (older messages are the user's).
+      const fresh = r.notBefore !== undefined && trailing.some((m) => m.at) ? trailing.filter((m) => !m.at || m.at >= r.notBefore! - 5000) : trailing;
+      const out = (fresh.length ? fresh : trailing.slice(-1)).slice(-8);
+      r.incomingIds = out.map((m) => m.id ?? '');
+      return out.map((m) => m.text);
+    }
+    // The app gives each message an id: new = the contact's messages not handled yet (exact).
+    if (recent.length && recent.every((m) => m.id)) {
+      if (!r.seenIds) {
+        // First look with ids: what counting by content calls new stays new, the rest is handled.
+        const before = this.newIncomingByContent(r, recent, sentByUs, lastMine);
+        const contact = recent.filter((m) => m.from !== 'me' && isContactMessage(m, sentByUs));
+        const fresh = new Set(contact.slice(contact.length - before.length).map((m) => m.id!));
+        r.seenIds = new Set(recent.filter((m) => !fresh.has(m.id!)).map((m) => m.id!));
+      }
+      const out = recent.filter((m) => m.from === 'them' && !r.seenIds!.has(m.id!) && isContactMessage(m, sentByUs)).slice(-8);
+      r.incomingIds = out.map((m) => m.id!);
+      return out.map((m) => m.text);
+    }
+    return this.newIncomingByContent(r, recent, sentByUs, lastMine);
+  }
+
+  private newIncomingByContent(r: Runtime, recent: WaMessage[], sentByUs: Set<string>, lastMine: number): string[] {
+    if (!r.handled) return [];
     const visible = this.contactCounts(recent, sentByUs);
     for (const [k, n] of r.handled) if ((visible.get(k) ?? 0) < n) r.handled.set(k, visible.get(k) ?? 0);
     // Newest occurrences beyond the handled count are new.
@@ -1450,8 +1700,10 @@ Rules:
 ${autonomous ? '' : `- If ${s.contact} asks whether they are talking to a bot, an AI or an assistant, choose ask_user. Never deny it and never claim to be human.`}
 - Match how ${s.contact} writes: playful and casual with "wassup bro", professional with "Good day sir/ma", in their language and slang (Pidgin, Yoruba, Igbo, Hausa, English…). You may joke, tease kindly, show excitement or emotion, and flirt lightly when ${s.contact} clearly does — always polite and respectful: never crude, sexual, pushy or mocking. A meeting, visit or call is not a date unless ${s.contact} makes it one, and a date or meeting is never agreed for the user (that is the user's decision).
 - Greetings and small talk ("hi", "hey how are you", "what's up", "good morning", "how was your day") are answered naturally and warmly as the user would ("I'm good, thanks! How about you?") — no need to ask. Keep it general: don't invent specific events, plans or facts.
+- Return energy with energy, like a real friend texting: react to what ${s.contact} actually said (laugh at the joke, celebrate good news, show sympathy for bad news), mirror their length and vibe (one-liners for one-liners, emojis only if they use them), and usually keep the chat alive with a natural follow-up or question of your own. Vary your wording — never repeat a line you already sent in this chat, and don't sound like customer service.
+- "I'll get back to you" is ONLY for something that truly needs the user (a decision, a fact you don't have, a commitment). Never use it for casual chat, questions about how the user is, or anything you can answer warmly yourself.
 ${autonomous
-  ? `- The user turned on hands-free: never stop to ask them. Answer everything yourself. When a reply would need facts or decisions only the user has (money, prices, payments, meetings, times, places, commitments, files, personal matters), reply politely WITHOUT committing to anything or inventing facts — e.g. "Let me check and get back to you on that" — and keep the conversation friendly. Never share codes, passwords or account numbers. If ${s.contact} asks whether they are talking to a bot, an AI or an assistant, answer honestly that an assistant (Keo) is replying for the user; never claim to be human. Do not use ask_user.`
+  ? `- The user turned on hands-free: never stop to ask them. Answer everything yourself. When a reply would need facts or decisions only the user has (money, prices, payments, meetings, times, places, commitments, files, personal matters), reply naturally WITHOUT committing to anything or inventing facts (for example, say you'll confirm that one later), then keep the conversation going. Never share codes, passwords or account numbers. If ${s.contact} asks whether they are talking to a bot, an AI or an assistant, answer honestly that an assistant (Keo) is replying for the user; never claim to be human. Do not use ask_user.`
   : `- Choose ask_user for: money, prices, discounts, payments, bank or account details, codes; addresses, meetings, times, commitments; calls, files, documents; personal, emotional or urgent matters; or a question only the user can answer. Do NOT ask for greetings or small talk.`}
 - You are keeping this conversation going for the user, so normally reply. Choose wait ONLY when ${s.contact}'s latest message is a pure acknowledgement that a reply would make awkward (a lone emoji or "ok" right after your own message, a thank-you you already answered). When in doubt, reply. When the conversation has clearly finished, choose end (with an optional short goodbye in "message").
 - Set covered_by_guidance to true only when your reply relies on a specific numbered instruction above that directly answers what ${s.contact} asked.

@@ -9,7 +9,7 @@ import os from 'node:os';
 import type { RenderJob } from './studio/studioService';
 import { Readable } from 'node:stream';
 import { accountProfile, folderFor, openFolder, readState, sessionDir, setAsideLegacy, userIdOfToken, writeState, type AccountState } from './env/accounts';
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Notification, screen, ipcMain, nativeImage, nativeTheme, type OpenDialogOptions, protocol, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Notification, screen, ipcMain, nativeImage, nativeTheme, type OpenDialogOptions, protocol, safeStorage, session, shell, utilityProcess } from 'electron';
 import { CrashGuard } from './crashGuard';
 import { UpdateService } from './updates/updateService';
 import { AutoUpdate } from './updates/autoUpdate';
@@ -784,6 +784,16 @@ app.whenReady().then(() => {
         onAccountChange: (userId) => switchAccountFolder(userId ? { mode: 'account', userId } : { mode: 'signed-out', userId: null }),
         // The builder's libraries come with Keo (three.js, GSAP, Phaser, Rapier, sql.js).
         modulesDir: path.join(app.getAppPath(), 'node_modules'),
+        // WhatsApp and Telegram in the background run in their own process: a stuck page never freezes Keo.
+        chatWorker: (cfg) => {
+          const p = utilityProcess.fork(path.join(__dirname, 'chatWorker.js'), [JSON.stringify(cfg)], { serviceName: 'Keo chats', stdio: 'ignore' });
+          return {
+            postMessage: (m) => p.postMessage(m),
+            onMessage: (fn) => p.on('message', fn),
+            onExit: (fn) => p.on('exit', fn),
+            kill: () => void p.kill(),
+          };
+        },
       studioJob: (jobId, job) => sendRenderJob(jobId, job),
         desktopBackend: new Win32Backend(profile.runtimeDir, log),
         captureSource: new ElectronWindowCapture(),

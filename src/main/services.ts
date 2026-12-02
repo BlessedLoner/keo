@@ -39,6 +39,7 @@ import { ContextBuilder } from './agent/contextBuilder';
 import { AgentService, deriveTitle, type PendingQuestion } from './agent/agentService';
 import { advancedCapabilities, resolveWhatsApp, whatsappCheck } from './capabilities/advanced';
 import { liveChatCapabilities } from './capabilities/liveChat';
+import { chatActionCapabilities } from './capabilities/chatActions';
 import { accessCapabilities } from './capabilities/access';
 import { appCapabilities } from './capabilities/apps';
 import { researchCapabilities } from './capabilities/research';
@@ -70,7 +71,11 @@ import { subAgentCapabilities } from './agent/subAgents';
 import { BackgroundJobs, backgroundJobCapabilities, RESUME_WITHIN_MS } from './agent/backgroundJobs';
 import { manageFileCapabilities } from './capabilities/manageFiles';
 import { boardCapabilities, HelperBoard, type BoardNote } from './agent/board';
-import { TELEGRAM_SITE, WebChat, WHATSAPP_SITE, type ChatBackground, type WebChatSite } from './livechat/webChat';
+import type { ChatBackground } from './livechat/webChat';
+import { linkedFileOf, makeWebChats } from './livechat/webChats';
+import { ChatWorkerHost, type WorkerProc } from './livechat/chatWorkerHost';
+import { TelegramApiChat, TelegramSwitch, type TgClient, type TgLoginStep, type TgSaved } from './livechat/telegramApi';
+import { gramClient } from './livechat/telegramGram';
 import { reminderCapabilities } from './capabilities/reminders';
 import { Scheduler, whenText } from './schedule/scheduler';
 import { fileCapabilities } from './capabilities/files';
@@ -248,6 +253,10 @@ export interface ServiceDeps {
   webBrowser?: { headless?: boolean; pick?: () => BrowserChoice | null };
   /** WhatsApp and Telegram in the background (tests: fakes, never the real apps). */
   backgrounds?: { whatsapp_bg: ChatBackground; telegram_bg: ChatBackground };
+  /** Starts Keo's separate chat process (the app; without it WhatsApp and Telegram run inside Keo). */
+  /** Telegram's official client (tests: a fake that never reaches Telegram). */
+  telegramClient?: (apiId: number, apiHash: string, session: string) => TgClient;
+  chatWorker?: (cfg: { userData: string; browser: BrowserChoice | null; freeProfile: boolean }) => WorkerProc;
   /** Faster live chat timings for tests (poll, debounce, gap between replies, sleep). */
   liveChatTiming?: { pollMs?: number; debounceMs?: number; minGapMs?: number; sleep?: (ms: number) => Promise<void> };
   /** Epoch ms now for reminders and routines (tests use a fake clock). */
@@ -310,14 +319,26 @@ export class Services {
   /** Long requests running in the background, each in its own hidden conversation. */
   readonly jobs: BackgroundJobs;
   /** Settings → Connected apps: the user's own WhatsApp and Telegram, as linked to Keo. */
-  async chatAccounts(): Promise<Array<{ app: 'whatsapp' | 'telegram'; status: 'not_linked' | 'linking' | 'loading' | 'ready'; phone: string | null; name: string | null; linkedAt: string | null }>> {
+  async chatAccounts(): Promise<Array<{ app: 'whatsapp' | 'telegram'; status: 'not_linked' | 'linking' | 'loading' | 'ready'; phone: string | null; name: string | null; linkedAt: string | null; official: boolean }>> {
     const out = [];
     for (const app of ['whatsapp', 'telegram'] as const) {
       const bg = this.backgrounds[app === 'telegram' ? 'telegram_bg' : 'whatsapp_bg'];
       const a = bg.account();
-      out.push({ app, status: await bg.status().catch(() => (a ? ('ready' as const) : ('not_linked' as const))), phone: a?.phone ?? null, name: a?.name ?? null, linkedAt: a?.linkedAt || null });
+      const official = app === 'telegram' && this.telegramApi.signedIn();
+      out.push({ app, status: await bg.status().catch(() => (a ? ('ready' as const) : ('not_linked' as const))), phone: a?.phone ?? null, name: a?.name ?? null, linkedAt: a?.linkedAt || null, official });
     }
     return out;
+  }
+
+  /** Telegram's official login, step by step (the user types each value in Keo's own form). */
+  async telegramLogin(p: { step: 'start'; apiId: number; apiHash: string; phone: string } | { step: 'code'; code: string } | { step: 'password'; password: string } | { step: 'cancel' }): Promise<TgLoginStep | { next: 'cancelled' }> {
+    if (p.step === 'cancel') {
+      await this.telegramApi.loginCancel();
+      return { next: 'cancelled' };
+    }
+    const r = p.step === 'start' ? await this.telegramApi.loginStart(p) : p.step === 'code' ? await this.telegramApi.loginCode(p.code) : await this.telegramApi.loginPassword(p.password);
+    if (r.next === 'done') this.audit.record({ kind: 'connected_app', decision: 'telegram_signed_in', detail: {} });
+    return r;
   }
 
   /** Answer everyone, turned on from Settings by the user (their click is the approval). */
@@ -345,6 +366,10 @@ export class Services {
 
   /** WhatsApp and Telegram in the background (Keo's own web apps). */
   readonly backgrounds: { whatsapp_bg: ChatBackground; telegram_bg: ChatBackground };
+  /** The separate chat process (in the app), when WhatsApp and Telegram run there. */
+  private chatHost: ChatWorkerHost | null = null;
+  /** The user's own Telegram through Telegram's official login. */
+  readonly telegramApi: TelegramApiChat;
   /** The helpers' shared board (live chats, background jobs, the user's chat). */
   readonly board: HelperBoard;
   /** Reminders and scheduled routines (kept in the database). */
@@ -593,29 +618,44 @@ export class Services {
       log: this.log,
     });
     // WhatsApp and Telegram in the background: each app's web version in its own copy of Keo's
-    // browser (its own profile), with a window only while the user links it, then without one.
-    const background = (site: WebChatSite, name: string): ChatBackground => {
-      let visible = false;
-      return new WebChat(site, {
-        browser: new KeoBrowser({
-          profileDir: () => path.join(d.profile.userData, name),
-          pick: () => {
-            const list = (d.browsers ?? installedBrowsers)().filter((b) => b.id === 'chrome' || b.id === 'edge');
-            const b = list.find((x) => x.id === 'chrome') ?? list[0];
-            return b ? { exe: b.exe, label: b.label } : null;
-          },
-          headless: () => !visible,
-          log: (event, detail) => this.log.info(event, detail),
-          freeProfile: d.cloudFetch ? undefined : freeKeoProfile,
-        }),
-        linkedFile: path.join(d.profile.userData, `${name}.linked`),
-        profileDir: path.join(d.profile.userData, name),
-        changed: () => this.push('chats:changed', {}),
-        setVisible: (v) => (visible = v),
+    // browser. In the app they run in their own process (a stuck page never freezes Keo).
+    const pickChatBrowser = (): BrowserChoice | null => {
+      const list = (d.browsers ?? installedBrowsers)().filter((b) => b.id === 'chrome' || b.id === 'edge');
+      const b = list.find((x) => x.id === 'chrome') ?? list[0];
+      return b ? { exe: b.exe, label: b.label } : null;
+    };
+    const chatChanged = () => this.push('chats:changed', {});
+    let webChats: { whatsapp_bg: ChatBackground; telegram_bg: ChatBackground };
+    if (d.backgrounds) webChats = d.backgrounds;
+    else if (d.chatWorker) {
+      const spawn = d.chatWorker;
+      this.chatHost = new ChatWorkerHost({
+        spawn: () => spawn({ userData: d.profile.userData, browser: pickChatBrowser(), freeProfile: !d.cloudFetch }),
+        changed: chatChanged,
+        log: (level, event, detail) => (level === 'warn' ? this.log.warn(event, detail) : this.log.info(event, detail)),
+      });
+      webChats = this.chatHost.backgrounds((app) => linkedFileOf(d.profile.userData, app));
+    } else {
+      webChats = makeWebChats({
+        userData: d.profile.userData,
+        pick: pickChatBrowser,
+        freeProfile: d.cloudFetch ? undefined : freeKeoProfile,
+        changed: chatChanged,
         log: (event, detail) => this.log.info(event, detail),
       });
-    };
-    this.backgrounds = d.backgrounds ?? { whatsapp_bg: background(WHATSAPP_SITE, 'whatsapp-web'), telegram_bg: background(TELEGRAM_SITE, 'telegram-web') };
+    }
+    // Telegram through Telegram's official login (when the user signed in that way): no page at all.
+    this.telegramApi = new TelegramApiChat({
+      load: () => {
+        const v = this.secrets.get('telegram_account');
+        return v ? (JSON.parse(v) as TgSaved) : null;
+      },
+      save: (v) => (v ? this.secrets.set('telegram_account', JSON.stringify(v)) : this.secrets.delete('telegram_account')),
+      makeClient: d.telegramClient ?? gramClient,
+      changed: chatChanged,
+      log: (event, detail) => this.log.info(event, detail),
+    });
+    this.backgrounds = d.backgrounds ? webChats : { whatsapp_bg: webChats.whatsapp_bg, telegram_bg: new TelegramSwitch(this.telegramApi, webChats.telegram_bg) };
     const boardFile = path.join(d.profile.userData, 'helper-board.json');
     const liveFile = path.join(d.profile.userData, 'live-chats.json');
     const autoFile = path.join(d.profile.userData, 'telegram-answer-everyone.json');
@@ -1156,6 +1196,7 @@ export class Services {
           return m && m.role === 'user' && !this.jobs.isJobConversation(m.conversationId) ? m.content : null;
         },
       }),
+      ...chatActionCapabilities({ backgrounds: this.backgrounds }),
     ]) {
       this.registry.register(cap);
     }
@@ -4471,6 +4512,8 @@ export class Services {
     this.fileIndex?.close?.();
     await this.webBrowser.close();
     for (const bg of Object.values(this.backgrounds)) await bg.close().catch(() => undefined);
+    await this.telegramApi.close().catch(() => undefined);
+    await this.chatHost?.shutdown();
     this.desktop.backend.dispose();
     this.log.info('app.shutdown', {});
     this.db.close();

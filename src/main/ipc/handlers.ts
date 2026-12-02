@@ -1428,6 +1428,8 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     'livechat:autoStart': ({ where, goal, minutes }) => s.startAnswerEveryone(where, goal, minutes),
     'chats:accounts': () => s.chatAccounts(),
     'chats:link': async ({ app }) => ({ status: await s.backgrounds[app === 'telegram' ? 'telegram_bg' : 'whatsapp_bg'].link() }),
+    // The user's own typing in Keo's form (their number, the code Telegram sent them, their password).
+    'chats:telegramLogin': (p) => s.telegramLogin(p),
     'chats:unlink': async ({ app }) => {
       await s.backgrounds[app === 'telegram' ? 'telegram_bg' : 'whatsapp_bg'].unlink();
       return { unlinked: true };

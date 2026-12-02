@@ -54,6 +54,8 @@ function setup() {
 }
 
 const session = (): LiveChatSession => h.services.live.list()[0]!;
+/** Answer-everyone on a background app has had its first look (what was there before is known). */
+const ready = (channel: 'whatsapp_bg' | 'telegram_bg') => waitFor(() => h.services.live.autoStatus(channel)?.starting === false, 8000);
 
 describe('live chat on Telegram', () => {
   it('replies to new messages through the bot (old ones are not answered), with no screen', async () => {
@@ -193,11 +195,38 @@ describe('WhatsApp in the background', () => {
     h.services.live.stop(session().id);
   });
 
+  it('the switch turns on at once, even while WhatsApp is still loading in the background', async () => {
+    const { wa, conv } = withWa();
+    wa.unreadCounts = { Mum: 2 };
+    let loaded!: () => void;
+    const loading = new Promise<void>((r) => (loaded = r));
+    const unread = wa.unread.bind(wa);
+    wa.unread = async () => {
+      await loading;
+      return unread();
+    };
+    const t0 = Date.now();
+    const a = await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(a.starting).toBe(true);
+    loaded();
+    await ready('whatsapp_bg');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(wa.sent).toEqual([]); // Mum's old unread messages are left for the user
+    brain.push(JSON.stringify({ action: 'reply', message: 'Hi! Busy now, talk soon.' }));
+    wa.chats['Ma Glo']!.push({ from: 'them', text: 'Hello?', status: null });
+    wa.unreadCounts['Ma Glo'] = 1;
+    await waitFor(() => wa.sent.length === 1, 8000);
+    expect(wa.sent[0]).toEqual({ to: 'Ma Glo', text: 'Hi! Busy now, talk soon.' });
+    h.services.live.stopAll();
+  });
+
   it('answers everyone on the user’s own account: chats already unread are left, new ones get a live chat', async () => {
     const { wa, conv } = withWa();
     wa.unreadCounts = { Mum: 2 }; // waiting before it was turned on: left for the user
     brain.push(JSON.stringify({ action: 'reply', message: 'Hi! I will get back to you soon.' }));
     await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'Let people know I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await ready('whatsapp_bg');
     wa.chats['Ma Glo']!.push({ from: 'them', text: 'Are you free today?', status: null });
     wa.unreadCounts['Ma Glo'] = 1;
     await waitFor(() => wa.sent.length === 1, 8000);
@@ -214,7 +243,9 @@ describe('WhatsApp in the background', () => {
     const tg = new FakeWaWeb();
     (h.services.live as unknown as { d: { backgrounds?: unknown } }).d.backgrounds = { whatsapp_bg: wa, telegram_bg: tg };
     await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await ready('whatsapp_bg');
     await h.services.live.startAuto({ channel: 'telegram_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await ready('telegram_bg');
     expect(h.services.live.autoAll().map((a) => a.channel).sort()).toEqual(['telegram_bg', 'whatsapp_bg']);
     brain.push(JSON.stringify({ action: 'reply', message: 'Hi from WhatsApp!' }), JSON.stringify({ action: 'reply', message: 'Hi from Telegram!' }));
     wa.chats['Ma Glo']!.push({ from: 'them', text: 'Hello?', status: null });
@@ -236,6 +267,7 @@ describe('WhatsApp in the background', () => {
     (wa as unknown as { latest: () => Promise<Array<{ title: string; sig: string; incoming: boolean }>> }).latest = async () => Object.entries(list).map(([title, v]) => ({ title, ...v }));
     brain.push(JSON.stringify({ action: 'reply', message: 'Hey! I am a bit busy, will get back to you soon.' }));
     await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await ready('whatsapp_bg');
     await new Promise((r) => setTimeout(r, 200));
     expect(wa.sent).toEqual([]); // what was there before is left for the user
     // The user's own message in a chat is not something to answer.
@@ -250,11 +282,44 @@ describe('WhatsApp in the background', () => {
     h.services.live.stopAll();
   });
 
+  it('answer-everyone never answers in a group, and leaves messages sent before it was turned on', async () => {
+    const { wa, conv } = withWa();
+    wa.chats.Mum = [{ from: 'them', text: 'Good morning', status: null }];
+    wa.chats['Family group'] = [{ from: 'them', text: 'Ada: hello all', status: null }];
+    const groups = new Set(['Family group']);
+    const read = wa.read.bind(wa);
+    (wa as unknown as { read: () => Promise<unknown> }).read = async () => ({ ...(await read()), group: groups.has(wa.open ?? '') });
+    const t0 = Date.now();
+    const list: Record<string, { sig: string; incoming: boolean; at: number }> = { Mum: { sig: 'm1', incoming: true, at: t0 - 60_000 } };
+    (wa as unknown as { latest: () => Promise<unknown> }).latest = async () => Object.entries(list).map(([title, v]) => ({ title, ...v }));
+    await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'Chat for me', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await ready('whatsapp_bg');
+    // The chat list fills in after linking: Mum's old message shows up as "changed", but it was sent before.
+    list.Mum = { sig: 'm1b', incoming: true, at: t0 - 30_000 };
+    wa.unreadCounts.Mum = 1;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(h.services.live.list().filter((x) => x.status !== 'ended')).toEqual([]);
+    // A group writes: a chat may start from the list, but it ends as soon as Keo sees it is a group.
+    wa.chats['Family group']!.push({ from: 'them', text: 'Bisi: who is coming?', status: null });
+    list['Family group'] = { sig: 'g2', incoming: true, at: Date.now() };
+    await new Promise((r) => setTimeout(r, 600));
+    expect(wa.sent).toEqual([]);
+    expect(h.services.live.list().filter((x) => x.status !== 'ended').map((x) => x.contact)).not.toContain('Family group');
+    // A person writes now: answered.
+    brain.push(JSON.stringify({ action: 'reply', message: 'Hey Mum! 😄' }));
+    wa.chats.Mum!.push({ from: 'them', text: 'Are you free?', status: null });
+    list.Mum = { sig: 'm2', incoming: true, at: Date.now() };
+    await waitFor(() => wa.sent.length === 1, 8000);
+    expect(wa.sent[0]).toEqual({ to: 'Mum', text: 'Hey Mum! 😄' });
+    h.services.live.stopAll();
+  });
+
   it('turning answer-everyone off ends the chats it started, and leaves a chat the user started', async () => {
     const { wa, conv } = withWa();
     await h.services.live.startBackground({ channel: 'whatsapp_bg', contact: 'Mum', goal: 'Keep Mum company', instructions: [], opening: null, maxMinutes: 30, maxReplies: 5, conversationId: conv.id });
     brain.push(JSON.stringify({ action: 'reply', message: 'Hi! Busy now, talk soon.' }));
     await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await ready('whatsapp_bg');
     wa.chats['Ma Glo']!.push({ from: 'them', text: 'Hello?', status: null });
     wa.unreadCounts['Ma Glo'] = 1;
     await waitFor(() => h.services.live.list().some((x) => x.contact === 'Ma Glo' && x.status !== 'ended'), 8000);
@@ -262,6 +327,33 @@ describe('WhatsApp in the background', () => {
     h.services.live.stopAuto('Turned off by you', 'whatsapp_bg');
     const running = h.services.live.list().filter((x) => x.status !== 'ended').map((x) => x.contact);
     expect(running).toEqual(['Mum']);
+    h.services.live.stopAll();
+  });
+
+  it('three people writing at once: each gets a reply in their own chat, one at a time, and no chat pauses', async () => {
+    const { wa, conv } = withWa();
+    wa.chats.Tunde = [];
+    // Every page action in order: a reply must go out right after its own chat was opened, never after another one.
+    const actions: string[] = [];
+    const open = wa.openChat.bind(wa);
+    const send = wa.send.bind(wa);
+    wa.openChat = async (c: string) => (actions.push(`open ${c}`), open(c));
+    wa.send = async (c: string, t: string) => (actions.push(`send ${c}`), send(c, t));
+    const base = { channel: 'whatsapp_bg' as const, goal: 'Chat', instructions: [], opening: null, maxMinutes: 30, maxReplies: 5, conversationId: conv.id };
+    for (const c of ['Mum', 'Ma Glo', 'Tunde']) await h.services.live.startBackground({ ...base, contact: c });
+    brain.push((req) => JSON.stringify({ action: 'reply', message: `Hi ${/Mum/.test(JSON.stringify(req.messages)) ? 'Mum' : /Ma Glo/.test(JSON.stringify(req.messages)) ? 'Ma Glo' : 'Tunde'}!` }));
+    brain.push((req) => JSON.stringify({ action: 'reply', message: `Hi ${/Mum/.test(JSON.stringify(req.messages)) ? 'Mum' : /Ma Glo/.test(JSON.stringify(req.messages)) ? 'Ma Glo' : 'Tunde'}!` }));
+    brain.push((req) => JSON.stringify({ action: 'reply', message: `Hi ${/Mum/.test(JSON.stringify(req.messages)) ? 'Mum' : /Ma Glo/.test(JSON.stringify(req.messages)) ? 'Ma Glo' : 'Tunde'}!` }));
+    for (const c of ['Mum', 'Ma Glo', 'Tunde']) {
+      wa.chats[c]!.push({ from: 'them', text: 'Hello, are you there?', status: null });
+      wa.unreadCounts[c] = 1;
+    }
+    await waitFor(() => wa.sent.length === 3, 10000);
+    expect(wa.sent.map((x) => x.to).sort()).toEqual(['Ma Glo', 'Mum', 'Tunde']);
+    for (const x of wa.sent) expect(x.text).toBe(`Hi ${x.to}!`);
+    for (const [i, a] of actions.entries()) if (a.startsWith('send ')) expect(actions[i - 1]).toBe(`open ${a.slice(5)}`);
+    expect(h.services.live.list().filter((x) => x.status === 'paused')).toEqual([]);
+    expect(h.services.live.inboxHealth('whatsapp_bg')).toMatchObject({ running: true, lastError: null, chats: 3 });
     h.services.live.stopAll();
   });
 
@@ -275,6 +367,7 @@ describe('WhatsApp in the background', () => {
     let clock = Date.now();
     (h.services.live as unknown as { now: () => number }).now = () => clock;
     await h.services.live.startAuto({ channel: 'whatsapp_bg', goal: 'I am busy', instructions: [], maxMinutes: 60, maxReplies: 5, conversationId: conv.id });
+    await ready('whatsapp_bg');
     wa.unreadCounts = { 'Ma Glo': 1 };
     await waitFor(() => tries === 1, 5000);
     // Many ticks later (no time passed): still one try, not one every few seconds.
@@ -304,7 +397,7 @@ describe('WhatsApp in the background', () => {
     h.services.live.stopAll();
   });
 
-  it('a reply that does not show pauses (never sent twice); an unknown or unclear chat is refused', async () => {
+  it('a reply that does not show yet is never sent twice, and the chat keeps going; an unknown or unclear chat is refused', async () => {
     const { wa, conv } = withWa();
     const base = { channel: 'whatsapp_bg' as const, goal: 'Chat', instructions: [], opening: null, maxMinutes: 30, maxReplies: 5, conversationId: conv.id };
     await expect(h.services.live.startBackground({ ...base, contact: 'M' })).rejects.toThrow(/Chats found: Mum, Ma Glo\. Ask the user which one/);
@@ -312,8 +405,15 @@ describe('WhatsApp in the background', () => {
     wa.dropSends = true;
     brain.push(JSON.stringify({ action: 'reply', message: 'Hello!' }));
     wa.chats.Mum!.push({ from: 'them', text: 'Hello?', status: null });
-    await waitFor(() => session().status === 'paused', 5000);
-    expect(session().question).toMatch(/could not confirm/);
+    await waitFor(() => session().transcript.some((l) => l.from === 'note' && /not sent twice/.test(l.text)), 5000);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(session().status).toBe('active');
+    expect(brainCalls.length).toBe(1); // the same message is not answered again
+    wa.dropSends = false;
+    brain.push(JSON.stringify({ action: 'reply', message: 'Yes Mum, I am here.' }));
+    wa.chats.Mum!.push({ from: 'them', text: 'Are you there?', status: null });
+    wa.unreadCounts.Mum = 1; // the chat list shows it as new
+    await waitFor(() => wa.sent.some((m) => m.text === 'Yes Mum, I am here.'), 5000);
     h.services.live.stop(session().id);
   });
 });

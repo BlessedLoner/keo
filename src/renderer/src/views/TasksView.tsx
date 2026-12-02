@@ -177,6 +177,7 @@ function LiveChats() {
           <div className="muted small" style={{ marginTop: 4 }}>
             Goal: {auto.goal}
           </div>
+          {auto.starting && !auto.problem && <div className="muted small" style={{ marginTop: 4 }}>Getting it ready in the background… new messages are answered as soon as it has loaded.</div>}
           {auto.problem && (
             <div className="small" style={{ marginTop: 4, color: 'var(--danger, #ff6b6b)' }}>
               {auto.problem}

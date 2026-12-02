@@ -30,6 +30,8 @@ export type SecretName =
   | 'telegram_bot'
   | 'notion'
   | 'slack'
+  /** The user's own Telegram account through Telegram's official login (JSON: app id and hash, session, account). */
+  | 'telegram_account'
   /** Keo Remote: this PC's device id and secret on the Keo account (JSON). */
   | 'keo_remote_device';
 

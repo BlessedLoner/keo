@@ -336,6 +336,7 @@ export const INVOKE_CHANNELS = [
   'chats:accounts',
   'chats:link',
   'chats:unlink',
+  'chats:telegramLogin',
   'livechat:answer',
   'livechat:pause',
   'livechat:resume',

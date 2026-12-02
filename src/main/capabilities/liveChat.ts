@@ -518,6 +518,8 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
       unread: z.array(z.object({ chat: z.string(), messages: z.number() })),
       liveChats: z.array(z.object({ contact: z.string(), status: z.string(), activity: z.string().nullable(), question: z.string().nullable() })),
       answerEveryone: z.object({ on: z.boolean(), until: z.string().nullable(), chatsStarted: z.number(), problem: z.string().nullable() }),
+      /** The app's inbox worker: when it last read the chat list, and why it could not (if so). */
+      checking: z.object({ running: z.boolean(), lastCheckAt: z.string().nullable(), lastError: z.string().nullable() }),
     }),
     risk: 'read',
     approval: 'never',
@@ -545,7 +547,8 @@ export function liveChatCapabilities(d: CapabilityDeps & { live: LiveChatService
         .filter((s) => s.channel === channel && s.status !== 'ended')
         .map((s) => ({ contact: s.contact, status: s.status, activity: s.activity ?? null, question: s.question ?? null }));
       const a = d.live.autoStatus(channel);
-      return { app: i.app, linked, unread, liveChats, answerEveryone: { on: !!a, until: a?.endsAt ?? null, chatsStarted: a?.started ?? 0, problem: a?.problem ?? null } };
+      const hc = d.live.inboxHealth(channel);
+      return { app: i.app, linked, unread, liveChats, answerEveryone: { on: !!a, until: a?.endsAt ?? null, chatsStarted: a?.started ?? 0, problem: a?.problem ?? null }, checking: { running: hc.running, lastCheckAt: hc.lastCheckAt, lastError: hc.lastError } };
     },
   });
 

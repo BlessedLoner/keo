@@ -551,6 +551,12 @@ export const invokeSchemas = {
   'chats:accounts': empty,
   'chats:link': z.object({ app: z.enum(['whatsapp', 'telegram']) }).strict(),
   'chats:unlink': z.object({ app: z.enum(['whatsapp', 'telegram']) }).strict(),
+  'chats:telegramLogin': z.discriminatedUnion('step', [
+    z.object({ step: z.literal('start'), apiId: z.number().int().positive().max(2_147_483_647), apiHash: z.string().trim().min(8).max(64), phone: z.string().trim().min(6).max(24) }).strict(),
+    z.object({ step: z.literal('code'), code: z.string().trim().min(3).max(12) }).strict(),
+    z.object({ step: z.literal('password'), password: z.string().min(1).max(256) }).strict(),
+    z.object({ step: z.literal('cancel') }).strict(),
+  ]),
   'livechat:answer': z.object({ id: z.string().regex(/^lc_[A-Za-z0-9_-]{4,64}$/), text: z.string().trim().min(1).max(1500) }).strict(),
   'livechat:pause': z.object({ id: z.string().regex(/^lc_[A-Za-z0-9_-]{4,64}$/) }).strict(),
   'livechat:resume': z.object({ id: z.string().regex(/^lc_[A-Za-z0-9_-]{4,64}$/) }).strict(),
@@ -935,7 +941,8 @@ export interface InvokeOutputs {
   'livechat:auto': AutoAnswer[];
   'livechat:autoStop': { stopped: boolean };
   'livechat:autoStart': AutoAnswer;
-  'chats:accounts': Array<{ app: 'whatsapp' | 'telegram'; status: 'not_linked' | 'linking' | 'loading' | 'ready'; phone: string | null; name: string | null; linkedAt: string | null }>;
+  'chats:accounts': Array<{ app: 'whatsapp' | 'telegram'; status: 'not_linked' | 'linking' | 'loading' | 'ready'; phone: string | null; name: string | null; linkedAt: string | null; official: boolean }>;
+  'chats:telegramLogin': { next: 'code' | 'password' | 'cancelled' } | { next: 'done'; account: { phone: string | null; name: string | null; linkedAt: string } };
   'chats:link': { status: 'not_linked' | 'linking' | 'loading' | 'ready' };
   'chats:unlink': { unlinked: boolean };
   'livechat:answer': LiveChatSession;

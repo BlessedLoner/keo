@@ -190,6 +190,22 @@ export class KeoBrowser {
     return r.result.value as T;
   }
 
+  /**
+   * Runs one of Keo's own scripts in the page itself (where a web app keeps its own data, such as
+   * WhatsApp's list of chats). For Keo's own integrations only — never text from a page or the model.
+   */
+  async evaluatePage<T>(expression: string): Promise<T> {
+    const p = await this.page();
+    const cdp = await this.ensure();
+    const r = await withTimeout(
+      cdp.send<{ result: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, p.sessionId!),
+      20000,
+      'page_busy',
+    );
+    if (r.exceptionDetails) throw new WebError('page_script_failed', (r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? '').split('\n')[0]!.slice(0, 200));
+    return r.result.value as T;
+  }
+
   browserLabel(): string {
     return this.label;
   }
@@ -216,6 +232,9 @@ export class KeoBrowser {
     const dir = this.o.profileDir();
     fs.mkdirSync(dir, { recursive: true });
     this.lastArgs = launchArgs(dir, this.isHeadless());
+    // Developers only (never set in the app): lets Keo's own tests look inside a background app's page.
+    const debugPort = Number(process.env.KEO_DEV_CHAT_CDP_PORT ?? 0);
+    if (debugPort > 1024 && /[\\/]whatsapp-web$/i.test(dir)) this.lastArgs.splice(1, 0, `--remote-debugging-port=${debugPort}`, '--remote-allow-origins=*');
     const proc = spawn(pick.exe, this.lastArgs, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], windowsHide: false });
     // The last of the browser's own error output, for the log when it fails to start.
     let stderr = '';
@@ -730,6 +749,32 @@ export class KeoBrowser {
       await sleep(250);
     }
     return { met: false, url: p.url, title: p.title, waitedMs: Date.now() - t0 };
+  }
+
+  /**
+   * For Keo's own integrations: clicks a point that opens a file picker and fills the picker with
+   * `files` (the picker never shows). Returns the names the page received.
+   */
+  async chooseFiles(x: number, y: number, files: string[]): Promise<string[]> {
+    const p = await this.page();
+    const cdp = this.cdp!;
+    const sid = p.sessionId!;
+    await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true }, sid);
+    try {
+      const chosen = new Promise<number>((resolve, reject) => {
+        this.chooser = resolve;
+        setTimeout(() => reject(new WebError('no_file_picker', 'The file picker did not open.')), 6000);
+      });
+      await this.mouseClick(p, x, y);
+      const backendNodeId = await chosen;
+      await cdp.send('DOM.setFileInputFiles', { files, backendNodeId }, sid);
+      const { object } = await cdp.send<{ object: { objectId: string } }>('DOM.resolveNode', { backendNodeId }, sid);
+      const r = await cdp.send<{ result: { value: string[] } }>('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function () { return Array.prototype.map.call(this.files || [], function (f) { return f.name; }); }', returnByValue: true }, sid);
+      return r.result.value ?? [];
+    } finally {
+      this.chooser = null;
+      await cdp.send('Page.setInterceptFileChooserDialog', { enabled: false }, sid).catch(() => undefined);
+    }
   }
 
   /** A real mouse click at a point of the current tab (page coordinates), for Keo's own integrations. */
