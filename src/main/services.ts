@@ -1036,6 +1036,17 @@ export class Services {
             if (!gray) throw new KeoError('unreadable', 'The drawing could not be read.');
             return { gray, rgba: d.imageTools.rgba?.(r.path, 720) ?? null };
           },
+          grayOf: d.imageTools.gray
+            ? (png) => {
+                const file = path.join(os.tmpdir(), `keo-brush-${Date.now()}.png`);
+                fs.writeFileSync(file, png);
+                try {
+                  return d.imageTools.gray!(file, 200);
+                } finally {
+                  fs.rmSync(file, { force: true });
+                }
+              }
+            : undefined,
           paletteFile: d.imageTools.png
             ? (img) => {
                 const file = path.join(os.tmpdir(), `keo-palette-${Date.now()}.png`);

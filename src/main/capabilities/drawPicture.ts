@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { z } from 'zod';
 import { lineArtPlan, type Gray } from '../desktop/lineArt';
-import { colourLayers, paletteImage, swatchBoxes, type Rgb } from '../desktop/colourPlan';
+import { brushPlan, colourMap, paletteImage, strokeWidth, swatchBoxes, type Rgb } from '../desktop/colourPlan';
 import { allowCheck, bringToFront, FRESH_TARGET_NOTE, Target, targetLabel, type CapabilityDeps } from './builtins';
 import { CapabilityError, defineCapability, type AnyCapability } from './types';
 
@@ -60,6 +60,8 @@ export function drawPictureCapabilities(
       unavailable: () => string | null;
       /** Saves the palette strip as a PNG file (for the clipboard); its path. */
       paletteFile?: (img: { width: number; height: number; data: Uint8Array }) => string;
+      /** A screenshot (PNG) as brightness, to measure the brush. */
+      grayOf?: (png: Buffer) => Gray | null;
     };
   },
 ): AnyCapability[] {
@@ -192,8 +194,8 @@ export function drawPictureCapabilities(
     const ch = i.area.h;
     const rgba = art.rgba;
     const sample = (x: number, y: number): Rgb | null => {
-      // The palette's corner stays clear of paint.
-      if (y < 22 && x < 240) return null;
+      // The palette's corner (and the brush test) stays clear of paint.
+      if (y < 40 && x < 320) return null;
       const [px, py] = toPicture((x / (cw - 1)) * 1000, (y / (ch - 1)) * 1000);
       const ix = Math.round(px);
       const iy = Math.round(py);
@@ -201,16 +203,17 @@ export function drawPictureCapabilities(
       const k = (iy * rgba.width + ix) * 4;
       return [rgba.data[k]!, rgba.data[k + 1]!, rgba.data[k + 2]!];
     };
-    const layers = colourLayers(cw, ch, sample, { max: 10 });
-    if (!layers.colours.length) {
+    const { colours: paints, label } = colourMap(cw, ch, sample, 10);
+    if (!paints.length) {
       await ink();
       return { colours: 0, areas: 0 };
     }
     // Paint's tools, from its own controls.
     const snap = await b.uiaSnapshot(i.target.hwnd, { maxNodes: 900, maxDepth: 40, budgetMs: 6000 });
-    const tool = (re: RegExp) => snap.nodes.find((n) => re.test(n.name) && (n.w ?? 0) > 0 && !n.offscreen);
+    const tool = (re: RegExp, role?: RegExp) => snap.nodes.find((n) => re.test(n.name) && (!role || role.test(n.role)) && (n.w ?? 0) > 0 && !n.offscreen);
     const picker = tool(/^colou?r picker$/i);
     const pencil = tool(/^pencil$/i);
+    const sizer = tool(/^size$/i, /slider/i);
     if (!picker || !pencil) throw new Error('Paint’s colour picker or pencil was not found');
     const press = async (n: { rid: string; name: string }) => {
       if (signal.aborted) throw new CapabilityError('cancelled', 'Stopped while colouring.', { dispatched: 'yes' });
@@ -234,40 +237,75 @@ export function drawPictureCapabilities(
       await sleep(pause);
     };
     // 1. The palette strip (the colours, then black for the ink), pasted into the top-left corner.
-    const colours: Rgb[] = [...layers.colours, [0, 0, 0]];
+    const colours: Rgb[] = [...paints, [0, 0, 0]];
     const file = d.lineArt.paletteFile(paletteImage(colours));
     await b.setClipboardFiles(file, true);
     await b.keys(i.target.hwnd, [0x11], 0x56); // Ctrl+V
     await sleep(900);
     await click(onCanvas(cw - 4, ch - 4), 400, 'the canvas to place the palette');
     const swatches = swatchBoxes(colours.length, 12, 5, [0, 0]);
+    const stripEnd = colours.length * 17;
     const pick = async (k: number) => {
       const s = swatches[k]!;
       await press(picker);
       await click(onCanvas(s.x + s.w / 2, s.y + s.h / 2), 250, 'a palette colour');
       await press(pencil);
     };
-    // 2. Each colour, row by row.
-    let areas = 0;
-    for (let c = 0; c < layers.colours.length; c++) {
-      const runs = layers.runs[c]!;
-      if (!runs.length) continue;
-      await pick(c);
-      await drawAll(runs.map(([x1, y1, x2, y2]) => [onCanvas(x1!, y1!), onCanvas(x2!, y2!)]));
-      areas += runs.length;
+    // 2. The brush, like an artist trying it on the corner of the paper: set a size, draw a short
+    //    test line in black, look at it, and paint with the width it really has.
+    const trial = { x: stripEnd + 12, y: 12 };
+    const testLine = async (): Promise<number> => {
+      await drawAll([[onCanvas(trial.x, trial.y), onCanvas(trial.x + 30, trial.y)]]);
+      if (!d.lineArt?.grayOf || !b.screenshot) return 1;
+      const [sx, sy] = onCanvas(trial.x - 2, 0);
+      const png = await b.screenshot({ x: Math.round(sx), y: Math.round(sy), width: 36, height: 30 }).catch(() => null);
+      const g = png ? d.lineArt.grayOf(png) : null;
+      return g ? Math.max(1, strokeWidth(g)) : 1;
+    };
+    const setSize = async (keys: number[]) => {
+      if (!sizer) return;
+      await b.uiaAct(i.target.hwnd, sizer.rid, 'focus').catch(() => undefined);
+      for (const k of keys) await b.keys(i.target.hwnd, [], k).catch(() => undefined);
+      await sleep(200);
+    };
+    const HOME = 0x24;
+    const UP = 0x26;
+    await pick(colours.length - 1);
+    await setSize([HOME, UP, UP, UP, UP, UP, UP]);
+    let brush = await testLine();
+    if (brush < 4) {
+      await setSize([UP, UP, UP, UP, UP, UP]);
+      brush = await testLine();
     }
-    // 3. The ink on top, in black.
+    brush = Math.max(1, Math.min(brush, 16));
+    // 3. Each colour: the inside with the brush, back and forth.
+    const plans = paints.map((_, c) => brushPlan(label, cw, ch, c, brush));
+    let areas = 0;
+    for (let c = 0; c < paints.length; c++) {
+      if (!plans[c]!.fill.length) continue;
+      await pick(c);
+      await drawAll(plans[c]!.fill.map((st) => st.map(([x, y]) => onCanvas(x, y))));
+      areas += plans[c]!.fill.length;
+    }
+    // 4. A fine pencil for the edges the brush could not reach, then the ink on top.
+    await setSize([HOME]);
+    for (let c = 0; c < paints.length; c++) {
+      if (!plans[c]!.edges.length) continue;
+      await pick(c);
+      await drawAll(plans[c]!.edges.map((st) => st.map(([x, y]) => onCanvas(x, y))));
+      areas += plans[c]!.edges.length;
+    }
     await pick(colours.length - 1);
     await ink();
-    // 4. The palette goes: paper white over it, then black again for whatever the user does next.
+    // 5. The palette and the test lines go: paper white over that corner.
     await press(picker);
     await click(onCanvas(cw - 4, ch - 4), 250, 'the paper');
     await press(pencil);
-    const strip: Array<Array<[number, number]>> = [];
-    const width = colours.length * 17;
-    for (let y = 0; y < 13; y++) strip.push([onCanvas(0, y), onCanvas(width, y)]);
-    await drawAll(strip);
-    return { colours: layers.colours.length, areas };
+    const corner: Array<Array<[number, number]>> = [];
+    const right = Math.min(cw - 1, trial.x + 48);
+    for (let y = 0; y <= Math.min(ch - 1, trial.y + 20); y++) corner.push([onCanvas(0, y), onCanvas(right, y)]);
+    await drawAll(corner);
+    return { colours: paints.length, areas };
   }
 
   return [draw] as AnyCapability[];

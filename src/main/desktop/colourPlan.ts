@@ -238,3 +238,159 @@ export function colourLayers(cw: number, ch: number, sample: (x: number, y: numb
   }
   return { colours, runs };
 }
+
+/** Which palette colour each canvas pixel gets (-1: paper, left white). Outlines take the colour on their left. */
+export function colourMap(cw: number, ch: number, sample: (x: number, y: number) => Rgb | null, max = 10): { colours: Rgb[]; label: Int16Array } {
+  const label = new Int16Array(cw * ch).fill(-1);
+  const isPaper = (c: Rgb) => c[0] > 232 && c[1] > 232 && c[2] > 232;
+  const isInk = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 55;
+  const seen: Array<Omit<Region, 'paint'>> = [];
+  for (let y = 0; y < ch; y += 3)
+    for (let x = 0; x < cw; x += 3) {
+      const c = sample(x, y);
+      if (c && !isPaper(c) && !isInk(c)) seen.push({ seed: [x, y], colour: c, area: 1 });
+    }
+  if (!seen.length) return { colours: [], label };
+  const { colours } = palette(seen, max);
+  const nearest = (c: Rgb) => colours.reduce((bi, p, i) => (d2(p, c) < d2(colours[bi]!, c) ? i : bi), 0);
+  for (let y = 0; y < ch; y++) {
+    let prev = -1;
+    for (let x = 0; x < cw; x++) {
+      const c = sample(x, y);
+      const k = !c || isPaper(c) ? -1 : isInk(c) ? prev : nearest(c);
+      label[y * cw + x] = k;
+      prev = k;
+    }
+  }
+  return { colours, label };
+}
+
+/**
+ * How a painter lays one colour with a brush `size` pixels wide: the inside of each patch in long
+ * back-and-forth strokes (`fill`, point lists in canvas pixels, never closer than half a brush to
+ * the patch's edge, so no paint goes over it), then whatever the brush could not reach is touched
+ * up with a fine pencil (`edges`, row runs [x1, y, x2, y]).
+ */
+export function brushPlan(label: Int16Array, cw: number, ch: number, colour: number, size: number): { fill: Array<Array<[number, number]>>; edges: Array<Array<[number, number]>> } {
+  const mask = new Uint8Array(cw * ch);
+  for (let k = 0; k < mask.length; k++) mask[k] = label[k] === colour ? 1 : 0;
+  const big = snake(mask, cw, ch, size);
+  // What the brush did not reach: the same back-and-forth, with a fine pencil.
+  const rest = new Uint8Array(cw * ch);
+  for (let k = 0; k < mask.length; k++) rest[k] = mask[k] && !big.covered[k] ? 1 : 0;
+  return { fill: big.strokes, edges: size > 1 ? snake(rest, cw, ch, 1).strokes : [] };
+}
+
+/**
+ * Back-and-forth strokes of a brush `size` pixels wide over `mask`: the brush never goes outside it
+ * (its centre keeps half a brush from the edge), and a stroke turns to the next band while the turn
+ * stays inside. `covered`: the pixels the brush paints.
+ */
+export function snake(mask: Uint8Array, cw: number, ch: number, size: number): { strokes: Array<Array<[number, number]>>; covered: Uint8Array } {
+  const h = Math.max(0, Math.floor((size - 1) / 2));
+  const step = Math.max(1, size - 1);
+  // Eroded by h both ways: where the brush centre can go.
+  let er = Uint8Array.from(mask);
+  if (h > 0) {
+    const v = new Uint8Array(cw * ch);
+    for (let x = 0; x < cw; x++) {
+      let run = 0;
+      const ok = new Int32Array(ch);
+      for (let y = 0; y < ch; y++) {
+        run = er[y * cw + x] ? run + 1 : 0;
+        ok[y] = run;
+      }
+      for (let y = h; y < ch - h; y++) v[y * cw + x] = ok[y + h]! >= 2 * h + 1 ? 1 : 0;
+    }
+    const e2 = new Uint8Array(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      let run = 0;
+      const ok = new Int32Array(cw);
+      for (let x = 0; x < cw; x++) {
+        run = v[y * cw + x] ? run + 1 : 0;
+        ok[x] = run;
+      }
+      for (let x = h; x < cw - h; x++) e2[y * cw + x] = ok[x + h]! >= 2 * h + 1 ? 1 : 0;
+    }
+    er = e2;
+  }
+  type Run = { y: number; x1: number; x2: number; used: boolean };
+  const rows = new Map<number, Run[]>();
+  for (let y = h; y < ch - h; y += step) {
+    const list: Run[] = [];
+    let start = -1;
+    for (let x = 0; x <= cw; x++) {
+      const on = x < cw && !!er[y * cw + x];
+      if (on && start < 0) start = x;
+      if (!on && start >= 0) {
+        list.push({ y, x1: start, x2: x - 1, used: false });
+        start = -1;
+      }
+    }
+    if (list.length) rows.set(y, list);
+  }
+  const clear = (ax: number, ay: number, bx: number, by: number) => {
+    const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+    for (let t = 0; t <= n; t++) {
+      const x = Math.round(ax + ((bx - ax) * t) / n);
+      const y = Math.round(ay + ((by - ay) * t) / n);
+      if (!er[y * cw + x]) return false;
+    }
+    return true;
+  };
+  const strokes: Array<Array<[number, number]>> = [];
+  const covered = new Uint8Array(cw * ch);
+  const cover = (r: Run) => {
+    for (let y = Math.max(0, r.y - h); y <= Math.min(ch - 1, r.y + h); y++) for (let x = Math.max(0, r.x1 - h); x <= Math.min(cw - 1, r.x2 + h); x++) covered[y * cw + x] = 1;
+  };
+  const coverMove = (ax: number, ay: number, bx: number, by: number) => {
+    const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+    for (let t = 0; t <= n; t++) {
+      const cx = Math.round(ax + ((bx - ax) * t) / n);
+      const cy = Math.round(ay + ((by - ay) * t) / n);
+      for (let y = Math.max(0, cy - h); y <= Math.min(ch - 1, cy + h); y++) for (let x = Math.max(0, cx - h); x <= Math.min(cw - 1, cx + h); x++) covered[y * cw + x] = 1;
+    }
+  };
+  const ys = [...rows.keys()].sort((a, b) => a - b);
+  for (const y0 of ys) {
+    for (const first of rows.get(y0)!) {
+      if (first.used) continue;
+      const stroke: Array<[number, number]> = [];
+      let r: Run | undefined = first;
+      let ltr = true;
+      while (r) {
+        const cur: Run = r;
+        cur.used = true;
+        cover(cur);
+        const a: number = ltr ? cur.x1 : cur.x2;
+        const endX: number = ltr ? cur.x2 : cur.x1;
+        if (stroke.length) {
+          const [px, py] = stroke[stroke.length - 1]!;
+          coverMove(px, py, a, cur.y);
+        }
+        stroke.push([a, cur.y], [endX, cur.y]);
+        const next: Run[] = rows.get(cur.y + step) ?? [];
+        ltr = !ltr;
+        const goLtr = ltr;
+        r = next.find((n: Run): boolean => !n.used && clear(endX, cur.y, goLtr ? n.x1 : n.x2, n.y));
+      }
+      strokes.push(stroke);
+    }
+  }
+  return { strokes, covered };
+}
+
+/** A brush stroke's width, from a picture of a horizontal test stroke (darkest column's dark run). */
+export function strokeWidth(g: { width: number; height: number; data: Uint8Array }): number {
+  let best = 0;
+  for (let x = Math.floor(g.width * 0.3); x < Math.ceil(g.width * 0.7); x++) {
+    let run = 0;
+    let longest = 0;
+    for (let y = 0; y < g.height; y++) {
+      run = g.data[y * g.width + x]! < 140 ? run + 1 : 0;
+      longest = Math.max(longest, run);
+    }
+    best = Math.max(best, longest);
+  }
+  return best;
+}

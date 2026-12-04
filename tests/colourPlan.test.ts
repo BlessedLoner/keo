@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colourLayers, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
+import { brushPlan, colourLayers, colourMap, strokeWidth, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
 import { lineArtPrompt } from '../src/main/capabilities/drawPicture';
 
 /** A square outline (0–1000 units) on a 100×100 canvas, split in two by a middle line. */
@@ -80,6 +80,58 @@ describe('colouring in a traced drawing', () => {
     }
     // The middle row is one stroke across the whole disc.
     expect(rows.filter((r) => r[1] === 20)).toHaveLength(1);
+  });
+
+  it('paints a patch like a painter: few long brush strokes inside, a fine pencil only at the edges, never outside', () => {
+    // A red disc (radius 30) on a 100×80 canvas.
+    const sample = (x: number, y: number): Rgb => (Math.hypot(x - 50, y - 40) < 30 ? [210, 40, 40] : [255, 255, 255]);
+    const { colours, label } = colourMap(100, 80, sample);
+    expect(colours).toHaveLength(1);
+    const size = 7;
+    const { fill, edges } = brushPlan(label, 100, 80, 0, size);
+    // A brush 7 px wide fills a disc of radius 30 in a handful of strokes (not 60 rows).
+    expect(fill.length).toBeLessThan(6);
+    const covered = new Uint8Array(100 * 80);
+    const h = (size - 1) / 2;
+    for (const st of fill)
+      for (let k = 0; k + 1 < st.length; k++) {
+        const [[ax, ay], [bx, by]] = [st[k]!, st[k + 1]!];
+        const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+        for (let t = 0; t <= n; t++) {
+          const cx = Math.round(ax + ((bx - ax) * t) / n);
+          const cy = Math.round(ay + ((by - ay) * t) / n);
+          // The whole brush stays on the patch.
+          for (let y = cy - h; y <= cy + h; y++)
+            for (let x = cx - h; x <= cx + h; x++) {
+              expect(label[y * 100 + x]).toBe(0);
+              covered[y * 100 + x] = 1;
+            }
+        }
+      }
+    for (const st of edges)
+      for (let k = 0; k < st.length; k++) {
+        const [ax, ay] = st[k]!;
+        const [bx, by] = st[k + 1] ?? st[k]!;
+        const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+        for (let t = 0; t <= n; t++) {
+          const x = Math.round(ax + ((bx - ax) * t) / n);
+          const y = Math.round(ay + ((by - ay) * t) / n);
+          expect(label[y * 100 + x]).toBe(0); // the pencil stays on the patch too
+          covered[y * 100 + x] = 1;
+        }
+      }
+    // Brush + pencil together cover every pixel of the patch.
+    for (let k = 0; k < label.length; k++) if (label[k] === 0) expect(covered[k]).toBe(1);
+    // Far fewer separate strokes than painting row by row.
+    expect(fill.length + edges.length).toBeLessThan(colourLayers(100, 80, sample).runs[0]!.length);
+  });
+
+  it('measures a test stroke’s real width from a picture of it', () => {
+    const w = 40;
+    const hgt = 20;
+    const data = new Uint8Array(w * hgt).fill(255);
+    for (let y = 8; y < 13; y++) for (let x = 5; x < 35; x++) data[y * w + x] = 20;
+    expect(strokeWidth({ width: w, height: hgt, data })).toBe(5);
   });
 
   it('asks for a full-colour illustration with closed black outlines when colouring', () => {
