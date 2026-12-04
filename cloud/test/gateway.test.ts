@@ -43,6 +43,8 @@ class World {
   upstream: Array<{ auth: string | null; body: Record<string, unknown> }> = [];
   pending: Promise<unknown>[] = [];
   upstreamStatus = 200;
+  /** Models the fake service no longer offers (404 "No endpoint found"). */
+  goneModels = new Set<string>();
   /** Each upstream call waits this long (so calls overlap). */
   upstreamDelayMs = 0;
   /** The stream ends without its usage chunk. */
@@ -184,6 +186,7 @@ class World {
       this.upstream.push({ auth: headers.get('authorization'), body });
       if (this.upstreamDelayMs) await new Promise((r) => setTimeout(r, this.upstreamDelayMs));
       if (this.upstreamStatus !== 200) return j(this.upstreamStatus, { error: { message: 'Upstream says no' } });
+      if (typeof body.model === 'string' && this.goneModels.has(body.model)) return j(404, { error: { message: `No endpoint found for model "${body.model}"` } });
       if (url.pathname === '/api/v1/images') return j(200, { data: [{ b64_json: 'UElD', media_type: 'image/png' }], usage: { cost: 0.01 } });
       if (body.plugins) {
         const cite = (u: string, t: string) => ({ type: 'url_citation', url_citation: { url: u, title: t, content: `About ${t}\n  text` } });
@@ -334,10 +337,18 @@ describe('Keo Cloud gateway', () => {
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ b64: 'UElD', mediaType: 'image/png' });
     const sent = w.upstream[0]!.body;
-    expect(sent).toMatchObject({ model: 'openai/gpt-image-1-mini', aspect_ratio: '3:2', quality: 'high', input_references: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } }] });
+    expect(sent).toMatchObject({ model: 'openai/gpt-image-2', aspect_ratio: '3:2', quality: 'high', input_references: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } }] });
     expect(sent.background).toBeUndefined();
     await w.settle();
     expect(w.usage.get(`u-ana|${DAY}`)).toMatchObject({ images: 1, cost_usd: 0.01 });
+  });
+
+  it('a picture or speech model the service has retired is replaced by the next one (nothing fails because of it)', async () => {
+    w.setPlan('pro');
+    w.goneModels.add('openai/gpt-image-2');
+    const r = await w.call('/v1/images', { token: 'tok-ana', body: { prompt: 'a red bicycle' } });
+    expect(r.status).toBe(200);
+    expect(w.upstream.map((u) => u.body.model)).toEqual(['openai/gpt-image-2', 'google/gemini-3.1-flash-image']);
   });
 
   it('speaks text in the chosen voice as a WAV file, and counts the seconds', async () => {

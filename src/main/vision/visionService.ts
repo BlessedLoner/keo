@@ -26,6 +26,8 @@ export interface ImageTools {
   fit(png: Buffer, maxSide: number): Buffer;
   /** A picture file as a JPEG at most maxSide pixels on its longest side (null: it could not be read). */
   jpeg?(file: string, maxSide: number): Buffer | null;
+  /** A picture file's brightness (0 dark … 255 light), at most maxSide pixels on its longest side. */
+  gray?(file: string, maxSide: number): { width: number; height: number; data: Uint8Array } | null;
 }
 
 export interface FreshObservation extends Observation {

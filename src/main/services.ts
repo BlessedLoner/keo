@@ -40,6 +40,7 @@ import { AgentService, deriveTitle, type PendingQuestion } from './agent/agentSe
 import { advancedCapabilities, resolveWhatsApp, whatsappCheck } from './capabilities/advanced';
 import { liveChatCapabilities } from './capabilities/liveChat';
 import { chatActionCapabilities } from './capabilities/chatActions';
+import { drawPictureCapabilities } from './capabilities/drawPicture';
 import { accessCapabilities } from './capabilities/access';
 import { appCapabilities } from './capabilities/apps';
 import { researchCapabilities } from './capabilities/research';
@@ -265,6 +266,9 @@ export interface ServiceDeps {
 
 export type Push = (channel: string, payload: unknown) => void;
 
+/** Actions where Keo works on the user's screen (the glow shows while they run). */
+const WORKS_ON_SCREEN = /^(desktop|computer|vision)\.|^apps\.(open|settings_page)$|^browser\.open_tab$|^whatsapp\.(open_chat|read_chat|send_message|send_file)$|^screen\.look$/;
+
 export function memoryClipboard(initial = ''): { readText(): Promise<string>; writeText(text: string): Promise<void> } {
   let v = initial;
   return {
@@ -318,6 +322,36 @@ export class Services {
   readonly live: LiveChatService;
   /** Long requests running in the background, each in its own hidden conversation. */
   readonly jobs: BackgroundJobs;
+  /** The "Keo is working here" glow: on while Full control is active or Keo is working on the screen. */
+  private glowControl = false;
+  private glowWorkUntil = 0;
+  private glowTimer: NodeJS.Timeout | null = null;
+  private glowOn = false;
+
+  /** Keo is working on the screen: keep the glow on for `ms` (`exact` = shorten it, e.g. the turn ended). */
+  private glowFor(ms: number, exact = false): void {
+    const until = Date.now() + ms;
+    this.glowWorkUntil = exact ? until : Math.max(this.glowWorkUntil, until);
+    this.syncGlow();
+  }
+
+  private syncGlow(): void {
+    const ui = this.ui.control;
+    if (this.glowTimer) clearTimeout(this.glowTimer);
+    this.glowTimer = null;
+    const working = this.glowWorkUntil > Date.now();
+    const on = this.glowControl || working;
+    if (on !== this.glowOn) {
+      this.glowOn = on;
+      if (on) ui?.showBanner();
+      else ui?.hideBanner();
+    }
+    if (working) {
+      this.glowTimer = setTimeout(() => this.syncGlow(), this.glowWorkUntil - Date.now() + 50);
+      this.glowTimer.unref?.();
+    }
+  }
+
   /** Settings → Connected apps: the user's own WhatsApp and Telegram, as linked to Keo. */
   async chatAccounts(): Promise<Array<{ app: 'whatsapp' | 'telegram'; status: 'not_linked' | 'linking' | 'loading' | 'ready'; phone: string | null; name: string | null; linkedAt: string | null; official: boolean }>> {
     const out = [];
@@ -521,7 +555,23 @@ export class Services {
     this.grants = new GrantService(this.audit);
     this.desktop = new DesktopService(d.desktopBackend);
     this.control = new ControlSession({
-      ui: () => this.ui.control ?? null,
+      ui: () => {
+        const u = this.ui.control;
+        if (!u) return null;
+        return {
+          ...u,
+          showBanner: () => {
+            this.glowControl = true;
+            this.syncGlow();
+          },
+          hideBanner: () => {
+            // Control ended (the user took over, pressed Stop, or Keo went quiet): the glow goes now.
+            this.glowControl = false;
+            this.glowWorkUntil = 0;
+            this.syncGlow();
+          },
+        };
+      },
       idleMs: async () => (await this.desktop.backend.userActivity()).idleMs,
       stopAll: () => void this.stopAll(),
       log: this.log,
@@ -534,6 +584,7 @@ export class Services {
     this.clipboard = d.clipboard ?? memoryClipboard();
     this.launchTestWindow = d.launchTestWindow ?? launchPowerShellTestWindow;
     const capDeps: CapabilityDeps = {
+      drawPictureAvailable: () => !!d.imageTools.gray && this.pictures.aiAvailable(),
       researchCopy: (text) => this.researchCopy(text),
       memory: this.memory,
       projects: this.projects,
@@ -973,6 +1024,20 @@ export class Services {
           this.ui.showMarks?.(recent, marks, seconds);
         },
       }),
+      ...drawPictureCapabilities({
+        ...capDeps,
+        lineArt: {
+          unavailable: () => (!d.imageTools.gray ? 'Drawing pictures is not available here.' : this.pictures.aiAvailable() ? null : 'Drawing pictures needs your Keo account (sign in) or an OpenAI API key.'),
+          make: async (prompt, signal, reference) => {
+            // High quality: fine lines survive tracing (a rough picture makes a rough drawing).
+            const o = { name: 'Keo drawing guide', size: '1024x1024', quality: 'high', background: 'opaque' as const };
+            const r = reference ? await this.pictures.aiEdit(reference, prompt, o, signal) : await this.pictures.generate(prompt, o, signal);
+            const g = d.imageTools.gray?.(r.path, 720);
+            if (!g) throw new KeoError('unreadable', 'The line drawing could not be read.');
+            return g;
+          },
+        },
+      }),
       ...computerCapabilities({
         desktop: this.desktop,
         clipboard: capDeps.clipboard,
@@ -1247,6 +1312,7 @@ export class Services {
       (e: AgentEvent) => {
         this.push('agent:event', e);
         if (e.type === 'turn_finished') {
+          if (this.glowWorkUntil > Date.now()) this.glowFor(2500, true);
           this.showVisualOutsideChat(e.conversationId, e.message);
           this.linkWork(e.conversationId, e.message);
         }
@@ -1409,6 +1475,7 @@ export class Services {
       this.remote?.tasksChanged();
     });
     this.tasks.onActivity((a) => {
+      if (a.phase === 'executing' && WORKS_ON_SCREEN.test(a.capabilityId)) this.glowFor(20_000);
       const step = this.taskRepo.stepById(a.stepId);
       const app = (step?.input as { target?: { processName?: string } } | null)?.target?.processName ?? null;
       this.presence.stepActivity(a, app);

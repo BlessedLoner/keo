@@ -970,6 +970,8 @@ app.whenReady().then(() => {
       const svc = services;
       presenceWindows = new PresenceWindows(svc, log, rendererUrl, path.join(__dirname, '../preload/index.js'), showMain);
       svc.desktop.stepAside = () => presenceWindows?.stepAsideResults();
+      // The "Keo is working here" glow is built ahead of time (hidden) so it shows instantly.
+      setTimeout(() => presenceWindows?.prepareControlGlow(), 4000);
       svc.ui = {
         showCommandBar: () => presenceWindows?.showCommandBar(),
         showMain: (view) => showMain(view),

@@ -133,6 +133,8 @@ export async function waitForText(d: CapabilityDeps, hwnd: string, want: string,
 export const FRESH_TARGET_NOTE = ' Keo brings the window to the front itself as part of the approved action, so you do not need desktop__focus_window first. Take the target from desktop__list_windows in this conversation; never invent handles.';
 
 export interface CapabilityDeps {
+  /** Whether desktop__draw_picture (traced real pictures) can run now. */
+  drawPictureAvailable?: () => boolean;
   memory: MemoryRepo;
   projects: ProjectRepo;
   observations: ObservationRepo;
@@ -753,6 +755,9 @@ export function builtinCapabilities(d: CapabilityDeps): AnyCapability[] {
     },
   });
 
+  /** What desktop__draw is for: shapes and marks, not pictures of things. */
+  const SIMPLE_SHAPES = /\b(lines?|circles?|ovals?|squares?|rectangles?|box(es)?|triangles?|arrows?|stars?|hearts?|shapes?|underline|border|frame|grid|tick|check ?mark|cross|x|zig-?zag|spiral|wave|dots?|signature|scribble|pattern)\b/i;
+
   /** Apps whose canvas is meant for drawing: drawing there can run hands-free. */
   const DRAWING_APPS = /^(mspaint|paint|paintdotnet|paint\.net|krita|gimp.*|inkscape|clipstudiopaint|artrage|sketchbook|fresh ?paint|whiteboard|ms-whiteboard.*)$/i;
 
@@ -761,7 +766,7 @@ export function builtinCapabilities(d: CapabilityDeps): AnyCapability[] {
     version: '1.0.0',
     title: 'Draw in a window',
     description:
-      'Draw lines and shapes by dragging with the left mouse button on a drawing surface (for example the canvas in Paint). Give `area`, the canvas box [x, y, w, h] from desktop__inspect_window (window coordinates; if the canvas is not listed, use a clear middle part of the window), and `strokes`: each stroke is a flat list of points x1, y1, x2, y2, … on a 0–1000 scale inside the area (0,0 = top-left, 1000,1000 = bottom-right); the pen lifts between strokes. Pick the tool, brush size and colour first with desktop__invoke_element. Draw a whole picture in one or a few calls (up to 80 strokes each); use many points for curves (circles: 24 or more).' +
+      'Draw SIMPLE lines and shapes (a line, circle, box, arrow, star, underline, tick) by dragging with the left mouse button on a drawing surface (for example the canvas in Paint). NOT for a picture of a thing (an animal, person, object, place, scene): use desktop__draw_picture for that — drawn point by point here it looks crude. Give `area`, the canvas box [x, y, w, h] from desktop__inspect_window (window coordinates; if the canvas is not listed, use a clear middle part of the window), and `strokes`: each stroke is a flat list of points x1, y1, x2, y2, … on a 0–1000 scale inside the area (0,0 = top-left, 1000,1000 = bottom-right); the pen lifts between strokes. Pick the tool, brush size and colour first with desktop__invoke_element. Draw a whole picture in one or a few calls (up to 80 strokes each); use many points for curves (circles: 24 or more).' +
       FRESH_TARGET_NOTE,
     input: z
       .object({
@@ -785,7 +790,13 @@ export function builtinCapabilities(d: CapabilityDeps): AnyCapability[] {
     maxAttempts: 1,
     modelVisible: true,
     verificationPolicy: 'Every point is checked to be inside the window and not covered by another window; the drawing itself is not checked.',
-    precheck: (i, s) => allowCheck(i.target, s),
+    precheck: (i, s) => {
+      // A picture of a thing is traced from a real drawing (desktop__draw_picture), never guessed point by point.
+      const points = i.strokes.reduce((n, st) => n + st.length / 2, 0);
+      if (d.drawPictureAvailable?.() && (i.strokes.length > 12 || points > 300) && !SIMPLE_SHAPES.test(i.what ?? ''))
+        return `That is a picture, not a simple shape: draw it with desktop__draw_picture (subject: "${(i.what ?? 'what the user asked for').slice(0, 80)}", same target and area) — it traces a real line drawing so it looks right.`;
+      return allowCheck(i.target, s);
+    },
     preview: (i) => ({
       summary: `Draw${i.what ? ` ${i.what}` : ''} in ${i.target.processName} (${i.strokes.length} stroke${i.strokes.length === 1 ? '' : 's'})`,
       target: targetLabel(i.target),

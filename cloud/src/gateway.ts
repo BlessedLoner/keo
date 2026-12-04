@@ -527,6 +527,18 @@ export function keoSideProblem(status: number, message: string): boolean {
   return status === 402 || status === 401 || status === 403 || /\b(credits?|billing|insufficient|payment|key limit|spend(ing)? limit|no auth|api key)\b/i.test(message);
 }
 
+/** Picture models to use, best first (OpenRouter ids). */
+export const IMAGE_MODELS = ['openai/gpt-image-2', 'google/gemini-3.1-flash-image'];
+/** Speech-to-text models (they hear audio), best first. */
+export const STT_MODELS = ['google/gemini-3.5-flash-lite', 'qwen/qwen3.8-omni-flash'];
+
+/** The service no longer offers that model ("No endpoint found for model …", 404). Reads a copy of the body. */
+export async function modelGone(up: Response): Promise<boolean> {
+  if (up.status !== 404 && up.status !== 400) return false;
+  const text = await up.clone().text().catch(() => '');
+  return /no endpoint found|model.*(not found|does not exist|unavailable|not a valid)/i.test(text);
+}
+
 async function upstreamFailed(up: Response): Promise<Response> {
   const text = await up.text();
   let message = `The AI service answered ${up.status}.`;
@@ -797,19 +809,27 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       const aspect = typeof body.size === 'string' ? ASPECT[body.size] : undefined;
       const h = await holdFor(a, HOLD.picture, 'picture');
       if (h instanceof Response) return h;
-      const up = await toOpenRouter(
-        '/images',
-        {
-          model: env.KEO_IMAGE_MODEL ?? 'openai/gpt-image-1-mini',
-          prompt,
-          n: 1,
-          ...(aspect ? { aspect_ratio: aspect } : {}),
-          ...(quality ? { quality } : {}),
-          ...(background ? { background } : {}),
-          ...(ref ? { input_references: [{ type: 'image_url', image_url: { url: ref } }] } : {}),
-        },
-        a.user.id,
-      );
+      // The chosen model first; when the service no longer offers it, the next one (a model can be
+      // retired at any time — every picture failing because of that is worse than a different model).
+      const models = [...new Set([env.KEO_IMAGE_MODEL, ...IMAGE_MODELS].filter((m): m is string => !!m))];
+      let up: Response | null = null;
+      for (const model of models) {
+        up = await toOpenRouter(
+          '/images',
+          {
+            model,
+            prompt,
+            n: 1,
+            ...(aspect ? { aspect_ratio: aspect } : {}),
+            ...(quality ? { quality } : {}),
+            ...(background ? { background } : {}),
+            ...(ref ? { input_references: [{ type: 'image_url', image_url: { url: ref } }] } : {}),
+          },
+          a.user.id,
+        );
+        if (up.ok || !(await modelGone(up))) break;
+      }
+      up = up!;
       if (!up.ok) {
         done(a, h, {});
         return upstreamFailed(up);
@@ -914,10 +934,8 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       const listenHold = Math.max(0.002, seconds * HOLD.listenPerSecond);
       const h = await holdFor(a, listenHold, 'listen');
       if (h instanceof Response) return h;
-      const up = await toOpenRouter(
-        '/chat/completions',
-        {
-          model: env.KEO_STT_MODEL ?? 'google/gemini-2.5-flash',
+      const sttBody = (model: string) => ({
+          model,
           temperature: 0,
           max_tokens: 1000,
           messages: [
@@ -937,9 +955,14 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
             },
           ],
           usage: { include: true },
-        },
-        a.user.id,
-      );
+        });
+      // The chosen model first, then the next one when the service no longer offers it.
+      let up: Response | null = null;
+      for (const model of [...new Set([env.KEO_STT_MODEL, ...STT_MODELS].filter((m): m is string => !!m))]) {
+        up = await toOpenRouter('/chat/completions', sttBody(model), a.user.id);
+        if (up.ok || !(await modelGone(up))) break;
+      }
+      up = up!;
       if (!up.ok) {
         done(a, h, {});
         return upstreamFailed(up);

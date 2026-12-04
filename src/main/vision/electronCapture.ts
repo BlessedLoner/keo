@@ -44,4 +44,20 @@ export const electronImageTools: ImageTools = {
     const out = scale < 1 ? img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : img;
     return out.toJPEG(85);
   },
+  gray(file, maxSide) {
+    const img = nativeImage.createFromPath(file);
+    if (img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    const scale = Math.min(1, maxSide / Math.max(width, height));
+    const out = scale < 1 ? img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' }) : img;
+    const size = out.getSize();
+    const bmp = out.toBitmap(); // BGRA
+    const data = new Uint8Array(size.width * size.height);
+    for (let k = 0; k < data.length; k++) {
+      const a = bmp[k * 4 + 3]! / 255;
+      // Transparent counts as white paper.
+      data[k] = Math.round((0.114 * bmp[k * 4]! + 0.587 * bmp[k * 4 + 1]! + 0.299 * bmp[k * 4 + 2]!) * a + 255 * (1 - a));
+    }
+    return { width: size.width, height: size.height, data };
+  },
 };

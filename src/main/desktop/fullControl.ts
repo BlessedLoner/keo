@@ -2,7 +2,7 @@ import { CapabilityError } from '../capabilities/types';
 
 /** What the Electron shell provides for Full control (no-ops in tests). */
 export interface ControlUi {
-  /** The “Keo is using your computer” banner with Stop (content-protected: not in screen pictures). */
+  /** The glowing frame and “Keo is working here” tab with Stop (content-protected: not in screen pictures). */
   showBanner(): void;
   hideBanner(): void;
   /** The banner's place in physical screen pixels, or null. */

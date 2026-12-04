@@ -8,7 +8,7 @@ import { VideoApp } from './presence/VideoApp';
 import { PencilApp } from './presence/PencilApp';
 import { KeoModeApp } from './presence/KeoModeApp';
 import { MarksApp } from './presence/MarksApp';
-import { ControlBannerApp } from './presence/ControlBannerApp';
+import { ControlBannerApp, GlowEdgeApp } from './presence/ControlBannerApp';
 import { RenderApp } from './studio/RenderApp';
 import { UiProvider } from './components/ui';
 import { invoke, subscribe } from './lib/api';
@@ -30,8 +30,11 @@ const applyTheme = () =>
       document.documentElement.dataset.theme = st.ui.theme;
     })
     .catch(() => undefined);
-applyTheme();
-subscribe('settings:changed', applyTheme);
+// The glow around the screen has its own fixed look (and no access to settings).
+if (!route.startsWith('#glow-')) {
+  applyTheme();
+  subscribe('settings:changed', applyTheme);
+}
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <StrictMode>
@@ -54,6 +57,8 @@ createRoot(document.getElementById('root') as HTMLElement).render(
         <MarksApp />
       ) : route === '#control' ? (
         <ControlBannerApp />
+      ) : route.startsWith('#glow-') ? (
+        <GlowEdgeApp side={route.slice('#glow-'.length)} />
       ) : (
         <AppStateProvider>
           <App />

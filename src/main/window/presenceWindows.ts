@@ -332,55 +332,95 @@ export class PresenceWindows {
   controlWin: BrowserWindow | null = null;
   private stopKeyOn = false;
 
+  /** The glowing frame around the screen while Keo works: one thin, click-through window per edge. */
+  private glowWins: BrowserWindow[] = [];
+
   /**
-   * “Keo is using your computer — Stop”: a small pill at the top of the main display, always on
-   * top, never focused, and left out of screen pictures (content protection) so Keo never sees
-   * or clicks it by accident.
+   * While Keo uses the computer: a soft glow around the edges of the screen and a small
+   * “Keo is working here — Stop” tab hanging from the top. Everything stays on top, never takes
+   * focus and is left out of screen pictures (content protection) so Keo never sees or clicks it.
+   * The edges let every click through, so nothing under them is ever blocked.
    */
-  showControlBanner(): void {
-    const cur = this.controlWin;
-    if (cur && !cur.isDestroyed()) {
-      if (!cur.isVisible()) cur.showInactive();
-      return;
-    }
-    const d = screen.getPrimaryDisplay().workArea;
-    const width = 440;
-    const height = 48;
-    const win = new BrowserWindow({
-      x: Math.round(d.x + (d.width - width) / 2),
-      y: d.y + 6,
-      width,
-      height,
-      frame: false,
-      transparent: true,
-      resizable: false,
-      movable: false,
-      minimizable: false,
-      maximizable: false,
-      focusable: false,
-      skipTaskbar: true,
-      hasShadow: false,
-      show: false,
-      alwaysOnTop: true,
-      backgroundColor: '#00000000',
-      webPreferences: webPreferences(this.preload),
-    });
-    win.setAlwaysOnTop(true, 'screen-saver');
-    win.setContentProtection(true);
+  /** The glow should be showing (it shows as soon as its windows exist). */
+  private glowShown = false;
+  /** The screens the glow was built for (rebuilt when they change). */
+  private glowLayout = '';
+
+  /**
+   * Builds the glow ahead of time, hidden, so it appears the instant Keo starts working (building
+   * windows on demand took seconds). One frame on every screen; the tab on the main screen.
+   */
+  prepareControlGlow(): void {
+    const displays = screen.getAllDisplays();
+    const layout = JSON.stringify([screen.getPrimaryDisplay().id, displays.map((d) => d.bounds)]);
+    if (layout === this.glowLayout && this.controlWin && !this.controlWin.isDestroyed()) return;
+    this.destroyGlow();
+    this.glowLayout = layout;
+    const overlay = (x: number, y: number, width: number, height: number, hash: string, clickThrough: boolean): BrowserWindow => {
+      const win = new BrowserWindow({
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.round(width),
+        height: Math.round(height),
+        frame: false,
+        transparent: true,
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        focusable: false,
+        skipTaskbar: true,
+        hasShadow: false,
+        show: false,
+        alwaysOnTop: true,
+        backgroundColor: '#00000000',
+        webPreferences: webPreferences(this.preload),
+      });
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setContentProtection(true);
+      if (clickThrough) win.setIgnoreMouseEvents(true);
+      void win.loadURL(this.url(hash));
+      win.webContents.once('did-finish-load', () => {
+        if (!win.isDestroyed() && this.glowShown) win.showInactive();
+      });
+      return win;
+    };
+    const t = 14; // how far the glow reaches in from each edge
+    this.glowWins = displays.flatMap(({ bounds: b }) => [
+      overlay(b.x, b.y, b.width, t, '#glow-top', true),
+      overlay(b.x, b.y + b.height - t, b.width, t, '#glow-bottom', true),
+      overlay(b.x, b.y + t, t, b.height - 2 * t, '#glow-left', true),
+      overlay(b.x + b.width - t, b.y + t, t, b.height - 2 * t, '#glow-right', true),
+    ]);
+    const p = screen.getPrimaryDisplay().bounds;
+    const width = 340;
+    const win = overlay(p.x + (p.width - width) / 2, p.y, width, 46, '#control', false);
     win.on('closed', () => {
       if (this.controlWin === win) this.controlWin = null;
-    });
-    void win.loadURL(this.url('#control'));
-    win.webContents.once('did-finish-load', () => {
-      if (!win.isDestroyed() && this.controlWin === win) win.showInactive();
     });
     this.controlWin = win;
   }
 
-  hideControlBanner(): void {
+  private destroyGlow(): void {
     const w = this.controlWin;
     this.controlWin = null;
     if (w && !w.isDestroyed()) w.destroy();
+    for (const g of this.glowWins) if (!g.isDestroyed()) g.destroy();
+    this.glowWins = [];
+    this.glowLayout = '';
+  }
+
+  /** Shows the glow at once (it is built ahead of time). */
+  showControlBanner(): void {
+    this.glowShown = true;
+    this.prepareControlGlow();
+    for (const w of [...this.glowWins, this.controlWin]) if (w && !w.isDestroyed() && !w.isVisible() && !w.webContents.isLoading()) w.showInactive();
+  }
+
+  /** Hides the glow (kept, hidden, for next time). */
+  hideControlBanner(): void {
+    this.glowShown = false;
+    for (const w of [...this.glowWins, this.controlWin]) if (w && !w.isDestroyed() && w.isVisible()) w.hide();
   }
 
   /** The banner in physical screen pixels (what Keo's clicks use). */
