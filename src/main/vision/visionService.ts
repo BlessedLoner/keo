@@ -28,6 +28,10 @@ export interface ImageTools {
   jpeg?(file: string, maxSide: number): Buffer | null;
   /** A picture file's brightness (0 dark … 255 light), at most maxSide pixels on its longest side. */
   gray?(file: string, maxSide: number): { width: number; height: number; data: Uint8Array } | null;
+  /** A picture file's colours (RGBA, row by row), at most maxSide pixels on its longest side. */
+  rgba?(file: string, maxSide: number): { width: number; height: number; data: Uint8Array } | null;
+  /** RGBA pixels as a PNG file's bytes. */
+  png?(p: { width: number; height: number; data: Uint8Array }): Buffer;
 }
 
 export interface FreshObservation extends Observation {

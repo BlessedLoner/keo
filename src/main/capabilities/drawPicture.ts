@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { z } from 'zod';
-import { lineArtStrokes, type Gray } from '../desktop/lineArt';
+import { lineArtPlan, type Gray } from '../desktop/lineArt';
+import { colourLayers, paletteImage, swatchBoxes, type Rgb } from '../desktop/colourPlan';
 import { allowCheck, bringToFront, FRESH_TARGET_NOTE, Target, targetLabel, type CapabilityDeps } from './builtins';
 import { CapabilityError, defineCapability, type AnyCapability } from './types';
 
@@ -9,14 +10,26 @@ const DRAWING_APPS = /^(mspaint|paint|paintdotnet|paint\.net|krita|gimp.*|inksca
 export type DrawStyle = 'realistic' | 'illustration' | 'simple';
 
 /** The drawing to trace, made fresh for the subject (or from the user's reference picture). */
-export function lineArtPrompt(subject: string, style: DrawStyle, fromReference = false): string {
+export function lineArtPrompt(subject: string, style: DrawStyle, fromReference = false, colour = false): string {
   const what = fromReference ? `this picture${subject ? ` (${subject})` : ''}` : subject;
+  const verb = fromReference ? 'Redraw' : 'Draw';
+  if (colour) {
+    return [
+      `${verb} ${what} as a beautiful full-colour illustration by a master illustrator: ${style === 'simple' ? 'simple, bold shapes' : 'true-to-life proportions and rich, natural colours'}.`,
+      fromReference ? 'Keep it faithful to the picture: the same subject, pose, proportions, details and colours.' : '',
+      'Every shape has a clean, continuous, closed BLACK outline, and every area between the outlines is one flat colour (light and shadow are separate flat areas of a lighter and a darker tone, each with its own outline).',
+      'No gradients, no textures, no fine hatching, no text, no border. Plain white background.',
+      'The whole subject is visible and centred, with white space around it.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
   const look =
     style === 'realistic'
-      ? `${fromReference ? 'Redraw' : 'Draw'} ${what} as a realistic, detailed pencil drawing by a master artist: true-to-life anatomy and proportions, confident contour lines, fine texture strokes (fur, hair, fabric, wood, skin creases as the subject needs), and line hatching and cross-hatching for shadows and form so it looks three-dimensional and alive.`
+      ? `${verb} ${what} as a realistic, detailed pencil drawing by a master artist: true-to-life anatomy and proportions, confident contour lines, fine texture strokes (fur, hair, fabric, wood, skin creases as the subject needs), and line hatching and cross-hatching for shadows and form so it looks three-dimensional and alive.`
       : style === 'illustration'
-        ? `${fromReference ? 'Redraw' : 'Draw'} ${what} as a polished ink illustration by a professional illustrator: clean confident lines, accurate proportions, expressive details, some hatching for depth.`
-        : `${fromReference ? 'Redraw' : 'Draw'} ${what} as a clean, simple line drawing: bold outlines and only the important inner lines.`;
+        ? `${verb} ${what} as a polished ink illustration by a professional illustrator: clean confident lines, accurate proportions, expressive details, some hatching for depth.`
+        : `${verb} ${what} as a clean, simple line drawing: bold outlines and only the important inner lines.`;
   return [
     look,
     fromReference ? 'Keep it faithful to the picture: the same subject, pose, proportions and details.' : '',
@@ -27,91 +40,235 @@ export function lineArtPrompt(subject: string, style: DrawStyle, fromReference =
     .join(' ');
 }
 
+/** The picture to trace: its brightness, and its colours when colouring in. */
+export interface ArtPicture {
+  gray: Gray;
+  rgba: { width: number; height: number; data: Uint8Array } | null;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 /**
- * Draws a real picture of anything in a drawing app (Paint and the like): Keo first makes a clean
- * line drawing of the subject, turns its lines into pen strokes, then draws them with the mouse —
- * like tracing — so it looks like the thing, not like a guess drawn point by point.
+ * Draws a real picture of anything in a drawing app (Paint and the like): Keo first makes an
+ * artist's drawing of the subject, turns its lines into pen strokes and draws them with the mouse —
+ * like tracing — then, in colour, fills each closed area like a painter with a palette.
  */
-export function drawPictureCapabilities(d: CapabilityDeps & { lineArt?: { make: (prompt: string, signal: AbortSignal, reference?: string) => Promise<Gray>; unavailable: () => string | null } }): AnyCapability[] {
+export function drawPictureCapabilities(
+  d: CapabilityDeps & {
+    lineArt?: {
+      make: (prompt: string, signal: AbortSignal, reference?: string) => Promise<ArtPicture>;
+      unavailable: () => string | null;
+      /** Saves the palette strip as a PNG file (for the clipboard); its path. */
+      paletteFile?: (img: { width: number; height: number; data: Uint8Array }) => string;
+    };
+  },
+): AnyCapability[] {
   const draw = defineCapability({
     id: 'desktop.draw_picture',
-    version: '1.0.0',
+    version: '1.1.0',
     title: 'Draw a picture in a drawing app',
     description:
-      'Draw a real, lifelike picture of anything (an animal, a person, a car, a house, a scene, the user’s own idea) in a drawing app such as Paint, like a master artist: Keo makes an artist’s drawing of `subject` (or of the user’s own picture, `reference`), turns its lines into smooth pen strokes and draws them on the canvas with the mouse. Style "realistic" (default: lifelike pencil drawing with texture and shading), "illustration" (polished ink illustration) or "simple" (clean outlines, fastest). Put every detail the user wants into `subject` (pose, view, breed, mood, setting). Prefer this over desktop__draw for any picture of a thing — desktop__draw is for simple shapes and lines. Give `area`, the canvas box [x, y, w, h] from desktop__inspect_window (window coordinates), and pick the pencil (thin lines look best) and black first with desktop__invoke_element. Uses a picture from the user’s picture allowance; a realistic drawing takes a few minutes to draw. One call draws the whole picture: never call it again on the same canvas (that draws a second picture over the first); for a different picture, start a new canvas first.' +
+      'Draw a real, lifelike picture of anything (an animal, a person, a car, a house, a scene, the user’s own idea) in a drawing app such as Paint, like a master artist: Keo makes an artist’s drawing of `subject` (or of the user’s own picture, `reference`), turns its lines into smooth pen strokes and draws them on the canvas with the mouse. With `colour: true` (Paint) it then colours it in like a painter: it puts a small palette in the corner of the canvas, picks each colour with the colour picker and fills each closed area with the fill tool, then removes the palette. Style "realistic" (default: lifelike pencil drawing with texture and shading), "illustration" (polished ink illustration) or "simple" (clean outlines, fastest). Put every detail the user wants into `subject` (pose, view, breed, mood, setting). Prefer this over desktop__draw for any picture of a thing — desktop__draw is for simple shapes and lines. Give `area`, the canvas box [x, y, w, h] from desktop__inspect_window (window coordinates; Paint at 100% zoom with the whole canvas visible), and pick the pencil (thin lines look best) and black first with desktop__invoke_element. Uses a picture from the user’s picture allowance; a drawing takes a few minutes. One call draws the whole picture: never call it again on the same canvas (that draws a second picture over the first); for a different picture, start a new canvas first.' +
       FRESH_TARGET_NOTE,
     input: z
       .object({
         target: Target,
         area: z.object({ x: z.number().int().min(0).max(10000), y: z.number().int().min(0).max(10000), w: z.number().int().min(40).max(10000), h: z.number().int().min(40).max(10000) }).strict(),
-        subject: z.string().trim().min(2).max(500).describe('What to draw, with every detail the user asked for, e.g. "a golden retriever sitting on grass, three-quarter view, happy"'),
+        subject: z.string().trim().min(2).max(1500).describe('What to draw, with every detail the user asked for, e.g. "a golden retriever sitting on grass, three-quarter view, happy"'),
         style: z.enum(['realistic', 'illustration', 'simple']).default('realistic'),
+        colour: z.boolean().default(false).describe('Colour it in (Paint): when the user asks for colour, or a coloured/painted picture'),
         reference: z.string().min(3).max(1000).optional().describe('A picture file on this PC to draw from (the user’s photo, sketch or reference)'),
       })
       .strict(),
-    output: z.object({ strokes: z.number(), points: z.number(), method: z.enum(['mouse', 'direct']) }),
+    output: z.object({ strokes: z.number(), points: z.number(), method: z.enum(['mouse', 'direct']), coloured: z.object({ colours: z.number(), areas: z.number() }).nullable(), note: z.string().nullable() }),
     risk: 'high',
     autonomy: (i) => (DRAWING_APPS.test(i.target.processName.replace(/\.exe$/i, '')) ? { tier: 'important' } : { tier: 'always_ask', reason: 'Dragging in an app that is not a drawing app can move or select things.' }),
     approval: 'always',
     permissions: ['desktop.control'],
     consequential: true,
     idempotent: false,
-    timeoutMs: 10 * 60_000,
+    timeoutMs: 20 * 60_000,
     maxAttempts: 1,
     modelVisible: true,
-    verificationPolicy: 'Every point is checked to be inside the window and not covered by another window; look at the canvas to check the picture.',
+    verificationPolicy: 'Every point is checked to be inside the window and not covered by another window; areas are filled only where Keo’s own copy of the lines shows them closed. Look at the canvas to check the picture.',
     unavailableReason: () => (d.lineArt ? d.lineArt.unavailable() : 'Drawing pictures is not available here.'),
     precheck: (i, s) => {
       if (i.reference && !fs.existsSync(i.reference)) return `${i.reference} does not exist.`;
       return allowCheck(i.target, s);
     },
     preview: (i) => ({
-      summary: `Draw ${i.subject} in ${i.target.processName}`,
+      summary: `Draw ${i.subject}${i.colour ? ' in colour' : ''} in ${i.target.processName}`,
       target: targetLabel(i.target),
-      consequences: [i.reference ? `Keo redraws ${i.reference} as an artist’s drawing (uses one picture from your allowance; the picture is sent to the picture service), then traces it on the canvas with the mouse.` : 'Keo makes an artist’s drawing of it (uses one picture from your allowance), then traces it on the canvas with the mouse.'],
+      consequences: [
+        i.reference ? `Keo redraws ${i.reference} as an artist’s drawing (uses one picture from your allowance; the picture is sent to the picture service), then traces it on the canvas with the mouse.` : 'Keo makes an artist’s drawing of it (uses one picture from your allowance), then traces it on the canvas with the mouse.',
+        ...(i.colour ? ['Then it colours it in: a small palette is pasted in the corner of the canvas (your clipboard is replaced), each area is filled, and the palette is removed.'] : []),
+      ],
       dataExport: null,
     }),
-    auditView: (i) => ({ target: i.target, area: i.area, style: i.style, chars: i.subject.length }),
+    auditView: (i) => ({ target: i.target, area: i.area, style: i.style, colour: i.colour, chars: i.subject.length }),
     async execute(i, ctx) {
-      if (!d.desktop.backend.draw) throw new CapabilityError('unsupported', 'Drawing is not available on this computer.', { dispatched: 'no' });
+      const b = d.desktop.backend;
+      if (!b.draw) throw new CapabilityError('unsupported', 'Drawing is not available on this computer.', { dispatched: 'no' });
       if (!d.lineArt) throw new CapabilityError('unavailable', 'Drawing pictures is not available here.', { dispatched: 'no' });
-      let art: Gray;
+      let art: ArtPicture;
       try {
-        art = await d.lineArt.make(lineArtPrompt(i.subject, i.style, !!i.reference), ctx.signal, i.reference);
+        art = await d.lineArt.make(lineArtPrompt(i.subject, i.style, !!i.reference, i.colour), ctx.signal, i.reference);
       } catch (e) {
         // Nothing was drawn: say why plainly (do not fall back to a crude drawing point by point).
-        throw new CapabilityError('picture_failed', `Keo could not make the line drawing to trace (${e instanceof Error ? e.message.slice(0, 160) : String(e)}). Nothing was drawn. Tell the user; don't draw it by hand instead.`, { dispatched: 'no' });
+        throw new CapabilityError('picture_failed', `Keo could not make the drawing to trace (${e instanceof Error ? e.message.slice(0, 160) : String(e)}). Nothing was drawn. Tell the user; don't draw it by hand instead.`, { dispatched: 'no' });
       }
-      const strokes = lineArtStrokes(art, { aspect: i.area.w / i.area.h, maxPoints: i.style === 'simple' ? 4000 : 16000 });
-      if (!strokes.length) throw new CapabilityError('empty_drawing', 'The line drawing came out empty. Try again, maybe with a simpler subject.', { dispatched: 'no' });
+      // Colour pictures have black outlines and coloured areas: only near-black is a line.
+      const plan = lineArtPlan(art.gray, { aspect: i.area.w / i.area.h, maxPoints: i.style === 'simple' ? 4000 : 16000, ...(i.colour ? { threshold: 70 } : {}) });
+      const strokes = plan.strokes;
+      if (!strokes.length) throw new CapabilityError('empty_drawing', 'The drawing came out empty. Try again, maybe with a simpler subject.', { dispatched: 'no' });
       await bringToFront(d, i.target, ctx.settings);
-      const w = await d.desktop.backend.info(i.target.hwnd);
+      const w = await b.info(i.target.hwnd);
       if (!w) throw new CapabilityError('target_gone', 'The window is gone.', { dispatched: 'no' });
       if (i.area.x + i.area.w > w.width || i.area.y + i.area.h > w.height) throw new CapabilityError('outside_client_area', `The area does not fit in the window (${w.width}×${w.height}). Inspect the window again.`, { dispatched: 'no' });
       const toScreen = (px: number, py: number): [number, number] => [w.x + i.area.x + (px / 1000) * (i.area.w - 1), w.y + i.area.y + (py / 1000) * (i.area.h - 1)];
+      // Strokes in batches of a few hundred points, so Stop works between them.
       let points = 0;
       let method: 'mouse' | 'direct' = 'mouse';
-      // A few hundred points at a time, so Stop works between them.
-      for (let k = 0; k < strokes.length; ) {
-        if (ctx.signal.aborted) throw new CapabilityError('cancelled', 'Stopped while drawing.', { dispatched: 'yes' });
-        const batch: Array<Array<[number, number]>> = [];
-        let n = 0;
-        while (k < strokes.length && (n < 400 || !batch.length)) {
-          const st = strokes[k++]!;
-          const pts: Array<[number, number]> = [];
-          for (let j = 0; j + 1 < st.length; j += 2) pts.push(toScreen(st[j]!, st[j + 1]!));
-          batch.push(pts);
-          n += pts.length;
+      const drawAll = async (list: Array<Array<[number, number]>>) => {
+        for (let k = 0; k < list.length; ) {
+          if (ctx.signal.aborted) throw new CapabilityError('cancelled', 'Stopped while drawing.', { dispatched: 'yes' });
+          const batch: Array<Array<[number, number]>> = [];
+          let n = 0;
+          while (k < list.length && (n < 400 || !batch.length)) {
+            const st = list[k++]!;
+            batch.push(st);
+            n += st.length;
+          }
+          const r = await b.draw!(i.target.hwnd, batch);
+          points += r.points;
+          method = r.method;
         }
-        const r = await d.desktop.backend.draw(i.target.hwnd, batch);
-        points += r.points;
-        method = r.method;
+      };
+      const outlines = strokes.map((st) => {
+        const pts: Array<[number, number]> = [];
+        for (let j = 0; j + 1 < st.length; j += 2) pts.push(toScreen(st[j]!, st[j + 1]!));
+        return pts;
+      });
+      if (!i.colour) {
+        await drawAll(outlines);
+        return { strokes: strokes.length, points, method, coloured: null, note: null };
       }
-      return { strokes: strokes.length, points, method };
+      // In colour, like a painter: the colour is blocked in first, then the ink goes on top.
+      let coloured: { colours: number; areas: number } | null = null;
+      let note: string | null = null;
+      try {
+        coloured = await paintColour(i, ctx.signal, plan.toPicture, art, w, drawAll, async () => drawAll(outlines));
+      } catch (e) {
+        if (e instanceof CapabilityError && e.code === 'cancelled') throw e;
+        note = `Colouring stopped (${e instanceof Error ? e.message.slice(0, 200) : String(e)}), so the outlines were drawn on their own. Tell the user; do not draw again or colour it by hand.`;
+        await drawAll(outlines);
+      }
+      return { strokes: strokes.length, points, method, coloured, note: note ?? 'Finished: coloured and inked. Do not draw it again or change it unless the user asks.' };
     },
     async verify(_i, o) {
-      return { verified: null, detail: `${o.strokes} strokes traced. Look at the canvas to check the picture.` };
+      return { verified: null, detail: `${o.strokes} strokes traced${o.coloured ? `, ${o.coloured.areas} colour strokes in ${o.coloured.colours} colours` : ''}. Look at the canvas to check the picture.${o.note ? ` ${o.note}` : ''}` };
     },
   });
+
+  /**
+   * Paints the colour in Paint before the ink: a small palette pasted in the corner of the canvas,
+   * each colour picked from it with the colour picker and laid down row by row with the pencil
+   * (no closed shapes needed, nothing can flood), then black for the outlines (`ink`), then the
+   * palette is painted over with paper white.
+   */
+  async function paintColour(
+    i: { target: { hwnd: string; processName: string }; area: { x: number; y: number; w: number; h: number } },
+    signal: AbortSignal,
+    toPicture: (ux: number, uy: number) => [number, number],
+    art: ArtPicture,
+    win: { x: number; y: number },
+    drawAll: (list: Array<Array<[number, number]>>) => Promise<void>,
+    ink: () => Promise<void>,
+  ): Promise<{ colours: number; areas: number }> {
+    const b = d.desktop.backend;
+    if (!art.rgba) throw new Error('the coloured picture could not be read');
+    if (!b.setClipboardFiles || !d.lineArt?.paletteFile) throw new Error('pasting a palette is not available here');
+    const cw = i.area.w;
+    const ch = i.area.h;
+    const rgba = art.rgba;
+    const sample = (x: number, y: number): Rgb | null => {
+      // The palette's corner stays clear of paint.
+      if (y < 22 && x < 240) return null;
+      const [px, py] = toPicture((x / (cw - 1)) * 1000, (y / (ch - 1)) * 1000);
+      const ix = Math.round(px);
+      const iy = Math.round(py);
+      if (ix < 0 || iy < 0 || ix >= rgba.width || iy >= rgba.height) return null;
+      const k = (iy * rgba.width + ix) * 4;
+      return [rgba.data[k]!, rgba.data[k + 1]!, rgba.data[k + 2]!];
+    };
+    const layers = colourLayers(cw, ch, sample, { max: 10 });
+    if (!layers.colours.length) {
+      await ink();
+      return { colours: 0, areas: 0 };
+    }
+    // Paint's tools, from its own controls.
+    const snap = await b.uiaSnapshot(i.target.hwnd, { maxNodes: 900, maxDepth: 40, budgetMs: 6000 });
+    const tool = (re: RegExp) => snap.nodes.find((n) => re.test(n.name) && (n.w ?? 0) > 0 && !n.offscreen);
+    const picker = tool(/^colou?r picker$/i);
+    const pencil = tool(/^pencil$/i);
+    if (!picker || !pencil) throw new Error('Paint’s colour picker or pencil was not found');
+    const press = async (n: { rid: string; name: string }) => {
+      if (signal.aborted) throw new CapabilityError('cancelled', 'Stopped while colouring.', { dispatched: 'yes' });
+      try {
+        await b.uiaAct(i.target.hwnd, n.rid, 'invoke');
+      } catch {
+        await b.uiaAct(i.target.hwnd, n.rid, 'select').catch(() => {
+          throw new Error(`Paint’s ${n.name} tool could not be selected`);
+        });
+      }
+      await sleep(250);
+    };
+    const onCanvas = (x: number, y: number): [number, number] => [win.x + i.area.x + x, win.y + i.area.y + y];
+    const click = async ([x, y]: [number, number], pause = 200, what = 'the canvas') => {
+      if (signal.aborted) throw new CapabilityError('cancelled', 'Stopped while colouring.', { dispatched: 'yes' });
+      try {
+        await b.clickScreen(i.target.hwnd, Math.round(x), Math.round(y));
+      } catch (e) {
+        throw new Error(`clicking ${what} did not work (${e instanceof Error ? e.message.slice(0, 120) : String(e)})`, { cause: e });
+      }
+      await sleep(pause);
+    };
+    // 1. The palette strip (the colours, then black for the ink), pasted into the top-left corner.
+    const colours: Rgb[] = [...layers.colours, [0, 0, 0]];
+    const file = d.lineArt.paletteFile(paletteImage(colours));
+    await b.setClipboardFiles(file, true);
+    await b.keys(i.target.hwnd, [0x11], 0x56); // Ctrl+V
+    await sleep(900);
+    await click(onCanvas(cw - 4, ch - 4), 400, 'the canvas to place the palette');
+    const swatches = swatchBoxes(colours.length, 12, 5, [0, 0]);
+    const pick = async (k: number) => {
+      const s = swatches[k]!;
+      await press(picker);
+      await click(onCanvas(s.x + s.w / 2, s.y + s.h / 2), 250, 'a palette colour');
+      await press(pencil);
+    };
+    // 2. Each colour, row by row.
+    let areas = 0;
+    for (let c = 0; c < layers.colours.length; c++) {
+      const runs = layers.runs[c]!;
+      if (!runs.length) continue;
+      await pick(c);
+      await drawAll(runs.map(([x1, y1, x2, y2]) => [onCanvas(x1!, y1!), onCanvas(x2!, y2!)]));
+      areas += runs.length;
+    }
+    // 3. The ink on top, in black.
+    await pick(colours.length - 1);
+    await ink();
+    // 4. The palette goes: paper white over it, then black again for whatever the user does next.
+    await press(picker);
+    await click(onCanvas(cw - 4, ch - 4), 250, 'the paper');
+    await press(pencil);
+    const strip: Array<Array<[number, number]>> = [];
+    const width = colours.length * 17;
+    for (let y = 0; y < 13; y++) strip.push([onCanvas(0, y), onCanvas(width, y)]);
+    await drawAll(strip);
+    return { colours: layers.colours.length, areas };
+  }
+
   return [draw] as AnyCapability[];
 }

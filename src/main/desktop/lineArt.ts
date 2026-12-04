@@ -173,10 +173,16 @@ const strokeLength = (s: Stroke) => s.reduce((n, p, k) => (k ? n + Math.hypot(p[
  * in the drawing area of `aspect` = width / height. Tiny specks are dropped; strokes are ordered
  * so the pen travels little between them.
  */
-export function lineArtStrokes(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number }): number[][] {
-  const m = thin(inkMask(g), g.width, g.height);
+export function lineArtStrokes(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number; threshold?: number }): number[][] {
+  return lineArtPlan(g, opts).strokes;
+}
+
+/** The strokes, and where a point on Keo's 0–1000 scale came from in the picture (pixels). */
+export function lineArtPlan(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number; threshold?: number }): { strokes: number[][]; toPicture: (ux: number, uy: number) => [number, number] } {
+  const none = { strokes: [] as number[][], toPicture: (): [number, number] => [-1, -1] };
+  const m = thin(inkMask(g, opts.threshold), g.width, g.height);
   let strokes = traceStrokes(m, g.width, g.height).filter((s) => strokeLength(s) >= Math.max(3, Math.max(g.width, g.height) / 90));
-  if (!strokes.length) return [];
+  if (!strokes.length) return none;
   // Shape box of the ink.
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
   for (const s of strokes)
@@ -229,5 +235,8 @@ export function lineArtStrokes(g: Gray, opts: { aspect: number; margin?: number;
     pos = st[st.length - 1]!;
   }
   const clamp = (v: number) => Math.max(0, Math.min(1000, Math.round(v)));
-  return ordered.map((s) => (s.length === 1 ? [s[0]!, s[0]!] : s).flatMap(([x, y]) => [clamp(ox + (x - x0) * sx), clamp(oy + (y - y0) * sy)]));
+  return {
+    strokes: ordered.map((s) => (s.length === 1 ? [s[0]!, s[0]!] : s).flatMap(([x, y]) => [clamp(ox + (x - x0) * sx), clamp(oy + (y - y0) * sy)])),
+    toPicture: (ux, uy) => [x0 + (ux - ox) / sx, y0 + (uy - oy) / sy],
+  };
 }

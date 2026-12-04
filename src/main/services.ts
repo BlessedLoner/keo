@@ -1029,13 +1029,20 @@ export class Services {
         lineArt: {
           unavailable: () => (!d.imageTools.gray ? 'Drawing pictures is not available here.' : this.pictures.aiAvailable() ? null : 'Drawing pictures needs your Keo account (sign in) or an OpenAI API key.'),
           make: async (prompt, signal, reference) => {
-            // High quality: fine lines survive tracing (a rough picture makes a rough drawing).
-            const o = { name: 'Keo drawing guide', size: '1024x1024', quality: 'high', background: 'opaque' as const };
+            // Medium quality: clean enough to trace, at a fair price.
+            const o = { name: 'Keo drawing guide', size: '1024x1024', quality: 'medium', background: 'opaque' as const };
             const r = reference ? await this.pictures.aiEdit(reference, prompt, o, signal) : await this.pictures.generate(prompt, o, signal);
-            const g = d.imageTools.gray?.(r.path, 720);
-            if (!g) throw new KeoError('unreadable', 'The line drawing could not be read.');
-            return g;
+            const gray = d.imageTools.gray?.(r.path, 720);
+            if (!gray) throw new KeoError('unreadable', 'The drawing could not be read.');
+            return { gray, rgba: d.imageTools.rgba?.(r.path, 720) ?? null };
           },
+          paletteFile: d.imageTools.png
+            ? (img) => {
+                const file = path.join(os.tmpdir(), `keo-palette-${Date.now()}.png`);
+                fs.writeFileSync(file, d.imageTools.png!(img));
+                return file;
+              }
+            : undefined,
         },
       }),
       ...computerCapabilities({
