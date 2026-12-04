@@ -19,7 +19,18 @@
         "foregroundImage": "./assets/keo.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.heykeo.keo"
+      "package": "com.heykeo.keo",
+      "permissions": [
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO"
+      ]
     },
     "web": {
       "favicon": "./assets/keo.png"
@@ -65,6 +76,12 @@
       ]
     ],
     "scheme": "keo",
-    "backgroundColor": "#050506"
+    "backgroundColor": "#050506",
+    "extra": {
+      "eas": {
+        "projectId": "f05c4ea2-1543-487b-8ca9-88bee46adf8a"
+      }
+    },
+    "owner": "keo.ai"
   }
 }
