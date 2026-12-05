@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "920368435828",
+    "project_id": "keo-d9a5c",
+    "storage_bucket": "keo-d9a5c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:920368435828:android:bff8c3af97b2fec8ec3721",
+        "android_client_info": {
+          "package_name": "com.heykeo.keo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB8Px-zcTK1eyUpwQI0v4IMzhfTnUgH-y8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
