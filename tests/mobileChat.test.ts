@@ -34,7 +34,7 @@ function fakeAi(rounds: Array<string | { status: number; body: string }>) {
     for (let i = 0; i < next.length; i += 7) {
       if (signal.aborted) throw new Error('Stopped.');
       onText(next.slice(i, i + 7));
-      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 5)); // a real stream takes time (Stop must be able to land mid-answer)
     }
     return { status: 200, body: next };
   };

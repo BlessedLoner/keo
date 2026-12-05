@@ -1,0 +1,11 @@
+{
+  "//": "The shared, pure part of the phone app, also tested by Keo's own tests (where the phone app's packages are not installed): no Expo base needed here.",
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "skipLibCheck": true
+  }
+}
