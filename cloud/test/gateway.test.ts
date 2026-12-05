@@ -563,9 +563,19 @@ describe('The AI allowance: billing months, day / week / month windows', () => {
     expect((await w.chat('keo-strong')).status).toBe(200);
   });
 
-  it('runaway loops are still stopped by the day’s step count', async () => {
-    w.usage.set(`u-ana|${DAY}`, { requests: 30, cost_usd: 0 });
-    expect(await err(await w.chat())).toMatchObject({ code: 'allowance_paused', window: 'day' });
+  it('a busy day of real work is never stopped by step or token counts while money allowance is left', async () => {
+    // More steps and tokens than the plan's daily numbers, but little money spent (cached tokens are cheap).
+    w.usage.set(`u-ana|${DAY}`, { requests: 45, input_tokens: 500_000, output_tokens: 20_000, cost_usd: 0.01 });
+    expect((await w.chat()).status).toBe(200);
+  });
+
+  it('runaway loops are still stopped, and the message says so honestly (the allowance is not used up)', async () => {
+    w.usage.set(`u-ana|${DAY}`, { requests: 30 * 4, cost_usd: 0 });
+    const e = await err(await w.chat());
+    expect(e).toMatchObject({ code: 'allowance_paused', reason: 'runaway_guard', window: 'day' });
+    expect(e.message).toMatch(/paused for safety/);
+    expect(e.message).toMatch(/not used up/);
+    expect(e.message).not.toMatch(/used today/);
   });
 
   it('pictures, voice and searches come out of the same allowance', async () => {

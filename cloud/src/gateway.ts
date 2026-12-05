@@ -407,9 +407,24 @@ export function pausedAnswer(a: { plan: Plan; windows: Windows }, window: Window
 export const breakerAnswer = () =>
   fail(503, 'Keo’s AI is paused for a short while for safety. Nothing was taken from your allowance; please try again later.', 'keo_paused', 'api_error');
 
-/** Today's step and token counts (a guard against runaway loops, on top of the money allowance). */
-function overDailyCounts(a: Account): boolean {
-  return a.usage.requests >= a.plan.daily_requests || a.usage.input_tokens + a.usage.output_tokens >= a.plan.daily_tokens;
+/**
+ * How far past the plan's daily step and token numbers Keo goes before its runaway guard stops.
+ * The money allowance is the real limit: tokens re-read from the cache cost a fraction, so long
+ * tasks reach big token counts well within the allowance. The guard only catches a task stuck in
+ * a loop.
+ */
+export const RUNAWAY_FACTOR = 4;
+
+/** Today's step and token counts are far beyond any real day's work: a task is likely stuck in a loop. */
+export function overDailyCounts(a: { plan: Pick<Plan, 'daily_requests' | 'daily_tokens'>; usage: Pick<Usage, 'requests' | 'input_tokens' | 'output_tokens'> }): boolean {
+  return a.usage.requests >= a.plan.daily_requests * RUNAWAY_FACTOR || a.usage.input_tokens + a.usage.output_tokens >= a.plan.daily_tokens * RUNAWAY_FACTOR;
+}
+
+/** The runaway guard stopped: said as it is (the allowance is not used up). */
+export function safetyAnswer(a: { windows: Windows }): Response {
+  const message =
+    'Keo has done an unusually large amount of work today, so it paused for safety — this protects you from a task stuck in a loop. Your AI allowance is not used up, and your work is kept. It can carry on at 00:00 UTC; if this was real work, tell support@heykeo.com and we will lift it.';
+  return json(429, { error: { message, type: 'plan_limit', code: 'allowance_paused', reason: 'runaway_guard', window: 'day', resetsAt: a.windows.resets.day, topup: false } });
 }
 
 /**
@@ -417,7 +432,7 @@ function overDailyCounts(a: Account): boolean {
  * Keo's breaker).
  */
 async function hold(db: Supabase, a: Account, amount: number, kind: string, continuing = false): Promise<{ id: string; topup: boolean } | Response> {
-  if (overDailyCounts(a)) return pausedAnswer(a, 'day');
+  if (overDailyCounts(a)) return safetyAnswer(a);
   // A later step of a task already under way finishes within the month: today's and this week's
   // shares only pace new work, they never stop a task half-done. The month stays a hard ceiling.
   const caps = capsFor(a.plan);
