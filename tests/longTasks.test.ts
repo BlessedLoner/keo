@@ -63,6 +63,57 @@ describe('long tasks', () => {
     expect(msg.content).not.toContain('Checkpoint');
   });
 
+  it('a task going nowhere first steps back to rethink, and only after that stops and explains — never after one or two tries', async () => {
+    const seen: string[] = [];
+    const lastText = (req: { messages: Array<{ content: Array<{ type: string; text?: string }> }> }) =>
+      (req.messages.at(-1)?.content ?? []).filter((b) => b.type === 'text').map((b) => b.text ?? '').join(' ');
+    h = makeHarness({
+      script: (req, n) => {
+        const t = lastText(req as never);
+        seen.push(t);
+        if (/Stop now — no more tools/.test(t)) return reply('I tried looking at the Paint window from several angles, but the canvas never responded. I need you to check Paint is open and not showing a dialog.');
+        // Always just looking again, each time a little differently (never an exact repeat).
+        return calls(...(n === 0 ? [planOf(0, 2)] : []), ['desktop__inspect_window', { target: notepad, purpose: `look ${n}` }]);
+      },
+    });
+    h.services.settings.update({
+      permissions: { desktopControlEnabled: true, observationEnabled: true, allowedApps: [{ processName: 'notepad', label: 'Notepad' }] },
+      agent: { approvalWaitSeconds: 10, maxToolIterations: 20 },
+    });
+    const timer = setInterval(() => {
+      for (const t of h.services.tasks.list(50)) for (const st of t.steps) if (st.state === 'awaiting_authorization') h.services.tasks.approveStep(st.id, st.inputHash);
+    }, 5);
+    stopApproving = () => clearInterval(timer);
+    const c = h.services.conversations.create();
+    const msg = await h.services.agent.send(c.id, 'draw a cat in the window').done;
+    const reflectAt = seen.findIndex((t) => /Step back before acting again/.test(t));
+    const stopAt = seen.findIndex((t) => /Stop now — no more tools/.test(t));
+    // It stepped back after about 8 rounds of nothing new, not after 1 or 2…
+    expect(reflectAt).toBeGreaterThanOrEqual(7);
+    expect(reflectAt).toBeLessThanOrEqual(9);
+    // …and stopped only after about 8 more, explaining in its own words.
+    expect(stopAt - reflectAt).toBeGreaterThanOrEqual(7);
+    expect(msg.content).toContain('I need you to check Paint is open');
+    expect(msg.content).not.toContain('Stopped after');
+    expect(seen.length).toBeLessThan(22);
+  });
+
+  it('told to stop and explain, a task that asks for more actions instead gets no more — the user is told plainly', async () => {
+    h = makeHarness({ script: (_req, n) => calls(['desktop__inspect_window', { target: notepad, purpose: `look ${n}` }]) });
+    h.services.settings.update({
+      permissions: { desktopControlEnabled: true, observationEnabled: true, allowedApps: [{ processName: 'notepad', label: 'Notepad' }] },
+      agent: { approvalWaitSeconds: 10, maxToolIterations: 20 },
+    });
+    const timer = setInterval(() => {
+      for (const t of h.services.tasks.list(50)) for (const st of t.steps) if (st.state === 'awaiting_authorization') h.services.tasks.approveStep(st.id, st.inputHash);
+    }, 5);
+    stopApproving = () => clearInterval(timer);
+    const c = h.services.conversations.create();
+    const msg = await h.services.agent.send(c.id, 'draw a cat in the window').done;
+    expect(msg.content).toMatch(/Keo stopped here: it tried .*Say “continue”/s);
+    expect((msg.meta.tools ?? []).length).toBeLessThan(20);
+  });
+
   it('after a restart, a reply that was working through its checklist carries on by itself', async () => {
     setup(() => reply('Carried on and finished the last two steps.'));
     const c = h.services.conversations.create();

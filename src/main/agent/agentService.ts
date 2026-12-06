@@ -16,6 +16,7 @@ import type { ContextBuilder } from './contextBuilder';
 import { unsupportedClaims } from './claims';
 import { GROUP_PROMPTS, SYSTEM_PROMPT } from './systemPrompt';
 import { withKnownPaths, type KnownFolders } from './knownFolders';
+import { ProgressTracker, stoppedNote, targetOf, type RoundAction } from './progress';
 import { chooseGroups, fitToolGroups, groupOf, groupScores, HARD_TOOL_LIMIT, LOAD_TOOLS, loadToolsSpec, parseLoad, TOOL_CAP, TOOL_GROUPS, type ToolGroup } from './toolGroups';
 import { asksForOtherLanguage, clearlyNotEnglish, REWRITE_IN_ENGLISH } from './language';
 import { breaksChain, CHECK_FIRST, isTransient, recoverHint, SKIPPED_NOTE } from './recovery';
@@ -49,10 +50,6 @@ export const RESUME_NOTE =
 
 /** Extra stretches of rounds a long task may take while it keeps making progress (checkpoints). */
 const MAX_CHECKPOINTS = 4;
-/** Progress so far: checklist steps finished plus actions that ran. */
-function progressOf(meta: MessageMeta): number {
-  return (meta.plan?.steps ?? []).filter((s) => s.status === 'done' || s.status === 'skipped').length * 1000 + (meta.tools ?? []).filter((t) => t.outcome === 'executed').length;
-}
 const FREE_PLAN_ROUNDS = 3;
 /** Studio's step list on screen is progress only, like the checklist: its rounds are free too, up to this many. */
 const STUDIO_STEPS_TOOL = 'studio__checklist';
@@ -698,6 +695,10 @@ export class AgentService {
       let usageOut = 0;
       // Long multi-step work: repeated calls, actions not shown to work, and where this turn's own messages begin.
       const repeats = new RepeatGuard();
+      // Real progress (steps finished, new or confirmed actions): a task may run long while it moves;
+      // rounds that bring nothing new make it step back, and only then stop (see progress.ts).
+      const tracker = new ProgressTracker();
+      let finalRound = false;
       // Web lookups this turn: a quick question gets a few good sources, deep research (when asked) more.
       const lookups = { budget: lookupBudget(latest?.content ?? ''), searches: 0, pages: 0 };
       const problems = new Map<string, Problem>();
@@ -718,11 +719,11 @@ export class AgentService {
       // on (up to MAX_CHECKPOINTS more stretches); only work that stopped moving stops here.
       let roundBase = 0;
       let checkpoints = 0;
-      let lastProgress = progressOf(meta);
+      let lastProgress = tracker.progress;
       for (let iteration = 0; ; iteration++) {
         const used = iteration - freeRounds - roundBase;
         if (used >= roundLimit()) {
-          const now = progressOf(meta);
+          const now = tracker.progress;
           const open = (meta.plan?.steps ?? []).filter((s) => s.status === 'pending' || s.status === 'in_progress').length;
           if (open > 0 && checkpoints < MAX_CHECKPOINTS && now > lastProgress && !signal.aborted) {
             checkpoints++;
@@ -944,6 +945,13 @@ export class AgentService {
           ],
           native: result.native,
         });
+        if (finalRound) {
+          // Told to stop and explain, it asked for more actions instead: nothing more runs.
+          text += `${text ? '\n\n' : ''}${stoppedNote([...new Set((meta.tools ?? []).map((t) => t.capabilityId))], (id) => this.registry.get(id)?.title ?? id)}`;
+          this.log.warn('agent.stalled_stopped', { rounds: iteration }, correlationId);
+          cut = 'the rest (Keo stopped: the task was not getting closer)';
+          break;
+        }
         const names = result.toolCalls.map((c) => (c.name === PLAN_TOOL ? PLAN_TOOL : (this.registry.resolveToolName(c.name) ?? '')));
         phase(names.includes('task.propose_plan') || names.every((n) => n === PLAN_TOOL) ? 'planning' : names.every((n) => this.registry.get(n)?.category === 'context') ? 'gathering_context' : 'tool');
         const results: NeutralMessage['content'] = [];
@@ -955,6 +963,7 @@ export class AgentService {
         };
         let blockedNow = 0;
         let failedNow = false;
+        const roundActions: RoundAction[] = [];
         // Several on-screen steps in one reply (open → type → save) run in order; once one does not
         // work, the rest are not run — they would act on the wrong window or text.
         let chainBroken = false;
@@ -1062,7 +1071,16 @@ export class AgentService {
           toolMs += r.activity.ms;
           upsert(r.activity);
           this.notePending(conversationId, call, r);
-          repeats.record(call, iteration, r.activity.outcome, this.registry.get(this.registry.resolveToolName(call.name) ?? call.name)?.risk === 'read');
+          const capForRound = this.registry.get(this.registry.resolveToolName(call.name) ?? call.name);
+          repeats.record(call, iteration, r.activity.outcome, capForRound?.risk === 'read');
+          roundActions.push({
+            capabilityId: r.activity.capabilityId,
+            outcome: r.activity.outcome,
+            readOnly: capForRound?.risk === 'read' || capForRound?.category === 'context',
+            verified: r.verification === 'verified',
+            target: targetOf(call.input),
+            errorCode: r.activity.outcome === 'failed' || r.activity.outcome === 'uncertain' ? errorCodeOf(r.content) : null,
+          });
           failedNow ||= r.activity.outcome === 'failed' || r.activity.outcome === 'uncertain';
           if (onScreen && breaksChain(r.activity.outcome)) chainBroken = true;
           trackProblems(problems, r.activity, r.verification);
@@ -1076,6 +1094,21 @@ export class AgentService {
           freeStepRounds++;
           freeRounds++;
         } else toolRounds++;
+        // Real progress? Planning-only rounds are not work and are not counted either way.
+        if (!result.toolCalls.every((c) => c.name === PLAN_TOOL || c.name === LOAD_TOOLS || c.name === STUDIO_STEPS_TOOL)) {
+          const verdict = tracker.round((meta.plan?.steps ?? []).filter((st) => st.status === 'done' || st.status === 'skipped').length, roundActions);
+          const lastMsg = messages[messages.length - 1]!;
+          if (verdict.kind === 'reflect') {
+            lastMsg.content.push({ type: 'text', text: verdict.note });
+            this.log.info('agent.stalled_reflect', { rounds: iteration }, correlationId);
+          } else if (verdict.kind === 'stop') {
+            finalRound = true;
+            lastMsg.content.push({
+              type: 'text',
+              text: '[Keo, to itself: even after stepping back, the last rounds brought nothing new. Stop now — no more tools. Tell the user plainly, in a few sentences: what you tried, what is blocking it, and what you need from them (or what they could try).]',
+            });
+          }
+        }
         // A loop the model does not leave: stop instead of using up the remaining rounds.
         // The model is told each time to change approach; only after several rounds of nothing new does it stop.
         if (blockedNow === result.toolCalls.length && repeats.blocked >= 5) {
@@ -1359,6 +1392,16 @@ type ToolOutcome = { activity: ToolActivity; content: string; isError: boolean; 
  * shown to work. A failure is made up for by a later consequential action that
  * succeeds; an unverified result by any later successful call (a re-check).
  */
+/** The error code in a tool result, when it has one. */
+function errorCodeOf(content: string): string | null {
+  try {
+    const o = JSON.parse(content) as { code?: unknown };
+    return typeof o.code === 'string' ? o.code : null;
+  } catch {
+    return null;
+  }
+}
+
 function trackProblems(problems: Map<string, Problem>, a: ToolActivity, verification: ToolOutcome['verification']): void {
   if (a.outcome === 'executed') {
     for (const [id, p] of problems) if (p.why === 'unverified' || (a.taskId && p.why === 'failed')) problems.delete(id);
