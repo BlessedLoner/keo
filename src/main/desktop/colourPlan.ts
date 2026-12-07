@@ -5,6 +5,8 @@
  * area to fill. Areas that are not closed (they would flood the background) are never filled.
  */
 
+import { solidInside } from './lineArt';
+
 export type Rgb = [number, number, number];
 
 /** The drawn lines on the canvas, pixel for pixel (strokes on Keo's 0–1000 scale; Bresenham lines). */
@@ -243,12 +245,33 @@ export function colourLayers(cw: number, ch: number, sample: (x: number, y: numb
 export function colourMap(cw: number, ch: number, sample: (x: number, y: number) => Rgb | null, max = 10): { colours: Rgb[]; label: Int16Array } {
   const label = new Int16Array(cw * ch).fill(-1);
   const isPaper = (c: Rgb) => c[0] > 232 && c[1] > 232 && c[2] > 232;
-  const isInk = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 55;
+  const isDark = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 55;
+  const px: Array<Rgb | null> = new Array(cw * ch);
+  const dark = new Uint8Array(cw * ch);
+  for (let y = 0; y < ch; y++)
+    for (let x = 0; x < cw; x++) {
+      const c = sample(x, y);
+      px[y * cw + x] = c;
+      if (c && isDark(c)) dark[y * cw + x] = 1;
+    }
+  // Thin dark lines are the ink (drawn on top later); a big dark patch (black hair, a dark coat)
+  // is a colour like any other and gets painted. A dark pixel belongs to a patch if a solid
+  // dark square sits around it.
+  const r = Math.max(3, Math.round(Math.max(cw, ch) / 150));
+  const inside = solidInside(dark, cw, ch, r);
+  const solid = new Uint8Array(cw * ch);
+  for (let y = 0; y < ch; y++)
+    for (let x = 0; x < cw; x++) {
+      if (!inside[y * cw + x]) continue;
+      for (let yy = Math.max(0, y - r); yy <= Math.min(ch - 1, y + r); yy++) solid.fill(1, yy * cw + Math.max(0, x - r), yy * cw + Math.min(cw - 1, x + r) + 1);
+    }
+  const isInk = (k: number) => dark[k] === 1 && solid[k] === 0;
   const seen: Array<Omit<Region, 'paint'>> = [];
   for (let y = 0; y < ch; y += 3)
     for (let x = 0; x < cw; x += 3) {
-      const c = sample(x, y);
-      if (c && !isPaper(c) && !isInk(c)) seen.push({ seed: [x, y], colour: c, area: 1 });
+      const k = y * cw + x;
+      const c = px[k];
+      if (c && !isPaper(c) && !isInk(k)) seen.push({ seed: [x, y], colour: c, area: 1 });
     }
   if (!seen.length) return { colours: [], label };
   const { colours } = palette(seen, max);
@@ -256,10 +279,11 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
   for (let y = 0; y < ch; y++) {
     let prev = -1;
     for (let x = 0; x < cw; x++) {
-      const c = sample(x, y);
-      const k = !c || isPaper(c) ? -1 : isInk(c) ? prev : nearest(c);
-      label[y * cw + x] = k;
-      prev = k;
+      const k = y * cw + x;
+      const c = px[k];
+      const l = !c || isPaper(c) ? -1 : isInk(k) ? prev : nearest(c);
+      label[k] = l;
+      prev = l;
     }
   }
   return { colours, label };

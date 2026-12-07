@@ -82,6 +82,23 @@ describe('colouring in a traced drawing', () => {
     expect(rows.filter((r) => r[1] === 20)).toHaveLength(1);
   });
 
+  it('paints a big dark patch (black hair, a dark coat) as a colour, while thin dark lines stay ink', () => {
+    // A black square (a dark coat) and a thin black line, beside a skin-coloured patch, on white paper.
+    const sample = (x: number, y: number): Rgb => {
+      if (x >= 10 && x < 40 && y >= 10 && y < 40) return [18, 18, 20];
+      if (x >= 50 && x < 90 && y >= 10 && y < 40) return x === 70 ? [10, 10, 10] : [200, 130, 80];
+      return [255, 255, 255];
+    };
+    const { colours, label } = colourMap(100, 50, sample);
+    const dark = colours.findIndex((c) => c[0] < 60);
+    expect(dark).toBeGreaterThanOrEqual(0);
+    // The whole coat is painted dark (not left white, not the colour beside it).
+    for (let y = 12; y < 38; y++) for (let x = 12; x < 38; x++) expect(label[y * 100 + x]).toBe(dark);
+    // The thin line is ink: it keeps the skin colour around it (the outline goes on top).
+    expect(label[25 * 100 + 70]).toBe(label[25 * 100 + 69]);
+    expect(colours[label[25 * 100 + 70]!]![0]).toBeGreaterThan(150);
+  });
+
   it('paints a patch like a painter: few long brush strokes inside, a fine pencil only at the edges, never outside', () => {
     // A red disc (radius 30) on a 100×80 canvas.
     const sample = (x: number, y: number): Rgb => (Math.hypot(x - 50, y - 40) < 30 ? [210, 40, 40] : [255, 255, 255]);

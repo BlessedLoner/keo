@@ -35,6 +35,8 @@ export interface PendingQuestion {
 
 /** Error codes that mean: the user must choose (app, profile, window, contact) before the action can run. */
 const NEEDS_CHOICE = new Set(['ambiguous_app', 'ambiguous_profile', 'profile_not_found', 'ambiguous_target', 'ambiguous_contact']);
+/** Approved and still working (not waiting for the user). */
+const WORKING: ReadonlySet<string> = new Set(['ready', 'running', 'waiting_dependency', 'cancelling']);
 
 const MAX_TOOL_RESULT_CHARS = 20000;
 
@@ -1330,7 +1332,12 @@ export class AgentService {
     this.emit({ type: 'tool_activity', conversationId: ctx.conversationId, messageId: ctx.messageId, activity: pending });
     this.emit({ type: 'phase', conversationId: ctx.conversationId, messageId: ctx.messageId, phase: 'waiting_approval', detail: summary });
     this.tasks.pump();
-    const settled = await this.tasks.waitForSettle(task.id, settings.agent.approvalWaitSeconds * 1000, ctx.signal);
+    let settled = await this.tasks.waitForSettle(task.id, settings.agent.approvalWaitSeconds * 1000, ctx.signal);
+    // Approved and still working (a drawing, a render): wait for it to finish, up to its own time limit.
+    if (!ctx.signal.aborted && WORKING.has(settled.state)) {
+      this.emit({ type: 'phase', conversationId: ctx.conversationId, messageId: ctx.messageId, phase: 'tool', detail: summary });
+      settled = await this.tasks.waitForSettle(task.id, (cap.timeoutMs ?? 120_000) * Math.max(1, cap.maxAttempts ?? 1) + 30_000, ctx.signal);
+    }
     if (ctx.signal.aborted) throw new ProviderError('cancelled', 'Request cancelled.');
     ctx.turn.taskIds = ctx.turn.taskIds.filter((id) => id !== task.id);
     if (settled.state === 'completed') {
@@ -1374,6 +1381,16 @@ export class AgentService {
           activity: a('uncertain', step?.error ?? 'Outcome uncertain.'),
           content: json({ status: 'outcome_uncertain', error: step?.error, note: CHECK_FIRST }),
           isError: true,
+        };
+      case 'ready':
+      case 'running':
+      case 'waiting_dependency':
+      case 'cancelling':
+        // Approved and working, past its time limit: say so, never "waiting for approval".
+        return {
+          activity: a('uncertain', 'Still running in Task Activity.'),
+          content: json({ status: 'still_running', taskId: t.id, note: 'The user approved this and it is still running; it has not finished yet. Tell the user it is still going and that they can watch it in Task Activity. Do not start it again.' }),
+          isError: false,
         };
       default:
         return {

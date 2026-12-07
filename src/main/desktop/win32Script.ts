@@ -1,4 +1,39 @@
 /**
+ * Compiles a helper's C# once and keeps the result (in KEO_HELPER_CACHE): later starts load the
+ * saved file in a moment instead of compiling again, which can take minutes on a busy computer.
+ * When the saved file cannot be used, it compiles in memory as before.
+ */
+const KEO_TYPE_FN = String.raw`
+function KeoType([string]$name, [string]$src, [string[]]$refs) {
+  $dir = $env:KEO_HELPER_CACHE
+  if (-not $dir) { $dir = Join-Path $env:TEMP 'keo-helper-cache' }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($src + '|' + ($refs -join ',') + '|' + [Environment]::Version))).Replace('-', '').Substring(0, 20)
+  $dll = Join-Path $dir ($name + '-' + $key + '.dll')
+  if (Test-Path -LiteralPath $dll) {
+    try { Add-Type -LiteralPath $dll; return } catch { }
+  }
+  $tmp = $null
+  try {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $tmp = $dll + '.' + $PID + '.tmp.dll'
+    if ($refs.Count) { Add-Type -Language CSharp -ReferencedAssemblies $refs -TypeDefinition $src -OutputAssembly $tmp -OutputType Library }
+    else { Add-Type -Language CSharp -TypeDefinition $src -OutputAssembly $tmp -OutputType Library }
+    Move-Item -Force -LiteralPath $tmp -Destination $dll
+    Add-Type -LiteralPath $dll
+    # Older builds of this helper are not needed any more.
+    Get-ChildItem -LiteralPath $dir -Filter ($name + '-*.dll') -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $dll } | Remove-Item -ErrorAction SilentlyContinue
+    return
+  } catch {
+    if ($tmp) { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue }
+  }
+  if (-not ($name -as [type])) {
+    if ($refs.Count) { Add-Type -Language CSharp -ReferencedAssemblies $refs -TypeDefinition $src } else { Add-Type -Language CSharp -TypeDefinition $src }
+  }
+}
+`;
+
+/**
  * Fixed Win32 helper executed by a dedicated PowerShell process. It accepts
  * only the commands dispatched below (one JSON request per line on stdin) —
  * it is not a shell and never evaluates request content as code.
@@ -16,7 +51,8 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 
-Add-Type -Language CSharp -TypeDefinition @'
+${KEO_TYPE_FN}
+$keoSrc = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -708,6 +744,7 @@ public static class KeoWin {
   }
 }
 '@
+KeoType 'KeoWin' $keoSrc @()
 
 $script:dpiMode = [KeoWin]::EnableDpiAwareness()
 
@@ -715,7 +752,7 @@ $script:dpiMode = [KeoWin]::EnableDpiAwareness()
 # separately so a failure here only disables verification.
 $script:uiaReady = $false
 try {
-  Add-Type -Language CSharp -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase, System.Web.Extensions -TypeDefinition @'
+  $keoSrc = @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -1214,6 +1251,7 @@ public static class KeoUia {
   }
 }
 '@
+  KeoType 'KeoUia' $keoSrc @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'System.Web.Extensions')
   $script:uiaReady = $true
 } catch { $script:uiaReady = $false }
 
@@ -1299,7 +1337,8 @@ while ($true) {
           $do = New-Object System.Windows.Forms.DataObject
           $do.SetImage($img)
           $do.SetData('PNG', $false, $png)
-          [System.Windows.Forms.Clipboard]::SetDataObject($do, $true)
+          # Another app may hold the clipboard for a moment: Windows tries again (10 × 100 ms).
+          [System.Windows.Forms.Clipboard]::SetDataObject($do, $true, 10, 100)
           Reply $req.id $true @{ set = $true; image = $true }
         } else {
           $c = New-Object System.Collections.Specialized.StringCollection
@@ -1351,7 +1390,8 @@ $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = $utf8
 [Console]::InputEncoding = $utf8
-Add-Type -Language CSharp -ReferencedAssemblies System.Web.Extensions -TypeDefinition @'
+${KEO_TYPE_FN}
+$keoSrc = @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -1867,6 +1907,7 @@ public static class KeoUia3 {
   }
 }
 '@
+KeoType 'KeoUia3' $keoSrc @('System.Web.Extensions')
 
 function ReplyRaw($id, $json) {
   [Console]::Out.WriteLine('{"id":' + $id + ',"ok":true,"result":' + $json + '}')

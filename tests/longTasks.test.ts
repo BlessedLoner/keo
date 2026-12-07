@@ -114,6 +114,22 @@ describe('long tasks', () => {
     expect((msg.meta.tools ?? []).length).toBeLessThan(20);
   });
 
+  it('an approved action that takes longer than the approval wait is waited for — never reported as waiting for approval', async () => {
+    
+    setup((n) => {
+      if (n === 0) return calls(['desktop__type_text', { target: notepad, text: 'a long drawing' }]);
+      return reply('Done typing.');
+    });
+    h.services.settings.update({ agent: { approvalWaitSeconds: 10, maxToolIterations: 5 } });
+    h.desktop.slowMs = 12_000;
+    const c = h.services.conversations.create();
+    const msg = await h.services.agent.send(c.id, 'type a long text into notepad').done;
+    const seenResult = JSON.stringify(msg.meta.tools ?? []);
+    expect(seenResult).not.toContain('Still waiting for approval');
+    expect(msg.meta.tools?.[0]?.outcome).toBe('executed');
+    expect(msg.content).toContain('Done typing.');
+  }, 40_000);
+
   it('after a restart, a reply that was working through its checklist carries on by itself', async () => {
     setup(() => reply('Carried on and finished the last two steps.'));
     const c = h.services.conversations.create();

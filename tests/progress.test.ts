@@ -68,3 +68,14 @@ describe('knowing when a task is getting somewhere', () => {
     expect(note).toMatch(/Say “continue”/);
   });
 });
+
+describe('new windows after an action', () => {
+  it("an app's own panel or menu (Paint's size sliders) is normal; a real dialog is a decision point", async () => {
+    const { newWindowNote } = await import('../src/main/capabilities/advanced');
+    expect(newWindowNote(['Pop-upHost'])).toMatch(/carry on/);
+    expect(newWindowNote(['Pop-upHost'])).not.toMatch(/decision point/);
+    expect(newWindowNote(['Save As'])).toMatch(/“Save As” — treat it as a decision point/);
+    expect(newWindowNote(['Pop-upHost', 'Save As'])).toMatch(/decision point/);
+    expect(newWindowNote([])).toBe('');
+  });
+});

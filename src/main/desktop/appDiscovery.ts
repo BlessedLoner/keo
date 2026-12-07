@@ -46,7 +46,26 @@ export class AppDiscovery {
   constructor(
     private readonly source: () => Promise<StartApp[]> = listStartApps,
     private readonly now: () => number = Date.now,
+    /** How long a search waits for Windows' list before going on with the built-in apps. */
+    private readonly waitMs = 20_000,
+    private readonly builtIns: Array<Omit<DiscoveredApp, 'publisher'>> = builtInApps(),
   ) {}
+
+  /**
+   * The list when Windows gives it within the wait; otherwise Windows' built-in apps for now, so
+   * Paint or Notepad still open on a slow, busy computer (the full list keeps loading for next time).
+   */
+  private async listWithin(): Promise<DiscoveredApp[]> {
+    if (this.cache && this.now() - this.cache.at < 10 * 60_000) return this.cache.apps;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((r) => {
+      timer = setTimeout(() => r(null), this.waitMs);
+      timer.unref?.();
+    });
+    const got = await Promise.race([this.list().catch(() => null), late]);
+    clearTimeout(timer);
+    return got ?? this.builtIns.map((b) => ({ ...b, publisher: 'Microsoft' }));
+  }
 
   async list(force = false): Promise<DiscoveredApp[]> {
     if (!force && this.cache && this.now() - this.cache.at < 10 * 60_000) return this.cache.apps;
@@ -74,7 +93,7 @@ export class AppDiscovery {
     }
     // Windows' own built-in apps are always there, even when the Start list leaves them out.
     const names = new Set(apps.map((a) => normApp(a.name)));
-    for (const b of BUILT_IN_APPS) if (!names.has(normApp(b.name))) apps.push({ ...b, publisher: 'Microsoft' });
+    for (const b of this.builtIns) if (!names.has(normApp(b.name))) apps.push({ ...b, publisher: 'Microsoft' });
     apps.sort((x, y) => x.name.localeCompare(y.name));
     // An empty or tiny list means Windows did not answer properly: not remembered, so the next request asks again.
     if (raw.length >= 5) this.cache = { at: this.now(), apps };
@@ -83,10 +102,11 @@ export class AppDiscovery {
 
   /** Apps whose name matches the request; exact names first. */
   async find(query: string, limit = 8): Promise<AppMatch[]> {
-    const q = normApp(query);
-    if (!q) return [];
+    const n0 = normApp(query);
+    if (!n0) return [];
+    const q = APP_ALIASES[n0] ?? n0;
     const words = q.split(' ');
-    const apps = await this.list();
+    const apps = await this.listWithin();
     const scored = apps
       .map((app) => {
         const n = normApp(app.name);
@@ -125,22 +145,51 @@ export class AppDiscovery {
   }
 
   async get(appId: string): Promise<DiscoveredApp | null> {
-    return (await this.list()).find((a) => a.appId.toLowerCase() === appId.toLowerCase()) ?? null;
+    return (await this.listWithin()).find((a) => a.appId.toLowerCase() === appId.toLowerCase()) ?? null;
   }
 }
 
 /** Windows' built-in programs (System32), by the app ids the Start menu itself uses. */
 const SYSTEM32 = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}';
-const BUILT_IN_APPS: Array<Omit<DiscoveredApp, 'publisher'>> = [
-  { name: 'Notepad', appId: `${SYSTEM32}\\notepad.exe`, kind: 'desktop' },
+const BUILT_IN_APPS: Array<Omit<DiscoveredApp, 'publisher'> & { store?: string }> = [
+  { name: 'Notepad', appId: `${SYSTEM32}\\notepad.exe`, kind: 'desktop', store: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App' },
   { name: 'Calculator', appId: `${SYSTEM32}\\calc.exe`, kind: 'desktop' },
-  { name: 'Paint', appId: `${SYSTEM32}\\mspaint.exe`, kind: 'desktop' },
+  { name: 'Paint', appId: `${SYSTEM32}\\mspaint.exe`, kind: 'desktop', store: 'Microsoft.Paint_8wekyb3d8bbwe!App' },
   { name: 'Command Prompt', appId: `${SYSTEM32}\\cmd.exe`, kind: 'desktop' },
   { name: 'Control Panel', appId: `${SYSTEM32}\\control.exe`, kind: 'desktop' },
-  { name: 'Snipping Tool', appId: `${SYSTEM32}\\SnippingTool.exe`, kind: 'desktop' },
+  { name: 'Snipping Tool', appId: `${SYSTEM32}\\SnippingTool.exe`, kind: 'desktop', store: 'Microsoft.ScreenSketch_8wekyb3d8bbwe!App' },
   { name: 'Task Manager', appId: `${SYSTEM32}\\Taskmgr.exe`, kind: 'desktop' },
   { name: 'File Explorer', appId: 'Microsoft.Windows.Explorer', kind: 'desktop' },
 ];
+
+/**
+ * The built-in apps as they are on this computer. On Windows 11 some are Microsoft Store apps and
+ * the old System32 program is gone (no mspaint.exe): those open by their Store app id instead, so
+ * opening Paint never starts a program that is not there.
+ */
+export function builtInApps(exists: (file: string) => boolean = fs.existsSync): Array<Omit<DiscoveredApp, 'publisher'>> {
+  const system32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+  return BUILT_IN_APPS.map(({ store, ...b }) => {
+    if (!store || !b.appId.startsWith(SYSTEM32)) return b;
+    return exists(path.join(system32, b.appId.slice(SYSTEM32.length + 1))) ? b : { ...b, appId: store, kind: 'store' as const };
+  });
+}
+
+/** Other names people (and models) use for the built-in apps. */
+const APP_ALIASES: Record<string, string> = {
+  mspaint: 'paint',
+  'ms paint': 'paint',
+  'microsoft paint': 'paint',
+  'windows paint': 'paint',
+  calc: 'calculator',
+  'windows calculator': 'calculator',
+  'microsoft notepad': 'notepad',
+  'windows notepad': 'notepad',
+  cmd: 'command prompt',
+  explorer: 'file explorer',
+  'windows explorer': 'file explorer',
+  taskmgr: 'task manager',
+};
 
 /**
  * Windows' list of startable apps (Get-StartApps), with Store publishers. Reading the publishers

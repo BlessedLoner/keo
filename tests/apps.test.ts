@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { AppDiscovery, validAppId, type StartApp } from '../src/main/desktop/appDiscovery';
+import { AppDiscovery, builtInApps, validAppId, type StartApp } from '../src/main/desktop/appDiscovery';
 import { knowhowFor } from '../src/main/desktop/appKnowhow';
 import { installedBrowsers, matchProfiles, profilesFromLocalState, safeWebUrl } from '../src/main/desktop/browserProfiles';
 import type { ChatRequest, ChatResult } from '../src/main/providers/types';
@@ -28,7 +28,7 @@ const START_APPS: StartApp[] = [
 
 describe('Windows app discovery', () => {
   it('lists Start-menu and Microsoft Store apps, skipping uninstallers, links and unsafe ids', async () => {
-    const d = new AppDiscovery(async () => START_APPS);
+    const d = new AppDiscovery(async () => START_APPS, Date.now, 20_000, builtInApps(() => true));
     const apps = await d.list();
     // Windows' built-in apps (System32 / File Explorer) are always added; the rest come from the Start list.
     expect(apps.filter((a) => !a.appId.startsWith('{1AC14E77') && a.appId !== 'Microsoft.Windows.Explorer').map((a) => a.name)).toEqual(['Calculator', 'Google Chrome', 'Notepad', 'Visual Studio Code', 'WhatsApp', 'WhatsApp Web']);

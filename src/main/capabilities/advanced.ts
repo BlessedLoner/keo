@@ -50,6 +50,18 @@ async function newWindowsSince(d: CapabilityDeps, pid: number, before: Set<strin
   return now.filter((w) => !before.has(w.hwnd)).map((w) => (w.title || w.className || 'untitled window').slice(0, 120));
 }
 
+/**
+ * What new windows after an action mean. Modern apps (Paint, Settings…) show their own panels,
+ * flyouts and menus as small "Pop-upHost" windows: part of the app, so the task carries on. Any
+ * other new window (a dialog, a sign-in, a save prompt) is a decision point.
+ */
+export function newWindowNote(names: string[]): string {
+  const panel = (n: string) => /^(pop-?up ?host|xaml_windowedpopupclass|popuphost)$/i.test(n.trim());
+  const real = names.filter((n) => !panel(n));
+  if (real.length) return ` A new window appeared: “${real.join('”, “')}” — treat it as a decision point.`;
+  return names.length ? ' A panel or menu of the app opened (normal; carry on).' : '';
+}
+
 async function processWindowSet(d: CapabilityDeps, pid: number): Promise<Set<string>> {
   return new Set((await d.desktop.backend.processWindows(pid).catch(() => [])).map((w) => w.hwnd));
 }
@@ -1034,7 +1046,7 @@ export function advancedCapabilities(d: AdvancedDeps): AnyCapability[] {
       };
     },
     async verify(i, o) {
-      const dialog = o.newWindows.length ? ` A new window appeared: “${o.newWindows.join('”, “')}” — treat it as a decision point.` : '';
+      const dialog = newWindowNote(o.newWindows);
       switch (i.action) {
         case 'toggle':
           return o.after.toggle && o.after.toggle !== o.before.toggle ? { verified: true, detail: `Now ${o.after.toggle}.${dialog}` } : { verified: false, detail: `The control did not change state.${dialog}` };

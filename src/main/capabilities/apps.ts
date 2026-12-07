@@ -64,10 +64,9 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
     preview: (i) => ({ summary: `Look for installed apps named “${i.query}”`, target: null, consequences: [], dataExport: `App names are sent to ${d.activeProviderDestination()}.` }),
     auditView: (i) => ({ queryLength: i.query.length }),
     async execute(i, ctx) {
-      const all = await d.apps.list().catch((e: Error) => {
-        throw new CapabilityError('discovery_failed', `Windows did not return its list of apps (${e.message.slice(0, 80)}).`, { dispatched: 'no' });
-      });
+      // The search waits a while for Windows' list, then goes on with the built-in apps (a busy computer).
       const matches = await d.apps.find(i.query);
+      const all = await Promise.race([d.apps.list().catch(() => [] as DiscoveredApp[]), new Promise<DiscoveredApp[]>((r) => setTimeout(() => r(matches.map((m) => m.app)), 50))]);
       const out = [];
       for (const m of matches) out.push({ name: m.app.name, appId: m.app.appId, kind: m.app.kind, publisher: m.app.publisher ?? null, openWindow: (await openWindows(m.app, ctx.settings)).length > 0 });
       return { matches: out, total: all.length };
@@ -121,7 +120,7 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
     permissions: ['desktop.launch'],
     consequential: true,
     idempotent: false,
-    timeoutMs: 60000,
+    timeoutMs: 120_000, // a slow, busy computer can take most of a minute to show a new app's window
     maxAttempts: 1,
     modelVisible: true,
     verificationPolicy: 'The app’s window must appear (or an open one must come to the front).',
@@ -162,7 +161,8 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
       } catch (e) {
         throw new CapabilityError('launch_failed', `Windows could not start ${app.name}: ${(e as Error).message.slice(0, 120)}`, { dispatched: 'no' });
       }
-      const until = Date.now() + (d.launchWaitMs ?? 15000);
+      // Store apps like Paint can take most of a minute to show their window on a busy computer.
+      const until = Date.now() + (d.launchWaitMs ?? 45_000);
       const known = new Set(before.map((w) => w.hwnd));
       while (Date.now() < until) {
         if (ctx.signal.aborted) break;

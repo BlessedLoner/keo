@@ -47,12 +47,28 @@ export interface ArtPicture {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Strokes keep this far inside the canvas edge: Paint has resize handles on the edges and corners,
+ * and a stroke that starts on one drags it instead (the canvas shrinks and the picture is cut off).
+ */
+const EDGE = 12;
+/** The longest a drawing may take; the colour detail fits itself into it. */
+const DRAW_LIMIT_MS = 20 * 60_000;
 
 /**
  * Draws a real picture of anything in a drawing app (Paint and the like): Keo first makes an
  * artist's drawing of the subject, turns its lines into pen strokes and draws them with the mouse —
  * like tracing — then, in colour, fills each closed area like a painter with a palette.
  */
+/**
+ * Whether there is still time to paint colour detail: the ink still to come (at the speed this
+ * computer has been drawing) plus the clean-up must fit in what is left of the time limit.
+ */
+export function timeForColour(o: { elapsedMs: number; drawnPoints: number; drawMs: number; outlinePoints: number; limitMs?: number }): boolean {
+  const msPerPoint = o.drawnPoints > 300 ? o.drawMs / o.drawnPoints : 8;
+  return o.elapsedMs + msPerPoint * o.outlinePoints * 1.3 + 60_000 < (o.limitMs ?? DRAW_LIMIT_MS) - 60_000;
+}
+
 export function drawPictureCapabilities(
   d: CapabilityDeps & {
     lineArt?: {
@@ -82,14 +98,14 @@ export function drawPictureCapabilities(
         reference: z.string().min(3).max(1000).optional().describe('A picture file on this PC to draw from (the user’s photo, sketch or reference)'),
       })
       .strict(),
-    output: z.object({ strokes: z.number(), points: z.number(), method: z.enum(['mouse', 'direct']), coloured: z.object({ colours: z.number(), areas: z.number() }).nullable(), note: z.string().nullable() }),
+    output: z.object({ strokes: z.number(), points: z.number(), method: z.enum(['mouse', 'direct']), coloured: z.object({ colours: z.number(), areas: z.number(), short: z.boolean().optional(), brush: z.number().optional() }).nullable(), slowBatches: z.number().optional(), note: z.string().nullable() }),
     risk: 'high',
     autonomy: (i) => (DRAWING_APPS.test(i.target.processName.replace(/\.exe$/i, '')) ? { tier: 'important' } : { tier: 'always_ask', reason: 'Dragging in an app that is not a drawing app can move or select things.' }),
     approval: 'always',
     permissions: ['desktop.control'],
     consequential: true,
     idempotent: false,
-    timeoutMs: 20 * 60_000,
+    timeoutMs: DRAW_LIMIT_MS,
     maxAttempts: 1,
     modelVisible: true,
     verificationPolicy: 'Every point is checked to be inside the window and not covered by another window; areas are filled only where Keo’s own copy of the lines shows them closed. Look at the canvas to check the picture.',
@@ -112,6 +128,7 @@ export function drawPictureCapabilities(
       const b = d.desktop.backend;
       if (!b.draw) throw new CapabilityError('unsupported', 'Drawing is not available on this computer.', { dispatched: 'no' });
       if (!d.lineArt) throw new CapabilityError('unavailable', 'Drawing pictures is not available here.', { dispatched: 'no' });
+      const started = Date.now();
       let art: ArtPicture;
       try {
         art = await d.lineArt.make(lineArtPrompt(i.subject, i.style, !!i.reference, i.colour), ctx.signal, i.reference);
@@ -120,20 +137,28 @@ export function drawPictureCapabilities(
         throw new CapabilityError('picture_failed', `Keo could not make the drawing to trace (${e instanceof Error ? e.message.slice(0, 160) : String(e)}). Nothing was drawn. Tell the user; don't draw it by hand instead.`, { dispatched: 'no' });
       }
       // Colour pictures have black outlines and coloured areas: only near-black is a line.
-      const plan = lineArtPlan(art.gray, { aspect: i.area.w / i.area.h, maxPoints: i.style === 'simple' ? 4000 : 16000, ...(i.colour ? { threshold: 70 } : {}) });
+      const plan = lineArtPlan(art.gray, { aspect: (i.area.w - 2 * EDGE) / (i.area.h - 2 * EDGE), maxPoints: i.style === 'simple' ? 4000 : 16000, ...(i.colour ? { threshold: 70, outlineSolids: true } : {}) });
       const strokes = plan.strokes;
       if (!strokes.length) throw new CapabilityError('empty_drawing', 'The drawing came out empty. Try again, maybe with a simpler subject.', { dispatched: 'no' });
       await bringToFront(d, i.target, ctx.settings);
       const w = await b.info(i.target.hwnd);
       if (!w) throw new CapabilityError('target_gone', 'The window is gone.', { dispatched: 'no' });
       if (i.area.x + i.area.w > w.width || i.area.y + i.area.h > w.height) throw new CapabilityError('outside_client_area', `The area does not fit in the window (${w.width}×${w.height}). Inspect the window again.`, { dispatched: 'no' });
-      const toScreen = (px: number, py: number): [number, number] => [w.x + i.area.x + (px / 1000) * (i.area.w - 1), w.y + i.area.y + (py / 1000) * (i.area.h - 1)];
+      const toScreen = (px: number, py: number): [number, number] => [w.x + i.area.x + EDGE + (px / 1000) * (i.area.w - 2 * EDGE - 1), w.y + i.area.y + EDGE + (py / 1000) * (i.area.h - 2 * EDGE - 1)];
       // Strokes in batches of a few hundred points, so Stop works between them.
       let points = 0;
       let method: 'mouse' | 'direct' = 'mouse';
-      const drawAll = async (list: Array<Array<[number, number]>>) => {
+      // How fast this computer draws (busy computers are much slower), to keep within the time limit.
+      let drawnPoints = 0;
+      let drawMs = 0;
+      // A batch that runs past its wait on a busy computer is still being drawn by the helper: wait for
+      // it to finish, then carry on instead of giving up the rest of the picture, a few times.
+      let slowBatches = 0;
+      /** Draws the strokes; with `keepGoing`, stops early (returning false) once it says no. */
+      const drawAll = async (list: Array<Array<[number, number]>>, keepGoing?: () => boolean): Promise<boolean> => {
         for (let k = 0; k < list.length; ) {
           if (ctx.signal.aborted) throw new CapabilityError('cancelled', 'Stopped while drawing.', { dispatched: 'yes' });
+          if (keepGoing && !keepGoing()) return false;
           const batch: Array<Array<[number, number]>> = [];
           let n = 0;
           while (k < list.length && (n < 400 || !batch.length)) {
@@ -141,31 +166,50 @@ export function drawPictureCapabilities(
             batch.push(st);
             n += st.length;
           }
-          const r = await b.draw!(i.target.hwnd, batch);
+          const t0 = Date.now();
+          let r: { points: number; method: 'mouse' | 'direct' };
+          try {
+            r = await b.draw!(i.target.hwnd, batch);
+          } catch (e) {
+            if (!(e instanceof CapabilityError && e.code === 'timeout') || ++slowBatches > 3) throw e;
+            // Wait for it to really finish: picking the next colour while it is still drawing would
+            // turn the rest of its strokes into colour-picker clicks (lost strokes, wrong colours).
+            await b.inputIdle?.(240_000);
+            r = { points: n, method };
+          }
+          drawMs += Date.now() - t0;
+          drawnPoints += n;
           points += r.points;
           method = r.method;
         }
+        return true;
       };
       const outlines = strokes.map((st) => {
         const pts: Array<[number, number]> = [];
         for (let j = 0; j + 1 < st.length; j += 2) pts.push(toScreen(st[j]!, st[j + 1]!));
         return pts;
       });
+      // Colour detail may run only while there is still time for the ink and the clean-up after it.
+      const outlinePoints = outlines.reduce((n, st) => n + st.length, 0);
+      const mayColour = () => timeForColour({ elapsedMs: Date.now() - started, drawnPoints, drawMs, outlinePoints });
       if (!i.colour) {
         await drawAll(outlines);
         return { strokes: strokes.length, points, method, coloured: null, note: null };
       }
       // In colour, like a painter: the colour is blocked in first, then the ink goes on top.
-      let coloured: { colours: number; areas: number } | null = null;
+      let coloured: { colours: number; areas: number; short?: boolean; brush?: number } | null = null;
       let note: string | null = null;
       try {
-        coloured = await paintColour(i, ctx.signal, plan.toPicture, art, w, drawAll, async () => drawAll(outlines));
+        coloured = await paintColour(i, ctx.signal, plan.toPicture, art, w, drawAll, async () => void (await drawAll(outlines)), mayColour);
       } catch (e) {
         if (e instanceof CapabilityError && e.code === 'cancelled') throw e;
-        note = `Colouring stopped (${e instanceof Error ? e.message.slice(0, 200) : String(e)}), so the outlines were drawn on their own. Tell the user; do not draw again or colour it by hand.`;
+        note = `Colouring stopped before it finished (${e instanceof Error ? e.message.slice(0, 200) : String(e)}), so some areas may be left white; the outlines were drawn on top. Tell the user plainly; do not draw again or colour it by hand.`;
         await drawAll(outlines);
       }
-      return { strokes: strokes.length, points, method, coloured, note: note ?? 'Finished: coloured and inked. Do not draw it again or change it unless the user asks.' };
+      const finished = coloured?.short
+        ? 'Finished: inked and coloured, but this computer was drawing slowly, so some colour detail was left out to finish in time. Tell the user that plainly. Do not draw it again or change it unless the user asks.'
+        : 'Finished: coloured and inked. Do not draw it again or change it unless the user asks.';
+      return { strokes: strokes.length, points, method, coloured, note: note ?? finished, ...(slowBatches ? { slowBatches } : {}) };
     },
     async verify(_i, o) {
       return { verified: null, detail: `${o.strokes} strokes traced${o.coloured ? `, ${o.coloured.areas} colour strokes in ${o.coloured.colours} colours` : ''}. Look at the canvas to check the picture.${o.note ? ` ${o.note}` : ''}` };
@@ -184,9 +228,10 @@ export function drawPictureCapabilities(
     toPicture: (ux: number, uy: number) => [number, number],
     art: ArtPicture,
     win: { x: number; y: number },
-    drawAll: (list: Array<Array<[number, number]>>) => Promise<void>,
+    drawAll: (list: Array<Array<[number, number]>>, keepGoing?: () => boolean) => Promise<boolean>,
     ink: () => Promise<void>,
-  ): Promise<{ colours: number; areas: number }> {
+    mayColour: () => boolean = () => true,
+  ): Promise<{ colours: number; areas: number; short?: boolean; brush?: number }> {
     const b = d.desktop.backend;
     if (!art.rgba) throw new Error('the coloured picture could not be read');
     if (!b.setClipboardFiles || !d.lineArt?.paletteFile) throw new Error('pasting a palette is not available here');
@@ -194,9 +239,10 @@ export function drawPictureCapabilities(
     const ch = i.area.h;
     const rgba = art.rgba;
     const sample = (x: number, y: number): Rgb | null => {
-      // The palette's corner (and the brush test) stays clear of paint.
+      // The palette's corner (and the brush test) stays clear of paint, and so do the canvas edges (see EDGE).
       if (y < 40 && x < 320) return null;
-      const [px, py] = toPicture((x / (cw - 1)) * 1000, (y / (ch - 1)) * 1000);
+      if (x < EDGE || y < EDGE || x > cw - 1 - EDGE || y > ch - 1 - EDGE) return null;
+      const [px, py] = toPicture(((x - EDGE) / (cw - 2 * EDGE - 1)) * 1000, ((y - EDGE) / (ch - 2 * EDGE - 1)) * 1000);
       const ix = Math.round(px);
       const iy = Math.round(py);
       if (ix < 0 || iy < 0 || ix >= rgba.width || iy >= rgba.height) return null;
@@ -239,10 +285,14 @@ export function drawPictureCapabilities(
     // 1. The palette strip (the colours, then black for the ink), pasted into the top-left corner.
     const colours: Rgb[] = [...paints, [0, 0, 0]];
     const file = d.lineArt.paletteFile(paletteImage(colours));
-    await b.setClipboardFiles(file, true);
+    // Once more after a moment if the clipboard was busy or slow the first time.
+    await b.setClipboardFiles(file, true).catch(async () => {
+      await sleep(1500);
+      await b.setClipboardFiles!(file, true);
+    });
     await b.keys(i.target.hwnd, [0x11], 0x56); // Ctrl+V
     await sleep(900);
-    await click(onCanvas(cw - 4, ch - 4), 400, 'the canvas to place the palette');
+    await click(onCanvas(cw - 3 * EDGE, ch - 4), 400, 'the canvas to place the palette');
     const swatches = swatchBoxes(colours.length, 12, 5, [0, 0]);
     const stripEnd = colours.length * 17;
     const pick = async (k: number) => {
@@ -281,31 +331,43 @@ export function drawPictureCapabilities(
     // 3. Each colour: the inside with the brush, back and forth.
     const plans = paints.map((_, c) => brushPlan(label, cw, ch, c, brush));
     let areas = 0;
-    for (let c = 0; c < paints.length; c++) {
+    // When time runs short (a slow, busy computer), the rest of the colour is left out so the ink and
+    // the clean-up are always done: a finished picture with less detail, never one cut off half-way.
+    let short = false;
+    for (let c = 0; c < paints.length && !short; c++) {
       if (!plans[c]!.fill.length) continue;
-      await pick(c);
-      await drawAll(plans[c]!.fill.map((st) => st.map(([x, y]) => onCanvas(x, y))));
-      areas += plans[c]!.fill.length;
+      if (!mayColour()) short = true;
+      else {
+        await pick(c);
+        short = !(await drawAll(plans[c]!.fill.map((st) => st.map(([x, y]) => onCanvas(x, y))), mayColour));
+        areas += plans[c]!.fill.length;
+      }
     }
     // 4. A fine pencil for the edges the brush could not reach, then the ink on top.
     await setSize([HOME]);
-    for (let c = 0; c < paints.length; c++) {
+    for (let c = 0; c < paints.length && !short; c++) {
       if (!plans[c]!.edges.length) continue;
-      await pick(c);
-      await drawAll(plans[c]!.edges.map((st) => st.map(([x, y]) => onCanvas(x, y))));
-      areas += plans[c]!.edges.length;
+      if (!mayColour()) short = true;
+      else {
+        await pick(c);
+        short = !(await drawAll(plans[c]!.edges.map((st) => st.map(([x, y]) => onCanvas(x, y))), mayColour));
+        areas += plans[c]!.edges.length;
+      }
     }
     await pick(colours.length - 1);
     await ink();
     // 5. The palette and the test lines go: paper white over that corner.
     await press(picker);
-    await click(onCanvas(cw - 4, ch - 4), 250, 'the paper');
+    await click(onCanvas(cw - 3 * EDGE, ch - 4), 250, 'the paper');
     await press(pencil);
     const corner: Array<Array<[number, number]>> = [];
-    const right = Math.min(cw - 1, trial.x + 48);
-    for (let y = 0; y <= Math.min(ch - 1, trial.y + 20); y++) corner.push([onCanvas(0, y), onCanvas(right, y)]);
+    // Each row starts at its right end and goes left, so the press never lands on a resize handle
+    // (the corner one at the left, or the one in the middle of the top edge).
+    let right = Math.min(cw - 1 - EDGE, trial.x + 48);
+    if (Math.abs(right - cw / 2) < 2 * EDGE) right = Math.min(cw - 1 - EDGE, Math.round(cw / 2 + 2 * EDGE));
+    for (let y = 0; y <= Math.min(ch - 1, trial.y + 20); y++) corner.push([onCanvas(right, y), onCanvas(0, y)]);
     await drawAll(corner);
-    return { colours: paints.length, areas };
+    return { colours: paints.length, areas, brush, ...(short ? { short } : {}) };
   }
 
   return [draw] as AnyCapability[];

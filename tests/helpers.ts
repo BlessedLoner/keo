@@ -44,6 +44,8 @@ export class FakeDesktop implements DesktopBackend {
   calls: Array<{ op: string; args: unknown[] }> = [];
   failNext: CapabilityError | null = null;
   hang = false;
+  /** Each action takes this long (a slow drawing, a render). */
+  slowMs = 0;
 
   support() {
     return { supported: true, reason: null };
@@ -60,6 +62,7 @@ export class FakeDesktop implements DesktopBackend {
   private async act<T>(op: string, args: unknown[], fn: () => T): Promise<T> {
     this.calls.push({ op, args });
     if (this.hang) return new Promise<T>(() => undefined);
+    if (this.slowMs) await new Promise((r) => setTimeout(r, this.slowMs));
     if (this.failNext) {
       const e = this.failNext;
       this.failNext = null;

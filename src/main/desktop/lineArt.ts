@@ -35,6 +35,27 @@ export function inkMask(g: Gray, threshold?: number): Uint8Array {
   return m;
 }
 
+/**
+ * The inside of solid areas in `m`: pixels whose whole square of radius `r` is set. A line thinner
+ * than 2r+1 has no inside; a big dark patch (black hair, a dark coat) does.
+ */
+export function solidInside(m: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  const sum = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++)
+    for (let x = 0, row = 0; x < w; x++) {
+      row += m[y * w + x] ? 1 : 0;
+      sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1]! + row;
+    }
+  const out = new Uint8Array(w * h);
+  const full = (2 * r + 1) * (2 * r + 1);
+  for (let y = r; y < h - r; y++)
+    for (let x = r; x < w - r; x++) {
+      const [a, b, c, d] = [y - r, y + r + 1, x - r, x + r + 1];
+      if (sum[b * (w + 1) + d]! - sum[a * (w + 1) + d]! - sum[b * (w + 1) + c]! + sum[a * (w + 1) + c]! === full) out[y * w + x] = 1;
+    }
+  return out;
+}
+
 /** Zhang–Suen thinning: every line becomes one pixel wide (in place). */
 export function thin(m: Uint8Array, w: number, h: number): Uint8Array {
   const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : m[y * w + x]!);
@@ -173,14 +194,21 @@ const strokeLength = (s: Stroke) => s.reduce((n, p, k) => (k ? n + Math.hypot(p[
  * in the drawing area of `aspect` = width / height. Tiny specks are dropped; strokes are ordered
  * so the pen travels little between them.
  */
-export function lineArtStrokes(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number; threshold?: number }): number[][] {
+export function lineArtStrokes(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number; threshold?: number; outlineSolids?: boolean }): number[][] {
   return lineArtPlan(g, opts).strokes;
 }
 
 /** The strokes, and where a point on Keo's 0–1000 scale came from in the picture (pixels). */
-export function lineArtPlan(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number; threshold?: number }): { strokes: number[][]; toPicture: (ux: number, uy: number) => [number, number] } {
+export function lineArtPlan(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number; threshold?: number; outlineSolids?: boolean }): { strokes: number[][]; toPicture: (ux: number, uy: number) => [number, number] } {
   const none = { strokes: [] as number[][], toPicture: (): [number, number] => [-1, -1] };
-  const m = thin(inkMask(g, opts.threshold), g.width, g.height);
+  const ink = inkMask(g, opts.threshold);
+  if (opts.outlineSolids) {
+    // A painted picture: big dark patches are painted as colour, so only their rim is a line.
+    const r = Math.max(3, Math.round(Math.max(g.width, g.height) / 150));
+    const inside = solidInside(ink, g.width, g.height, r);
+    for (let k = 0; k < ink.length; k++) if (inside[k]) ink[k] = 0;
+  }
+  const m = thin(ink, g.width, g.height);
   let strokes = traceStrokes(m, g.width, g.height).filter((s) => strokeLength(s) >= Math.max(3, Math.max(g.width, g.height) / 90));
   if (!strokes.length) return none;
   // Shape box of the ink.

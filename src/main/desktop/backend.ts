@@ -100,6 +100,11 @@ export interface DesktopBackend {
   fileDialogCancel?(dialog: string): Promise<void>;
   /** Left-button strokes in screen coordinates, inside the target window only. */
   draw?(hwnd: string, strokes: Array<Array<[number, number]>>): Promise<{ points: number; method: 'mouse' | 'direct' }>;
+  /**
+   * Waits until the input helper has really finished everything already sent to it (a stroke batch
+   * that ran past its wait is still being drawn): nothing else may touch the window until then.
+   */
+  inputIdle?(timeoutMs: number): Promise<void>;
   /** Reads the window's document text via UI Automation; null when unsupported. */
   readText(hwnd: string): Promise<string | null>;
   /** Bounded UI Automation tree of one window. */
@@ -238,6 +243,8 @@ export class Win32Backend implements DesktopBackend {
       const proc = spawn(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
         windowsHide: true,
         stdio: 'pipe',
+        // Its compiled code is kept here, so later starts take a moment instead of minutes.
+        env: { ...process.env, KEO_HELPER_CACHE: path.join(this.runtimeDir, 'compiled') },
       });
       this.proc = proc;
       // The first start after Windows boots can take minutes (it compiles its Win32 bindings while the
@@ -319,6 +326,11 @@ export class Win32Backend implements DesktopBackend {
     return r ? normalize(r) : null;
   }
 
+  async inputIdle(timeoutMs: number): Promise<void> {
+    // Commands run one after another: the answer to this one comes once everything before it is done.
+    await this.call('ping', {}, timeoutMs);
+  }
+
   helperInfo(): Promise<{ pong: boolean; dpi?: string }> {
     return this.call('ping', {});
   }
@@ -378,7 +390,8 @@ export class Win32Backend implements DesktopBackend {
   }
 
   async setClipboardFiles(path: string, asImage = false): Promise<void> {
-    await this.call('clipboard_files', { path, image: asImage }, 15000);
+    // The first use loads Windows' clipboard and picture libraries, slow on a busy computer.
+    await this.call('clipboard_files', { path, image: asImage }, 45_000);
   }
 
   childClasses(hwnd: string): Promise<Record<string, number>> {
