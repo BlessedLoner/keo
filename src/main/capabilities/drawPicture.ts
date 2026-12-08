@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import { z } from 'zod';
 import { lineArtPlan, type Gray } from '../desktop/lineArt';
-import { brushPlan, colourMap, paletteImage, strokeWidth, swatchBoxes, type Rgb } from '../desktop/colourPlan';
+import { brushPlan, colourMap, paintOrder, paletteImage, strokeWidth, swatchBoxes, type Rgb } from '../desktop/colourPlan';
+import { clipStrokes, tileGrid, type Rect } from '../desktop/canvasTiles';
+import type { UiaNodeRaw } from '../desktop/backend';
 import { allowCheck, bringToFront, FRESH_TARGET_NOTE, Target, targetLabel, type CapabilityDeps } from './builtins';
 import { CapabilityError, defineCapability, type AnyCapability } from './types';
 
@@ -53,7 +55,25 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  */
 const EDGE = 12;
 /** The longest a drawing may take; the colour detail fits itself into it. */
-const DRAW_LIMIT_MS = 20 * 60_000;
+const DRAW_LIMIT_MS = 40 * 60_000;
+/** A fresh canvas is made this big (long side, pixels) for a painting: room for detail. */
+const BIG = 800;
+/** Strokes keep this far inside the view's edges, and clear of its scroll bars. */
+const VIEW_MARGIN = 16;
+const SCROLLBAR = 14;
+
+/** The canvas being painted: its size, its sections, and how to bring a section into view. */
+interface PaintView {
+  cw: number;
+  ch: number;
+  tiles: Rect[];
+  /** Scrolls so the section is in view; the screen position of the canvas's top-left pixel. */
+  show(t: Rect): Promise<[number, number]>;
+  /** Whether Keo made the canvas bigger. */
+  resized: boolean;
+  /** Anything the user should know about how the canvas was used. */
+  note?: string;
+}
 
 /**
  * Draws a real picture of anything in a drawing app (Paint and the like): Keo first makes an
@@ -86,7 +106,7 @@ export function drawPictureCapabilities(
     version: '1.1.0',
     title: 'Draw a picture in a drawing app',
     description:
-      'Draw a real, lifelike picture of anything (an animal, a person, a car, a house, a scene, the user’s own idea) in a drawing app such as Paint, like a master artist: Keo makes an artist’s drawing of `subject` (or of the user’s own picture, `reference`), turns its lines into smooth pen strokes and draws them on the canvas with the mouse. With `colour: true` (Paint) it then colours it in like a painter: it puts a small palette in the corner of the canvas, picks each colour with the colour picker and fills each closed area with the fill tool, then removes the palette. Style "realistic" (default: lifelike pencil drawing with texture and shading), "illustration" (polished ink illustration) or "simple" (clean outlines, fastest). Put every detail the user wants into `subject` (pose, view, breed, mood, setting). Prefer this over desktop__draw for any picture of a thing — desktop__draw is for simple shapes and lines. Give `area`, the canvas box [x, y, w, h] from desktop__inspect_window (window coordinates; Paint at 100% zoom with the whole canvas visible), and pick the pencil (thin lines look best) and black first with desktop__invoke_element. Uses a picture from the user’s picture allowance; a drawing takes a few minutes. One call draws the whole picture: never call it again on the same canvas (that draws a second picture over the first); for a different picture, start a new canvas first.' +
+      'Draw a real, lifelike picture of anything (an animal, a person, a car, a house, a scene, the user’s own idea) in a drawing app such as Paint, like a master artist: Keo makes an artist’s drawing of `subject` (or of the user’s own picture: give its path as `reference` — never open the photo itself in the drawing app, Keo redraws it), turns its lines into smooth pen strokes and draws them on the canvas with the mouse. With `colour: true` (Paint) it then colours it in like a painter: it puts a small palette in the corner of the canvas, picks each colour with the colour picker and fills each closed area with the fill tool, then removes the palette. Style "realistic" (default: lifelike pencil drawing with texture and shading), "illustration" (polished ink illustration) or "simple" (clean outlines, fastest). Put every detail the user wants into `subject` (pose, view, breed, mood, setting). Prefer this over desktop__draw for any picture of a thing — desktop__draw is for simple shapes and lines. Give `area`, the canvas box [x, y, w, h] from desktop__inspect_window (window coordinates; Paint at 100% zoom; with `colour: true` the canvas may be bigger than the view — Keo scrolls it itself, so never zoom out or fit it to the window), and pick the pencil (thin lines look best) and black first with desktop__invoke_element. Uses a picture from the user’s picture allowance; a drawing takes a few minutes. One call draws the whole picture: never call it again on the same canvas (that draws a second picture over the first); for a different picture, start a new canvas first.' +
       FRESH_TARGET_NOTE,
     input: z
       .object({
@@ -136,14 +156,29 @@ export function drawPictureCapabilities(
         // Nothing was drawn: say why plainly (do not fall back to a crude drawing point by point).
         throw new CapabilityError('picture_failed', `Keo could not make the drawing to trace (${e instanceof Error ? e.message.slice(0, 160) : String(e)}). Nothing was drawn. Tell the user; don't draw it by hand instead.`, { dispatched: 'no' });
       }
-      // Colour pictures have black outlines and coloured areas: only near-black is a line.
-      const plan = lineArtPlan(art.gray, { aspect: (i.area.w - 2 * EDGE) / (i.area.h - 2 * EDGE), maxPoints: i.style === 'simple' ? 4000 : 16000, ...(i.colour ? { threshold: 70, outlineSolids: true } : {}) });
-      const strokes = plan.strokes;
-      if (!strokes.length) throw new CapabilityError('empty_drawing', 'The drawing came out empty. Try again, maybe with a simpler subject.', { dispatched: 'no' });
       await bringToFront(d, i.target, ctx.settings);
       const w = await b.info(i.target.hwnd);
       if (!w) throw new CapabilityError('target_gone', 'The window is gone.', { dispatched: 'no' });
       if (i.area.x + i.area.w > w.width || i.area.y + i.area.h > w.height) throw new CapabilityError('outside_client_area', `The area does not fit in the window (${w.width}×${w.height}). Inspect the window again.`, { dispatched: 'no' });
+      // In colour, the canvas first: a fresh one is made bigger for detail (painted section by section).
+      let view: PaintView | null = null;
+      let viewNote = '';
+      if (i.colour) {
+        try {
+          view = await setupView(i, w, ctx.signal);
+        } catch (e) {
+          if (e instanceof CapabilityError && (e.code === 'cancelled' || e.code === 'paint_zoomed')) throw e;
+          viewNote = ` (Keo could not use a bigger canvas: ${e instanceof Error ? e.message.slice(0, 120) : String(e)})`;
+          view = null;
+        }
+      }
+      if (view?.note) viewNote = view.note;
+      const cw = view ? view.cw : i.area.w;
+      const ch = view ? view.ch : i.area.h;
+      // Colour pictures have black outlines and coloured areas: only near-black is a line.
+      const plan = lineArtPlan(art.gray, { aspect: (cw - 2 * EDGE) / (ch - 2 * EDGE), maxPoints: i.style === 'simple' ? 4000 : view && view.resized ? 24000 : 16000, ...(i.colour ? { threshold: 70, outlineSolids: true } : {}) });
+      const strokes = plan.strokes;
+      if (!strokes.length) throw new CapabilityError('empty_drawing', 'The drawing came out empty. Try again, maybe with a simpler subject.', { dispatched: 'no' });
       const toScreen = (px: number, py: number): [number, number] => [w.x + i.area.x + EDGE + (px / 1000) * (i.area.w - 2 * EDGE - 1), w.y + i.area.y + EDGE + (py / 1000) * (i.area.h - 2 * EDGE - 1)];
       // Strokes in batches of a few hundred points, so Stop works between them.
       let points = 0;
@@ -189,58 +224,325 @@ export function drawPictureCapabilities(
         for (let j = 0; j + 1 < st.length; j += 2) pts.push(toScreen(st[j]!, st[j + 1]!));
         return pts;
       });
+      // The same lines in canvas pixels (for painting).
+      const onCanvasLines = strokes.map((st) => {
+        const pts: Array<[number, number]> = [];
+        for (let j = 0; j + 1 < st.length; j += 2) pts.push([EDGE + (st[j]! / 1000) * (cw - 2 * EDGE - 1), EDGE + (st[j + 1]! / 1000) * (ch - 2 * EDGE - 1)]);
+        return pts;
+      });
       // Colour detail may run only while there is still time for the ink and the clean-up after it.
       const outlinePoints = outlines.reduce((n, st) => n + st.length, 0);
-      const mayColour = () => timeForColour({ elapsedMs: Date.now() - started, drawnPoints, drawMs, outlinePoints });
+      const mayColour = (inkStillToDraw: boolean) => timeForColour({ elapsedMs: Date.now() - started, drawnPoints, drawMs, outlinePoints: inkStillToDraw ? outlinePoints : 0 });
       if (!i.colour) {
         await drawAll(outlines);
         return { strokes: strokes.length, points, method, coloured: null, note: null };
       }
-      // In colour, like a painter: the colour is blocked in first, then the ink goes on top.
+      // In colour, like an artist: the outlines first (each in the darkest colour beside it, so a
+      // face gets brown lines, not black scratches), then the colour inside them (never over
+      // them), so nothing is drawn twice.
       let coloured: { colours: number; areas: number; short?: boolean; brush?: number } | null = null;
       let note: string | null = null;
+      const state = { inked: false };
+      const paintView: PaintView = view ?? { cw, ch, tiles: [{ x: 0, y: 0, w: cw, h: ch }], show: async () => [w.x + i.area.x, w.y + i.area.y], resized: false };
       try {
-        coloured = await paintColour(i, ctx.signal, plan.toPicture, art, w, drawAll, async () => void (await drawAll(outlines)), mayColour);
+        coloured = await paintColour(i, ctx.signal, plan.toPicture, art, paintView, drawAll, onCanvasLines, state, mayColour, () => bringToFront(d, i.target, ctx.settings));
       } catch (e) {
         if (e instanceof CapabilityError && e.code === 'cancelled') throw e;
-        note = `Colouring stopped before it finished (${e instanceof Error ? e.message.slice(0, 200) : String(e)}), so some areas may be left white; the outlines were drawn on top. Tell the user plainly; do not draw again or colour it by hand.`;
-        await drawAll(outlines);
+        if (!state.inked && !paintView.resized) await drawAll(outlines);
+        note = `Colouring stopped before it finished (${e instanceof Error ? e.message.slice(0, 200) : String(e)}), so some areas may be left white${state.inked || !paintView.resized ? '; the outlines are all drawn' : ''}. Tell the user plainly; do not draw again or colour it by hand.`;
       }
       const finished = coloured?.short
         ? 'Finished: inked and coloured, but this computer was drawing slowly, so some colour detail was left out to finish in time. Tell the user that plainly. Do not draw it again or change it unless the user asks.'
         : 'Finished: coloured and inked. Do not draw it again or change it unless the user asks.';
-      return { strokes: strokes.length, points, method, coloured, note: note ?? finished, ...(slowBatches ? { slowBatches } : {}) };
+      const sized = paintView.resized ? ` Keo made the canvas bigger (${cw}×${ch} pixels) for more detail; it may need scrolling (or zooming out) to see it all.` : '';
+      return { strokes: strokes.length, points, method, coloured, note: (note ?? finished) + sized + viewNote, ...(slowBatches ? { slowBatches } : {}) };
     },
     async verify(_i, o) {
       return { verified: null, detail: `${o.strokes} strokes traced${o.coloured ? `, ${o.coloured.areas} colour strokes in ${o.coloured.colours} colours` : ''}. Look at the canvas to check the picture.${o.note ? ` ${o.note}` : ''}` };
     },
   });
 
+  /** The lines already on the canvas (anything not paper), from screenshots of it; null if it cannot be seen. */
+  async function readLines(view: PaintView): Promise<Uint8Array | null> {
+    const b = d.desktop.backend;
+    if (!b.screenshot || !d.lineArt?.grayOf) return null;
+    const { cw, ch } = view;
+    const m = new Uint8Array(cw * ch);
+    let dark = 0;
+    for (const t of view.tiles) {
+      const [ox, oy] = await view.show(t);
+      const png = await b.screenshot({ x: ox + t.x, y: oy + t.y, width: t.w, height: t.h }).catch(() => null);
+      const g = png ? d.lineArt.grayOf(png) : null;
+      if (!g || g.width !== t.w || g.height !== t.h) return null;
+      for (let y = 0; y < t.h; y++)
+        for (let x = 0; x < t.w; x++)
+          if (g.data[y * t.w + x]! < 225) {
+            m[(t.y + y) * cw + t.x + x] = 1;
+            dark++;
+          }
+    }
+    // Mostly dark means it was not the paper (another window in front, or the screen was locked).
+    return dark < m.length * 0.5 ? m : null;
+  }
+
   /**
-   * Paints the colour in Paint before the ink: a small palette pasted in the corner of the canvas,
-   * each colour picked from it with the colour picker and laid down row by row with the pencil
-   * (no closed shapes needed, nothing can flood), then black for the outlines (`ink`), then the
-   * palette is painted over with paper white.
+   * Gets Paint's canvas ready for a painting: a fresh, blank canvas is made bigger (BIG pixels on
+   * its long side) for more detail, and when the canvas is bigger than the view, it is painted in
+   * sections, each scrolled into view (Keo reads where the canvas is after every scroll).
+   * Without Paint's controls it falls back to the visible canvas area it was given.
+   */
+  async function setupView(i: { target: { hwnd: string }; area: { x: number; y: number; w: number; h: number } }, win: { x: number; y: number }, signal: AbortSignal): Promise<PaintView> {
+    const b = d.desktop.backend;
+    const hwnd = i.target.hwnd;
+    const visible: PaintView = {
+      cw: i.area.w,
+      ch: i.area.h,
+      tiles: [{ x: 0, y: 0, w: i.area.w, h: i.area.h }],
+      show: async () => [win.x + i.area.x, win.y + i.area.y],
+      resized: false,
+    };
+    if (!b.uiaDescribe || !b.screenshot || !d.lineArt?.grayOf) return visible;
+    const snapOf = () => b.uiaSnapshot(hwnd, { maxNodes: 900, maxDepth: 40, budgetMs: 6000 });
+    const canvasOf = (nodes: UiaNodeRaw[]) => nodes.find((n) => n.aid === 'image' && (n.w ?? 0) > 0) ?? nodes.find((n) => /\bcanvas\b/i.test(n.name) && /group|pane|image|custom/i.test(n.role) && (n.w ?? 0) > 0);
+    // The canvas's own size, from Paint's status bar ("798 × 800px"): the canvas element only covers what is in view.
+    const sizeOf = (nodes: UiaNodeRaw[]): { w: number; h: number } | null => {
+      for (const n of nodes) {
+        const m = /^\s*(\d{1,5})\s*[×x]\s*(\d{1,5})\s*px\s*$/i.exec(n.name);
+        if (m) return { w: Number(m[1]), h: Number(m[2]) };
+      }
+      return null;
+    };
+    // The view the canvas scrolls in (panes don't list their patterns in the snapshot; Paint names it).
+    const viewerOf = (nodes: UiaNodeRaw[], c: UiaNodeRaw): UiaNodeRaw | undefined => {
+      for (let p = c.parent, hops = 0; p >= 0 && hops < 8; hops++) {
+        const q = nodes[p];
+        if (!q) break;
+        if ((q.patterns?.includes('scroll') || /^scrollviewer$/i.test(q.aid ?? '')) && (q.w ?? 0) > 0 && q.x !== undefined && q.y !== undefined) return q;
+        p = q.parent;
+      }
+      return undefined;
+    };
+    let snap = await snapOf();
+    // Painting needs Paint at 100% zoom (one canvas pixel per screen pixel): put it back if it was changed.
+    const zoomOf = (nodes: UiaNodeRaw[]) => nodes.find((n) => n.aid === 'EditableText' && /zoom/i.test(n.name) && /%/.test(n.value ?? ''));
+    const zoomed = (z: UiaNodeRaw | undefined) => !!z && Math.abs(parseFloat((z.value ?? '').replace(',', '.')) - 100) > 0.5;
+    let zb = zoomOf(snap.nodes);
+    if (zoomed(zb)) {
+      const was = zb!.value;
+      await b.uiaAct(hwnd, zb!.rid, 'focus').catch(() => undefined);
+      await b.uiaAct(hwnd, zb!.rid, 'set_value', '100%');
+      await sleep(200);
+      await b.keys(hwnd, [], 0x0d); // Enter
+      await sleep(900);
+      snap = await snapOf();
+      zb = zoomOf(snap.nodes);
+      if (zoomed(zb)) throw new CapabilityError('paint_zoomed', `Paint is zoomed to ${was}; Keo paints at 100% zoom and could not set it. Set Paint's zoom to 100% (View > Zoom > 100%) and try again.`, { dispatched: 'no' });
+    }
+    let cv = canvasOf(snap.nodes);
+    if (!cv || cv.x === undefined || cv.y === undefined || !cv.w || !cv.h) return visible;
+    let size = sizeOf(snap.nodes) ?? { w: cv.w, h: cv.h };
+    let viewer = viewerOf(snap.nodes, cv);
+    let resized = false;
+    // A fresh, blank canvas (all of it in view) is made bigger: more room for detail (the face, the hands).
+    // Only when Paint's scrolling is there to reach all of it.
+    if (viewer && Math.max(size.w, size.h) < BIG - 40 && cv.w === size.w && cv.h === size.h && (await blankCanvas(win, cv))) {
+      const scale = BIG / Math.max(size.w, size.h);
+      const want = { w: Math.round(size.w * scale), h: Math.round(size.h * scale) };
+      if (await resizeCanvas(hwnd, want, signal)) {
+        resized = true;
+        snap = await snapOf();
+        cv = canvasOf(snap.nodes) ?? cv;
+        size = sizeOf(snap.nodes) ?? want;
+        viewer = viewerOf(snap.nodes, cv) ?? viewer;
+      }
+    }
+    const cw = size.w;
+    const ch = size.h;
+    const vb = viewer ? { x: viewer.x!, y: viewer.y!, w: viewer.w!, h: viewer.h! } : { x: cv.x!, y: cv.y!, w: cv.w!, h: cv.h! };
+    // The part of the view strokes may go in: away from its edges and scroll bars.
+    const inner = { x: vb.x + VIEW_MARGIN, y: vb.y + VIEW_MARGIN, w: vb.w - 2 * VIEW_MARGIN - SCROLLBAR, h: vb.h - 2 * VIEW_MARGIN - SCROLLBAR };
+    const rid = cv.rid;
+    const desc = async () => {
+      const n = await b.uiaDescribe!(hwnd, rid);
+      if (!n || n.x === undefined || n.y === undefined || !n.w || !n.h) throw new Error('Paint’s canvas could not be found after scrolling');
+      return { x: n.x, y: n.y, w: n.w, h: n.h };
+    };
+    const scrollTo = async (h: number, v: number) => {
+      if (signal.aborted) throw new CapabilityError('cancelled', 'Stopped while drawing.', { dispatched: 'yes' });
+      await b.uiaAct(hwnd, viewer!.rid, 'scroll_to', `${h.toFixed(2)},${v.toFixed(2)}`);
+      await sleep(350);
+    };
+    const build = async (): Promise<PaintView> => {
+      if (cw <= inner.w && ch <= inner.h) {
+        if (viewer && resized) await scrollTo(0, 0);
+        const r = await desc();
+        if (r.w < cw - 1 || r.h < ch - 1) throw new Error('the canvas is not all in view');
+        return { cw, ch, tiles: [{ x: 0, y: 0, w: cw, h: ch }], show: async () => [win.x + r.x, win.y + r.y], resized };
+      }
+      if (!viewer) throw new Error('the canvas is bigger than the view and Paint’s scrolling was not found');
+      // Where the canvas's top-left pixel is at the start of the scroll and at the end (there, its far
+      // edges are in view: the element only covers the part in view).
+      await scrollTo(0, 0);
+      const a = await desc();
+      const p0: [number, number] = [a.x, a.y];
+      await scrollTo(100, 100);
+      const z = await desc();
+      const p1: [number, number] = [z.x + z.w - cw, z.y + z.h - ch];
+      const range: [number, number] = [p0[0] - p1[0], p0[1] - p1[1]];
+      if (range[0] < 0 || range[1] < 0 || (range[0] === 0 && cw > inner.w) || (range[1] === 0 && ch > inner.h)) throw new Error('Paint’s scrolling did not move the canvas');
+      const tiles = tileGrid(cw, ch, inner.w - 2, inner.h - 2);
+      let shown: Rect | null = null;
+      let at: [number, number] = p1;
+      const show = async (t: Rect): Promise<[number, number]> => {
+        if (shown !== t) {
+          // Scroll so the section's top-left lands at the top-left of the view (as far as it goes).
+          const pct = [0, 1].map((k) => {
+            if (range[k]! <= 0) return 0;
+            const offset = p0[k]! + (k === 0 ? t.x : t.y) - (k === 0 ? inner.x : inner.y);
+            return Math.max(0, Math.min(100, (offset / range[k]!) * 100));
+          }) as [number, number];
+          await scrollTo(range[0] > 0 ? pct[0] : -1, range[1] > 0 ? pct[1] : -1);
+          const o: [number, number] = [p0[0] - (range[0] * pct[0]) / 100, p0[1] - (range[1] * pct[1]) / 100];
+          // Check against what is in view: an edge of the canvas inside the view must be where expected.
+          const r = await desc();
+          const near = (u: number, v: number) => Math.abs(u - v) <= 3;
+          const fits =
+            (o[0] <= vb.x + 1 || near(r.x, o[0])) &&
+            (o[1] <= vb.y + 1 || near(r.y, o[1])) &&
+            r.x >= o[0] - 3 &&
+            r.y >= o[1] - 3 &&
+            r.x + r.w <= o[0] + cw + 3 &&
+            r.y + r.h <= o[1] + ch + 3;
+          if (!fits) throw new Error('Paint’s view did not scroll where expected');
+          at = [Math.round(o[0]), Math.round(o[1])];
+          const inView = at[0] + t.x >= inner.x - 2 && at[1] + t.y >= inner.y - 2 && at[0] + t.x + t.w <= inner.x + inner.w + 2 && at[1] + t.y + t.h <= inner.y + inner.h + 2;
+          if (!inView) throw new Error('a part of the canvas could not be scrolled into view');
+          shown = t;
+        }
+        return [win.x + at[0], win.y + at[1]];
+      };
+      return { cw, ch, tiles, show, resized };
+    };
+    try {
+      return await build();
+    } catch (e) {
+      if ((e instanceof CapabilityError && e.code === 'cancelled') || !resized) throw e;
+      // The canvas was made bigger but can't be scrolled around: paint the part that is in view, at its real place.
+      if (viewer) await scrollTo(0, 0).catch(() => undefined);
+      const r = await desc();
+      const w = Math.min(r.w, inner.x + inner.w - r.x);
+      const h = Math.min(r.h, inner.y + inner.h - r.y);
+      if (w < 100 || h < 100) throw e;
+      return {
+        cw: w,
+        ch: h,
+        tiles: [{ x: 0, y: 0, w, h }],
+        show: async () => [win.x + r.x, win.y + r.y],
+        resized: true,
+        note: ` (Keo made the canvas bigger but could not scroll it: ${e instanceof Error ? e.message.slice(0, 100) : String(e)}; it painted the part in view, and the rest stays white.)`,
+      };
+    }
+  }
+
+  /** Whether the visible part of the canvas is plain white paper. */
+  async function blankCanvas(win: { x: number; y: number }, cv: UiaNodeRaw): Promise<boolean> {
+    const b = d.desktop.backend;
+    const w = Math.min(cv.w!, 1200);
+    const h = Math.min(cv.h!, 700);
+    const png = await b.screenshot!({ x: win.x + cv.x!, y: win.y + cv.y!, width: w, height: h }).catch(() => null);
+    const g = png ? d.lineArt!.grayOf!(png) : null;
+    if (!g) return false;
+    let marks = 0;
+    for (const v of g.data) if (v < 240) marks++;
+    return marks < g.data.length * 0.001;
+  }
+
+  /** Paint's Resize and skew dialog, in pixels, without keeping the proportions. True if it took. */
+  async function resizeCanvas(hwnd: string, want: { w: number; h: number }, signal: AbortSignal): Promise<boolean> {
+    const b = d.desktop.backend;
+    if (signal.aborted) throw new CapabilityError('cancelled', 'Stopped while drawing.', { dispatched: 'yes' });
+    const snap = () => b.uiaSnapshot(hwnd, { maxNodes: 900, maxDepth: 40, budgetMs: 6000 });
+    let s = await snap();
+    const open = s.nodes.find((n) => /^resize and skew$/i.test(n.name) && /button/i.test(n.role));
+    if (!open) return false;
+    await b.uiaAct(hwnd, open.rid, 'invoke');
+    await sleep(1200);
+    s = await snap();
+    const byAid = (aid: string) => s.nodes.find((n) => n.aid === aid);
+    const pixels = s.nodes.find((n) => /^pixels$/i.test(n.name) && /radio/i.test(n.role));
+    const cancel = () => {
+      const c = byAid('CloseButton') ?? s.nodes.find((n) => /^cancel$/i.test(n.name) && /button/i.test(n.role));
+      return c ? b.uiaAct(hwnd, c.rid, 'invoke').catch(() => undefined) : b.keys(hwnd, [], 0x1b).catch(() => undefined);
+    };
+    const hBox = byAid('HorizontalResizeTextBox');
+    const vBox = byAid('VerticalResizeTextBox');
+    const ok = byAid('PrimaryButton');
+    if (!pixels || !hBox || !vBox || !ok) {
+      await cancel();
+      return false;
+    }
+    await b.uiaAct(hwnd, pixels.rid, 'select').catch(() => b.uiaAct(hwnd, pixels.rid, 'invoke'));
+    await sleep(300);
+    // Width and height each as wanted: if Paint keeps the proportions, it changes the other box.
+    const setBoth = async () => {
+      await b.uiaAct(hwnd, hBox.rid, 'set_value', String(want.w));
+      await sleep(250);
+      await b.uiaAct(hwnd, vBox.rid, 'set_value', String(want.h));
+      await sleep(250);
+    };
+    await setBoth();
+    let h = await b.uiaDescribe(hwnd, hBox.rid);
+    if (h?.value && Number(h.value) !== want.w) {
+      const keep = byAid('MaintainAspectRatioButton');
+      if (keep) await b.uiaAct(hwnd, keep.rid, 'toggle').catch(() => b.uiaAct(hwnd, keep.rid, 'invoke'));
+      await sleep(250);
+      await setBoth();
+      h = await b.uiaDescribe(hwnd, hBox.rid);
+    }
+    const v = await b.uiaDescribe(hwnd, vBox.rid);
+    if (Number(h?.value) !== want.w || Number(v?.value) !== want.h) {
+      await cancel();
+      return false;
+    }
+    await b.uiaAct(hwnd, ok.rid, 'invoke');
+    await sleep(1200);
+    return true;
+  }
+
+  /**
+   * Paints the picture in Paint like an artist: a small palette pasted in the corner of the canvas,
+   * the outlines with a fine pencil (each in the darkest colour beside it), then each colour picked
+   * from the palette with the colour picker and laid down with the pencil at brush size (no closed
+   * shapes needed, nothing can flood), never over the outlines, then the palette is painted over
+   * with paper white. All in canvas pixels; a canvas bigger than the view is done section by section.
    */
   async function paintColour(
-    i: { target: { hwnd: string; processName: string }; area: { x: number; y: number; w: number; h: number } },
+    i: { target: { hwnd: string; processName: string } },
     signal: AbortSignal,
     toPicture: (ux: number, uy: number) => [number, number],
     art: ArtPicture,
-    win: { x: number; y: number },
+    view: PaintView,
     drawAll: (list: Array<Array<[number, number]>>, keepGoing?: () => boolean) => Promise<boolean>,
-    ink: () => Promise<void>,
-    mayColour: () => boolean = () => true,
+    /** The outlines, in canvas pixels. */
+    outlines: Array<Array<[number, number]>>,
+    /** Set once the outlines are on the canvas. */
+    state: { inked: boolean },
+    mayColour: (inkStillToDraw: boolean) => boolean = () => true,
+    /** Brings the drawing app to the front again (if keys may have gone to another window). */
+    refocus: () => Promise<unknown> = async () => undefined,
   ): Promise<{ colours: number; areas: number; short?: boolean; brush?: number }> {
     const b = d.desktop.backend;
     if (!art.rgba) throw new Error('the coloured picture could not be read');
     if (!b.setClipboardFiles || !d.lineArt?.paletteFile) throw new Error('pasting a palette is not available here');
-    const cw = i.area.w;
-    const ch = i.area.h;
+    const { cw, ch } = view;
     const rgba = art.rgba;
+    // A big canvas gets more colours: smoother shading on skin and cloth.
+    const NCOL = Math.max(cw, ch) > 600 ? 20 : 14;
+    // The corner with the palette strip (the colours and black, 17 px each), the brush test and plain paper.
+    const cornerW = (NCOL + 1) * 17 + 102;
     const sample = (x: number, y: number): Rgb | null => {
       // The palette's corner (and the brush test) stays clear of paint, and so do the canvas edges (see EDGE).
-      if (y < 40 && x < 320) return null;
+      if (y < 40 && x < cornerW) return null;
       if (x < EDGE || y < EDGE || x > cw - 1 - EDGE || y > ch - 1 - EDGE) return null;
       const [px, py] = toPicture(((x - EDGE) / (cw - 2 * EDGE - 1)) * 1000, ((y - EDGE) / (ch - 2 * EDGE - 1)) * 1000);
       const ix = Math.round(px);
@@ -249,9 +551,27 @@ export function drawPictureCapabilities(
       const k = (iy * rgba.width + ix) * 4;
       return [rgba.data[k]!, rgba.data[k + 1]!, rgba.data[k + 2]!];
     };
-    const { colours: paints, label } = colourMap(cw, ch, sample, 10);
+    /** Draws strokes given in canvas pixels, section by section; false if `keepGoing` stopped it. */
+    let reverse = false;
+    const drawCanvas = async (list: Array<Array<[number, number]>>, keepGoing?: () => boolean): Promise<boolean> => {
+      // Each call goes through the sections the other way round, starting where the last one ended.
+      const tiles = reverse ? [...view.tiles].reverse() : view.tiles;
+      if (view.tiles.length > 1) reverse = !reverse;
+      for (const t of tiles) {
+        // One pixel more each way, so no gap is left where two sections meet.
+        const parts = view.tiles.length > 1 ? clipStrokes(list, { x: t.x, y: t.y, w: t.w + 1, h: t.h + 1 }) : list;
+        if (!parts.length) continue;
+        const [ox, oy] = await view.show(t);
+        if (!(await drawAll(parts.map((st) => st.map(([x, y]) => [ox + x, oy + y] as [number, number])), keepGoing))) return false;
+      }
+      return true;
+    };
+    // The colours of the picture (where each one goes is worked out again once the lines are drawn).
+    const first = colourMap(cw, ch, sample, NCOL);
+    const paints = first.colours;
     if (!paints.length) {
-      await ink();
+      await drawCanvas(outlines);
+      state.inked = true;
       return { colours: 0, areas: 0 };
     }
     // Paint's tools, from its own controls.
@@ -272,7 +592,12 @@ export function drawPictureCapabilities(
       }
       await sleep(250);
     };
-    const onCanvas = (x: number, y: number): [number, number] => [win.x + i.area.x + x, win.y + i.area.y + y];
+    // The corner with the palette is in the first section.
+    const corner0 = view.tiles.find((t) => t.x === 0 && t.y === 0) ?? view.tiles[0]!;
+    const inCorner = async (x: number, y: number): Promise<[number, number]> => {
+      const [ox, oy] = await view.show(corner0);
+      return [ox + x, oy + y];
+    };
     const click = async ([x, y]: [number, number], pause = 200, what = 'the canvas') => {
       if (signal.aborted) throw new CapabilityError('cancelled', 'Stopped while colouring.', { dispatched: 'yes' });
       try {
@@ -282,6 +607,8 @@ export function drawPictureCapabilities(
       }
       await sleep(pause);
     };
+    // Plain paper, always: in the corner, right of the palette and the brush test, above the picture.
+    const paper: [number, number] = [Math.min(cw - 1 - EDGE, cornerW - 20), 30];
     // 1. The palette strip (the colours, then black for the ink), pasted into the top-left corner.
     const colours: Rgb[] = [...paints, [0, 0, 0]];
     const file = d.lineArt.paletteFile(paletteImage(colours));
@@ -290,24 +617,50 @@ export function drawPictureCapabilities(
       await sleep(1500);
       await b.setClipboardFiles!(file, true);
     });
-    await b.keys(i.target.hwnd, [0x11], 0x56); // Ctrl+V
-    await sleep(900);
-    await click(onCanvas(cw - 3 * EDGE, ch - 4), 400, 'the canvas to place the palette');
     const swatches = swatchBoxes(colours.length, 12, 5, [0, 0]);
+    // Whether the palette is really on the canvas: its last swatch (black) is dark.
+    const paletteSeen = async (): Promise<boolean> => {
+      if (!d.lineArt?.grayOf || !b.screenshot) return true;
+      const sw = swatches[colours.length - 1]!;
+      const [x, y] = await inCorner(sw.x + 2, sw.y + 2);
+      const png = await b.screenshot({ x: Math.round(x), y: Math.round(y), width: Math.max(2, sw.w - 4), height: Math.max(2, sw.h - 4) }).catch(() => null);
+      const g = png ? d.lineArt.grayOf(png) : null;
+      if (!g) return true;
+      let dark = 0;
+      for (const v of g.data) if (v < 80) dark++;
+      return dark > g.data.length * 0.6;
+    };
+    const paste = async () => {
+      await inCorner(0, 0);
+      await b.keys(i.target.hwnd, [0x11], 0x56); // Ctrl+V
+      await sleep(900);
+      await click(await inCorner(...paper), 400, 'the canvas to place the palette');
+    };
+    await paste();
+    // The keys may have gone to another window (something else came to the front): once more,
+    // with the drawing app in front. Never paint on without it: every colour would be paper white.
+    if (!(await paletteSeen())) {
+      await refocus();
+      await sleep(500);
+      await b.setClipboardFiles(file, true).catch(() => undefined);
+      await paste();
+      if (!(await paletteSeen())) throw new Error('the colour palette did not appear on the canvas (another window may have been in front)');
+    }
     const stripEnd = colours.length * 17;
     const pick = async (k: number) => {
       const s = swatches[k]!;
+      const at = await inCorner(s.x + s.w / 2, s.y + s.h / 2);
       await press(picker);
-      await click(onCanvas(s.x + s.w / 2, s.y + s.h / 2), 250, 'a palette colour');
+      await click(at, 250, 'a palette colour');
       await press(pencil);
     };
     // 2. The brush, like an artist trying it on the corner of the paper: set a size, draw a short
     //    test line in black, look at it, and paint with the width it really has.
     const trial = { x: stripEnd + 12, y: 12 };
     const testLine = async (): Promise<number> => {
-      await drawAll([[onCanvas(trial.x, trial.y), onCanvas(trial.x + 30, trial.y)]]);
+      await drawAll([[await inCorner(trial.x, trial.y), await inCorner(trial.x + 30, trial.y)]]);
       if (!d.lineArt?.grayOf || !b.screenshot) return 1;
-      const [sx, sy] = onCanvas(trial.x - 2, 0);
+      const [sx, sy] = await inCorner(trial.x - 2, 0);
       const png = await b.screenshot({ x: Math.round(sx), y: Math.round(sy), width: 36, height: 30 }).catch(() => null);
       const g = png ? d.lineArt.grayOf(png) : null;
       return g ? Math.max(1, strokeWidth(g)) : 1;
@@ -320,53 +673,105 @@ export function drawPictureCapabilities(
     };
     const HOME = 0x24;
     const UP = 0x26;
+    // A bigger canvas gets a broader brush (the same strokes per area).
+    const big = Math.max(cw, ch) > 600;
     await pick(colours.length - 1);
-    await setSize([HOME, UP, UP, UP, UP, UP, UP]);
+    let brushKeys = [HOME, ...new Array<number>(big ? 10 : 6).fill(UP)];
+    await setSize(brushKeys);
     let brush = await testLine();
-    if (brush < 4) {
-      await setSize([UP, UP, UP, UP, UP, UP]);
+    if (brush < (big ? 8 : 4)) {
+      brushKeys = [HOME, ...new Array<number>(big ? 16 : 12).fill(UP)];
+      await setSize(brushKeys);
       brush = await testLine();
     }
-    brush = Math.max(1, Math.min(brush, 16));
-    // 3. Each colour: the inside with the brush, back and forth.
-    const plans = paints.map((_, c) => brushPlan(label, cw, ch, c, brush));
+    brush = Math.max(1, Math.min(brush, big ? 24 : 16));
+    // 3. The outlines with a fine pencil, each in the darkest colour beside it (black on the coat,
+    //    dark brown on a face), so they hold the picture together without black scratches.
+    const pencilKeys = [HOME];
+    await setSize(pencilKeys);
+    const lum = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    const byTint = new Map<number, Array<Array<[number, number]>>>();
+    for (const st of outlines) {
+      let tint = colours.length - 1;
+      let dark = Infinity;
+      for (const [sx, sy] of st) {
+        const [x, y] = [Math.round(sx), Math.round(sy)];
+        for (let yy = Math.max(0, y - 3); yy <= Math.min(ch - 1, y + 3); yy++)
+          for (let xx = Math.max(0, x - 3); xx <= Math.min(cw - 1, x + 3); xx++) {
+            const l = first.label[yy * cw + xx]!;
+            if (l >= 0 && lum(paints[l]!) < dark) [dark, tint] = [lum(paints[l]!), l];
+          }
+      }
+      byTint.set(tint, [...(byTint.get(tint) ?? []), st]);
+    }
+    const drawLines = async () => {
+      for (const [k, list] of byTint) {
+        await pick(k);
+        await drawCanvas(list);
+      }
+    };
+    await drawLines();
+    state.inked = true;
+    // Keo looks at the lines it drew, pixel for pixel, so the colour never goes over one. (If it
+    // cannot see them, it draws them again on top at the end.)
+    const lines = await readLines(view);
+    const { label } = colourMap(cw, ch, sample, NCOL, lines ?? undefined, paints);
+    const mayPaint = () => mayColour(!lines);
+    // 4. Each colour, biggest first: the inside with the brush, back and forth (running over the
+    //    colours that come after it, so no speck of paper is left between colours).
+    const rank = paintOrder(label, paints.length);
+    const order = paints.map((_, c) => c).sort((a, b) => rank[a]! - rank[b]!);
+    const plans = paints.map((_, c) => brushPlan(label, cw, ch, c, brush, rank));
     let areas = 0;
-    // When time runs short (a slow, busy computer), the rest of the colour is left out so the ink and
-    // the clean-up are always done: a finished picture with less detail, never one cut off half-way.
+    // When time runs short (a slow, busy computer), the rest of the colour is left out so the
+    // clean-up is always done: a finished picture with less detail, never one cut off half-way.
     let short = false;
-    for (let c = 0; c < paints.length && !short; c++) {
-      if (!plans[c]!.fill.length) continue;
-      if (!mayColour()) short = true;
-      else {
-        await pick(c);
-        short = !(await drawAll(plans[c]!.fill.map((st) => st.map(([x, y]) => onCanvas(x, y))), mayColour));
-        areas += plans[c]!.fill.length;
+    // Each colour is finished before the next one: its brush strokes, then a fine pencil for the
+    // edges the brush could not reach (no second round over the whole picture at the end).
+    let size: number[] = pencilKeys;
+    for (const c of order) {
+      if (short) break;
+      const p = plans[c]!;
+      if (!p.fill.length && !p.edges.length) continue;
+      if (!mayPaint()) {
+        short = true;
+        break;
+      }
+      await pick(c);
+      const passes: Array<[Array<Array<[number, number]>>, number[]]> = [
+        [p.fill, brushKeys],
+        [p.edges, pencilKeys],
+      ];
+      for (const [strokes, keys] of passes) {
+        if (short || !strokes.length) continue;
+        if (keys !== size) {
+          await setSize(keys);
+          size = keys;
+        }
+        short = !(await drawCanvas(strokes, mayPaint));
+        areas += strokes.length;
       }
     }
-    // 4. A fine pencil for the edges the brush could not reach, then the ink on top.
-    await setSize([HOME]);
-    for (let c = 0; c < paints.length && !short; c++) {
-      if (!plans[c]!.edges.length) continue;
-      if (!mayColour()) short = true;
-      else {
-        await pick(c);
-        short = !(await drawAll(plans[c]!.edges.map((st) => st.map(([x, y]) => onCanvas(x, y))), mayColour));
-        areas += plans[c]!.edges.length;
-      }
-    }
-    await pick(colours.length - 1);
-    await ink();
-    // 5. The palette and the test lines go: paper white over that corner.
+    if (!lines) await drawLines();
+    // 5. The palette and the test lines go: a few broad strokes of paper white over that corner.
     await press(picker);
-    await click(onCanvas(cw - 3 * EDGE, ch - 4), 250, 'the paper');
+    await click(await inCorner(...paper), 250, 'the paper');
     await press(pencil);
-    const corner: Array<Array<[number, number]>> = [];
-    // Each row starts at its right end and goes left, so the press never lands on a resize handle
+    await setSize(brushKeys);
+    // Each stroke starts at its right end and goes left, so the press never lands on a resize handle
     // (the corner one at the left, or the one in the middle of the top edge).
+    const half = Math.floor((brush - 1) / 2);
     let right = Math.min(cw - 1 - EDGE, trial.x + 48);
-    if (Math.abs(right - cw / 2) < 2 * EDGE) right = Math.min(cw - 1 - EDGE, Math.round(cw / 2 + 2 * EDGE));
-    for (let y = 0; y <= Math.min(ch - 1, trial.y + 20); y++) corner.push([onCanvas(right, y), onCanvas(0, y)]);
+    if (Math.abs(right - cw / 2) < 2 * EDGE + half) right = Math.min(cw - 1 - EDGE, Math.round(cw / 2 + 2 * EDGE + half));
+    const bottom = Math.min(ch - 1, trial.y + 20);
+    const corner: Array<Array<[number, number]>> = [];
+    for (let y = half; ; y += Math.max(1, brush - 1)) {
+      const row = Math.min(y, Math.max(half, bottom - half));
+      corner.push([await inCorner(right, row), await inCorner(0, row)]);
+      if (row + half >= bottom) break;
+    }
     await drawAll(corner);
+    await setSize([HOME]);
     return { colours: paints.length, areas, brush, ...(short ? { short } : {}) };
   }
 

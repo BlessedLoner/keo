@@ -202,24 +202,42 @@ export function lineArtStrokes(g: Gray, opts: { aspect: number; margin?: number;
 export function lineArtPlan(g: Gray, opts: { aspect: number; margin?: number; maxPoints?: number; threshold?: number; outlineSolids?: boolean }): { strokes: number[][]; toPicture: (ux: number, uy: number) => [number, number] } {
   const none = { strokes: [] as number[][], toPicture: (): [number, number] => [-1, -1] };
   const ink = inkMask(g, opts.threshold);
+  // The picture's box: all its ink, including dark patches that will not be lines.
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let y = 0; y < g.height; y++)
+    for (let x = 0; x < g.width; x++)
+      if (ink[y * g.width + x]) {
+        x0 = Math.min(x0, x);
+        y0 = Math.min(y0, y);
+        x1 = Math.max(x1, x);
+        y1 = Math.max(y1, y);
+      }
   if (opts.outlineSolids) {
-    // A painted picture: big dark patches are painted as colour, so only their rim is a line.
+    // A painted picture: big dark patches (black hair, a dark coat) are painted as a colour, so
+    // they are no line at all — not even a rim around them; only the thin lines stay.
     const r = Math.max(3, Math.round(Math.max(g.width, g.height) / 150));
     const inside = solidInside(ink, g.width, g.height, r);
-    for (let k = 0; k < ink.length; k++) if (inside[k]) ink[k] = 0;
+    const W = g.width;
+    for (let y = 0; y < g.height; y++)
+      for (let x = 0; x < W; x++) {
+        if (!inside[y * W + x]) continue;
+        for (let yy = Math.max(0, y - r - 1); yy <= Math.min(g.height - 1, y + r + 1); yy++) ink.fill(0, yy * W + Math.max(0, x - r - 1), yy * W + Math.min(W - 1, x + r + 1) + 1);
+      }
   }
   const m = thin(ink, g.width, g.height);
   let strokes = traceStrokes(m, g.width, g.height).filter((s) => strokeLength(s) >= Math.max(3, Math.max(g.width, g.height) / 90));
   if (!strokes.length) return none;
-  // Shape box of the ink.
-  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const s of strokes)
-    for (const [x, y] of s) {
-      x0 = Math.min(x0, x);
-      y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x);
-      y1 = Math.max(y1, y);
-    }
+  if (!opts.outlineSolids) {
+    // Shape box of the lines (specks left out).
+    [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const s of strokes)
+      for (const [x, y] of s) {
+        x0 = Math.min(x0, x);
+        y0 = Math.min(y0, y);
+        x1 = Math.max(x1, x);
+        y1 = Math.max(y1, y);
+      }
+  }
   const bw = Math.max(1, x1 - x0);
   const bh = Math.max(1, y1 - y0);
   // Fit inside the area (0–1000 each way, but the area may not be square).

@@ -20,7 +20,8 @@ export interface RawWindow {
   foreground: boolean;
 }
 
-export type UiaAction = 'invoke' | 'toggle' | 'select' | 'expand' | 'collapse' | 'focus' | 'set_value' | 'scroll_down' | 'scroll_up' | 'page_down' | 'page_up';
+/** `scroll_to`: an exact scroll position, text "h,v" in percent (-1 keeps that direction). */
+export type UiaAction = 'invoke' | 'toggle' | 'select' | 'expand' | 'collapse' | 'focus' | 'set_value' | 'scroll_down' | 'scroll_up' | 'page_down' | 'page_up' | 'scroll_to';
 
 export interface UiaNodeRaw {
   i?: number;

@@ -21,15 +21,14 @@ describe('tracing a line drawing into pen strokes', () => {
     expect(Math.max(...ys)).toBeLessThanOrEqual(33);
   });
 
-  it('in a painted picture, a big dark patch is outlined (its inside gets painted), not drawn as lines through it', () => {
-    // A solid black square, 60 px, on white.
-    const g = paper(100, 100, (x, y) => x >= 20 && x < 80 && y >= 20 && y < 80);
-    const pts = lineArtStrokes(g, { aspect: 1, margin: 0, threshold: 70, outlineSolids: true }).flatMap((s) => s.map((v, k) => [k, v] as const));
-    const xs = pts.filter(([k]) => k % 2 === 0).map(([, v]) => v);
-    const ys = pts.filter(([k]) => k % 2 === 1).map(([, v]) => v);
-    expect(xs.length).toBeGreaterThanOrEqual(4); // a square loop: its corners
-    // Every point is on the rim of the square (0–1000 scale: near 0 or 1000 on one axis), none through the middle.
-    for (let k = 0; k < xs.length; k++) expect(Math.min(xs[k]!, 1000 - xs[k]!, ys[k]!, 1000 - ys[k]!)).toBeLessThan(120);
+  it('in a painted picture, a big dark patch is painted, not drawn: no lines through it or around it; thin lines stay', () => {
+    // A solid black square (a dark coat), and a thin line well away from it.
+    const g = paper(120, 100, (x, y) => (x >= 10 && x < 60 && y >= 20 && y < 80) || (x === 100 && y >= 20 && y < 80));
+    const strokes = lineArtStrokes(g, { aspect: 1.2, margin: 0, threshold: 70, outlineSolids: true });
+    expect(strokes).toHaveLength(1);
+    // The one stroke is the thin line, at the right of the picture (the box still holds the patch).
+    const xs = strokes[0]!.filter((_, k) => k % 2 === 0);
+    for (const x of xs) expect(x).toBeGreaterThan(900);
   });
 
   it('a ring becomes a closed loop', () => {
@@ -110,7 +109,7 @@ describe('painting within the time limit', () => {
   });
   it('on a slow computer, stops the colour early enough to ink and clean up in time', () => {
     // 40 ms a point: 16,000 outline points take about 14 minutes, so colour must stop well before 20.
-    const slow = { drawnPoints: 20_000, drawMs: 800_000, outlinePoints: 16_000 };
+    const slow = { drawnPoints: 20_000, drawMs: 800_000, outlinePoints: 16_000, limitMs: 20 * min };
     expect(timeForColour({ ...slow, elapsedMs: 1 * min })).toBe(true);
     expect(timeForColour({ ...slow, elapsedMs: 5 * min })).toBe(false);
   });

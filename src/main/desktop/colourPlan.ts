@@ -143,17 +143,25 @@ const d2 = (a: Rgb, b: Rgb) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] -
 /** A small palette for the areas (k-means, weighted by area), and each area's paint from it. */
 export function palette(rs: Array<Omit<Region, 'paint'>>, max = 12): { colours: Rgb[]; regions: Region[] } {
   if (!rs.length) return { colours: [], regions: [] };
-  // Start from the biggest area's colour, then the colours farthest from those chosen.
+  // Start from the biggest area's colour, then the colours farthest from those chosen — weighed by
+  // how much of the picture has a colour like it, so a real area (green plants) wins over a few
+  // stray pixels (a highlight, screen text).
   const sorted = [...rs].sort((a, b) => b.area - a.area);
+  const bin = (c: Rgb) => ((c[0] >> 5) << 6) | ((c[1] >> 5) << 3) | (c[2] >> 5);
+  const binArea = new Map<number, number>();
+  for (const r of rs) binArea.set(bin(r.colour), (binArea.get(bin(r.colour)) ?? 0) + r.area);
   const centres: Rgb[] = [sorted[0]!.colour];
   while (centres.length < Math.min(max, rs.length)) {
     let far = sorted[0]!;
-    let fd = -1;
+    let fs = -1;
     for (const r of sorted) {
-      const d = Math.min(...centres.map((c) => d2(c, r.colour)));
-      if (d > fd) [fd, far] = [d, r];
+      let d = Infinity;
+      for (const c of centres) d = Math.min(d, d2(c, r.colour));
+      if (d < 18 * 18) continue; // close enough to a chosen colour already
+      const score = Math.sqrt(d) * Math.sqrt(binArea.get(bin(r.colour))!);
+      if (score > fs) [fs, far] = [score, r];
     }
-    if (fd < 18 * 18) break; // the rest are close enough to a chosen colour
+    if (fs < 0) break; // every colour is close to a chosen one
     centres.push(far.colour);
   }
   let assign = rs.map(() => 0);
@@ -242,7 +250,8 @@ export function colourLayers(cw: number, ch: number, sample: (x: number, y: numb
 }
 
 /** Which palette colour each canvas pixel gets (-1: paper, left white). Outlines take the colour on their left. */
-export function colourMap(cw: number, ch: number, sample: (x: number, y: number) => Rgb | null, max = 10): { colours: Rgb[]; label: Int16Array } {
+/** `blocked`: pixels never to paint (the lines already drawn on the canvas). `fixed`: the palette to use. */
+export function colourMap(cw: number, ch: number, sample: (x: number, y: number) => Rgb | null, max = 10, blocked?: Uint8Array, fixed?: Rgb[]): { colours: Rgb[]; label: Int16Array } {
   const label = new Int16Array(cw * ch).fill(-1);
   const isPaper = (c: Rgb) => c[0] > 232 && c[1] > 232 && c[2] > 232;
   const isDark = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 55;
@@ -274,7 +283,7 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
       if (c && !isPaper(c) && !isInk(k)) seen.push({ seed: [x, y], colour: c, area: 1 });
     }
   if (!seen.length) return { colours: [], label };
-  const { colours } = palette(seen, max);
+  const colours = fixed ?? palette(seen, max).colours;
   const nearest = (c: Rgb) => colours.reduce((bi, p, i) => (d2(p, c) < d2(colours[bi]!, c) ? i : bi), 0);
   for (let y = 0; y < ch; y++) {
     let prev = -1;
@@ -282,11 +291,42 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
       const k = y * cw + x;
       const c = px[k];
       const l = !c || isPaper(c) ? -1 : isInk(k) ? prev : nearest(c);
-      label[k] = l;
+      label[k] = blocked?.[k] ? -1 : l;
       prev = l;
     }
   }
+  // A big canvas is smoothed a little wider: rounder, cleaner edges between colours.
+  smoothLabels(label, cw, ch, colours.length, 2, Math.max(cw, ch) > 600 ? 2 : 1);
   return { colours, label };
+}
+
+/**
+ * Evens out photo noise like a painter would: a pixel whose neighbours (3×3) are mostly one other
+ * colour takes that colour, so no scattered specks of a colour are left to touch up one by one.
+ * Paper and lines (-1) are never changed and never spread.
+ */
+export function smoothLabels(label: Int16Array, cw: number, ch: number, colours: number, passes = 2, radius = 1): void {
+  const count = new Int32Array(colours);
+  const r = Math.max(1, radius);
+  const need = Math.floor(((2 * r + 1) ** 2) / 2) + 1;
+  for (let pass = 0; pass < passes; pass++) {
+    const src = Int16Array.from(label);
+    for (let y = r; y < ch - r; y++)
+      for (let x = r; x < cw - r; x++) {
+        const k = y * cw + x;
+        const me = src[k]!;
+        if (me < 0) continue;
+        count.fill(0);
+        for (let dy = -r; dy <= r; dy++)
+          for (let dx = -r; dx <= r; dx++) {
+            const l = src[k + dy * cw + dx]!;
+            if (l >= 0) count[l]!++;
+          }
+        let best = me;
+        for (let c = 0; c < colours; c++) if (count[c]! > count[best]!) best = c;
+        if (best !== me && count[best]! >= need) label[k] = best;
+      }
+  }
 }
 
 /**
@@ -294,21 +334,65 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
  * back-and-forth strokes (`fill`, point lists in canvas pixels, never closer than half a brush to
  * the patch's edge, so no paint goes over it), then whatever the brush could not reach is touched
  * up with a fine pencil (`edges`, row runs [x1, y, x2, y]).
+ *
+ * With `rank` (the order the colours are painted in), the brush may also run over the colours
+ * painted after this one, next to its patches (they are painted over later anyway), like a painter
+ * laying the background first: the patches' edges get the brush too, and a missed speck shows a
+ * neighbouring colour, never white paper. It never goes over paper, the lines, or earlier colours.
  */
-export function brushPlan(label: Int16Array, cw: number, ch: number, colour: number, size: number): { fill: Array<Array<[number, number]>>; edges: Array<Array<[number, number]>> } {
-  const mask = new Uint8Array(cw * ch);
-  for (let k = 0; k < mask.length; k++) mask[k] = label[k] === colour ? 1 : 0;
+export function brushPlan(label: Int16Array, cw: number, ch: number, colour: number, size: number, rank?: ArrayLike<number>): { fill: Array<Array<[number, number]>>; edges: Array<Array<[number, number]>> } {
+  const own = new Uint8Array(cw * ch);
+  for (let k = 0; k < own.length; k++) own[k] = label[k] === colour ? 1 : 0;
+  let mask = own;
+  if (rank && size > 1) {
+    // Later colours within a brush width of this one.
+    const near = nearby(own, cw, ch, size);
+    const mine = rank[colour]!;
+    mask = new Uint8Array(cw * ch);
+    for (let k = 0; k < mask.length; k++) {
+      const l = label[k]!;
+      mask[k] = own[k] || (l >= 0 && rank[l]! > mine && near[k]) ? 1 : 0;
+    }
+  }
   const big = snake(mask, cw, ch, size);
-  // What the brush did not reach: the same back-and-forth, with a fine pencil.
+  // What the brush did not reach of this colour: the same back-and-forth, with a fine pencil.
   const rest = new Uint8Array(cw * ch);
-  for (let k = 0; k < mask.length; k++) rest[k] = mask[k] && !big.covered[k] ? 1 : 0;
+  for (let k = 0; k < own.length; k++) rest[k] = own[k] && !big.covered[k] ? 1 : 0;
   return { fill: big.strokes, edges: size > 1 ? snake(rest, cw, ch, 1).strokes : [] };
+}
+
+/** Pixels within `r` (a square) of a set pixel of `m`. */
+function nearby(m: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  const sum = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++)
+    for (let x = 0, row = 0; x < w; x++) {
+      row += m[y * w + x]!;
+      sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1]! + row;
+    }
+  const out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const [a, b, c, d] = [Math.max(0, y - r), Math.min(h, y + r + 1), Math.max(0, x - r), Math.min(w, x + r + 1)];
+      if (sum[b * (w + 1) + d]! - sum[a * (w + 1) + d]! - sum[b * (w + 1) + c]! + sum[a * (w + 1) + c]! > 0) out[y * w + x] = 1;
+    }
+  return out;
+}
+
+/** The order to paint the colours in, biggest area first: rank[colour] (0 = first). */
+export function paintOrder(label: Int16Array, colours: number): number[] {
+  const area = new Array<number>(colours).fill(0);
+  for (const l of label) if (l >= 0) area[l]!++;
+  const order = area.map((_, c) => c).sort((a, b) => area[b]! - area[a]!);
+  const rank = new Array<number>(colours).fill(0);
+  order.forEach((c, k) => (rank[c] = k));
+  return rank;
 }
 
 /**
  * Back-and-forth strokes of a brush `size` pixels wide over `mask`: the brush never goes outside it
  * (its centre keeps half a brush from the edge), and a stroke turns to the next band while the turn
- * stays inside. `covered`: the pixels the brush paints.
+ * stays inside. `covered`: the pixels the brush paints — Paint's brush is round, so a stroke's ends
+ * and turns leave the corners of the band unpainted (those get the fine pencil).
  */
 export function snake(mask: Uint8Array, cw: number, ch: number, size: number): { strokes: Array<Array<[number, number]>>; covered: Uint8Array } {
   const h = Math.max(0, Math.floor((size - 1) / 2));
@@ -364,15 +448,27 @@ export function snake(mask: Uint8Array, cw: number, ch: number, size: number): {
   };
   const strokes: Array<Array<[number, number]>> = [];
   const covered = new Uint8Array(cw * ch);
+  // The round brush's half-width on each row above and below its centre.
+  const half = Array.from({ length: h + 1 }, (_, dy) => Math.floor(Math.sqrt(Math.max(0, h * h - dy * dy))));
   const cover = (r: Run) => {
-    for (let y = Math.max(0, r.y - h); y <= Math.min(ch - 1, r.y + h); y++) for (let x = Math.max(0, r.x1 - h); x <= Math.min(cw - 1, r.x2 + h); x++) covered[y * cw + x] = 1;
+    for (let dy = -h; dy <= h; dy++) {
+      const y = r.y + dy;
+      if (y < 0 || y >= ch) continue;
+      const w = half[Math.abs(dy)]!;
+      for (let x = Math.max(0, r.x1 - w); x <= Math.min(cw - 1, r.x2 + w); x++) covered[y * cw + x] = 1;
+    }
   };
   const coverMove = (ax: number, ay: number, bx: number, by: number) => {
     const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
     for (let t = 0; t <= n; t++) {
       const cx = Math.round(ax + ((bx - ax) * t) / n);
       const cy = Math.round(ay + ((by - ay) * t) / n);
-      for (let y = Math.max(0, cy - h); y <= Math.min(ch - 1, cy + h); y++) for (let x = Math.max(0, cx - h); x <= Math.min(cw - 1, cx + h); x++) covered[y * cw + x] = 1;
+      for (let dy = -h; dy <= h; dy++) {
+        const y = cy + dy;
+        if (y < 0 || y >= ch) continue;
+        const w = half[Math.abs(dy)]!;
+        for (let x = Math.max(0, cx - w); x <= Math.min(cw - 1, cx + w); x++) covered[y * cw + x] = 1;
+      }
     }
   };
   const ys = [...rows.keys()].sort((a, b) => a - b);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { brushPlan, colourLayers, colourMap, strokeWidth, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
+import { brushPlan, colourLayers, colourMap, paintOrder, smoothLabels, strokeWidth, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
 import { lineArtPrompt } from '../src/main/capabilities/drawPicture';
 
 /** A square outline (0–1000 units) on a 100×100 canvas, split in two by a middle line. */
@@ -99,6 +99,67 @@ describe('colouring in a traced drawing', () => {
     expect(colours[label[25 * 100 + 70]!]![0]).toBeGreaterThan(150);
   });
 
+  it('a real area of colour (green plants) gets its own paint before a few stray pixels (screen text)', () => {
+    const area = (colour: Rgb, n: number) => ({ seed: [0, 0] as [number, number], colour, area: n });
+    // Mostly skin and black, a green area, and a few stray bright pixels of many colours.
+    const rs = [area([150, 90, 50], 3000), area([20, 20, 22], 3000), area([60, 140, 50], 300), area([250, 250, 120], 2), area([120, 200, 255], 2), area([255, 120, 200], 2)];
+    const { colours } = palette(rs, 3);
+    expect(colours.some((c) => c[1] > c[0] + 40 && c[1] > c[2] + 40)).toBe(true);
+  });
+
+  it('never paints over the lines already drawn on the canvas', () => {
+    // A red square with a black line drawn across it (already on the canvas).
+    const blocked = new Uint8Array(60 * 40);
+    for (let y = 0; y < 40; y++) blocked[y * 60 + 30] = 1;
+    const sample = (x: number, y: number): Rgb => (x >= 10 && x < 50 && y >= 5 && y < 35 ? [210, 40, 40] : [255, 255, 255]);
+    const { label } = colourMap(60, 40, sample, 10, blocked);
+    for (let y = 0; y < 40; y++) expect(label[y * 60 + 30]).toBe(-1);
+    expect(label[20 * 60 + 29]).toBe(0);
+    expect(label[20 * 60 + 31]).toBe(0);
+  });
+
+  it('evens out photo noise: a lone speck takes the colour around it, paper and lines stay', () => {
+    const label = new Int16Array(10 * 10).fill(0);
+    label[5 * 10 + 5] = 1; // a speck of another colour
+    label[2 * 10 + 2] = -1; // a line pixel
+    smoothLabels(label, 10, 10, 2);
+    expect(label[5 * 10 + 5]).toBe(0);
+    expect(label[2 * 10 + 2]).toBe(-1);
+  });
+
+  it('paints the biggest colour first, its brush running over the later colours beside it (no paper left between colours)', () => {
+    // Left 30 columns colour 0 (big), right 10 columns colour 1, on 40×20.
+    const label = new Int16Array(40 * 20);
+    for (let y = 0; y < 20; y++) for (let x = 0; x < 40; x++) label[y * 40 + x] = x < 30 ? 0 : 1;
+    const rank = paintOrder(label, 2);
+    expect(rank).toEqual([0, 1]);
+    const size = 5;
+    const paint = (st: Array<Array<[number, number]>>, into: Uint8Array) => {
+      for (const s of st)
+        for (let k = 0; k + 1 < s.length; k++) {
+          const [[ax, ay], [bx, by]] = [s[k]!, s[k + 1]!];
+          const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+          for (let t = 0; t <= n; t++)
+            for (let dy = -2; dy <= 2; dy++)
+              for (let dx = -2; dx <= 2; dx++) {
+                const x = Math.round(ax + ((bx - ax) * t) / n) + dx;
+                const y = Math.round(ay + ((by - ay) * t) / n) + dy;
+                if (x >= 0 && y >= 0 && x < 40 && y < 20) into[y * 40 + x] = 1;
+              }
+        }
+    };
+    const first = brushPlan(label, 40, 20, 0, size, rank);
+    const covered = new Uint8Array(40 * 20);
+    paint(first.fill, covered);
+    // Its brush reaches its own edge next to the later colour (no pencil needed there) ...
+    for (let y = 3; y < 17; y++) expect(covered[y * 40 + 29]).toBe(1);
+    // ... and the later colour's brush never touches the first colour.
+    const later = brushPlan(label, 40, 20, 1, size, rank);
+    const second = new Uint8Array(40 * 20);
+    paint(later.fill, second);
+    for (let y = 0; y < 20; y++) for (let x = 0; x < 30; x++) expect(second[y * 40 + x]).toBe(0);
+  });
+
   it('paints a patch like a painter: few long brush strokes inside, a fine pencil only at the edges, never outside', () => {
     // A red disc (radius 30) on a 100×80 canvas.
     const sample = (x: number, y: number): Rgb => (Math.hypot(x - 50, y - 40) < 30 ? [210, 40, 40] : [255, 255, 255]);
@@ -141,6 +202,33 @@ describe('colouring in a traced drawing', () => {
     for (let k = 0; k < label.length; k++) if (label[k] === 0) expect(covered[k]).toBe(1);
     // Far fewer separate strokes than painting row by row.
     expect(fill.length + edges.length).toBeLessThan(colourLayers(100, 80, sample).runs[0]!.length);
+  });
+
+  it('plans for a round brush (like Paint’s): where a stroke ends or turns, the pencil fills the corners, so no paper shows', () => {
+    // An L-shaped patch with a notch: plenty of stroke ends and turns.
+    const sample = (x: number, y: number): Rgb => ((x > 10 && x < 90 && y > 10 && y < 30) || (x > 10 && x < 35 && y > 10 && y < 70) ? [40, 90, 200] : [255, 255, 255]);
+    const { label } = colourMap(100, 80, sample);
+    const size = 11;
+    const { fill, edges } = brushPlan(label, 100, 80, 0, size);
+    const covered = new Uint8Array(100 * 80);
+    const r = (size - 1) / 2;
+    const stamp = (cx: number, cy: number, rr: number) => {
+      for (let y = cy - rr; y <= cy + rr; y++) for (let x = cx - rr; x <= cx + rr; x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= rr * rr && x >= 0 && y >= 0 && x < 100 && y < 80) covered[y * 100 + x] = 1;
+    };
+    const walk = (list: Array<Array<[number, number]>>, rr: number) => {
+      for (const st of list)
+        for (let k = 0; k < st.length; k++) {
+          const [ax, ay] = st[k]!;
+          const [bx, by] = st[k + 1] ?? st[k]!;
+          const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+          for (let t = 0; t <= n; t++) stamp(Math.round(ax + ((bx - ax) * t) / n), Math.round(ay + ((by - ay) * t) / n), rr);
+        }
+    };
+    walk(fill, r);
+    walk(edges, 0);
+    let missed = 0;
+    for (let k = 0; k < label.length; k++) if (label[k] === 0 && !covered[k]) missed++;
+    expect(missed).toBe(0);
   });
 
   it('measures a test stroke’s real width from a picture of it', () => {

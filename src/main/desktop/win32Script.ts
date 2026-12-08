@@ -455,7 +455,14 @@ public static class KeoWin {
     return a;
   }
 
-  public static int Draw(IntPtr h, int[] pts) {
+  // Windows sleeps in steps of ~16 ms unless asked for its fine timer: without it a "2 ms" pause
+  // between mouse moves lasts 16 ms and strokes crawl. Asked only while drawing (it costs battery).
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint p);
+  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint p);
+  static void Fine(bool on) { try { if (on) timeBeginPeriod(1); else timeEndPeriod(1); } catch { } }
+
+  public static int Draw(IntPtr h, int[] pts) { Fine(true); try { return DrawNow(h, pts); } finally { Fine(false); } }
+  static int DrawNow(IntPtr h, int[] pts) {
     RequireForeground(h);
     ReleaseModifiers();
     var list = StrokePoints(h, pts);
@@ -501,7 +508,8 @@ public static class KeoWin {
     if (!InjectSyntheticPointerInput(dev, new[] { t }, 1)) throw new Exception("pen_rejected:" + Marshal.GetLastWin32Error());
   }
 
-  public static int PenDraw(IntPtr h, int[] pts) {
+  public static int PenDraw(IntPtr h, int[] pts) { Fine(true); try { return PenDrawNow(h, pts); } finally { Fine(false); } }
+  static int PenDrawNow(IntPtr h, int[] pts) {
     RequireForeground(h);
     var list = StrokePoints(h, pts);
     IntPtr dev;
@@ -536,7 +544,8 @@ public static class KeoWin {
   // Direct delivery for drawing (simulated input refused): button and move messages posted to the
   // window under each stroke, in its own client coordinates. Apps that read the pointer device
   // directly may ignore these.
-  public static int PostDraw(IntPtr h, int[] pts) {
+  public static int PostDraw(IntPtr h, int[] pts) { Fine(true); try { return PostDrawNow(h, pts); } finally { Fine(false); } }
+  static int PostDrawNow(IntPtr h, int[] pts) {
     RequireForeground(h);
     var list = StrokePoints(h, pts);
     IntPtr hit = IntPtr.Zero; bool down = false; int n = 0; var last = new POINT();
@@ -1170,6 +1179,19 @@ public static class KeoUia {
         var amt = action == "scroll_down" ? ScrollAmount.SmallIncrement : action == "scroll_up" ? ScrollAmount.SmallDecrement : action == "page_down" ? ScrollAmount.LargeIncrement : ScrollAmount.LargeDecrement;
         sp.ScrollVertical(amt); method = "scroll"; break;
       }
+      case "scroll_to": {
+        var st = ScrollTarget(e);
+        if (st == null) throw new Exception("no_scroll_pattern");
+        var parts = (text ?? "").Split(',');
+        double hp = -1, vp = -1;
+        if (parts.Length != 2 || !double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hp) || !double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out vp)) throw new Exception("bad_scroll_position");
+        var spc = (ScrollPattern)st.GetCurrentPattern(ScrollPattern.Pattern);
+        // A direction that cannot scroll is left alone (setting it is an error).
+        if (!spc.Current.HorizontallyScrollable) hp = -1;
+        if (!spc.Current.VerticallyScrollable) vp = -1;
+        if (hp >= 0 || vp >= 0) spc.SetScrollPercent(hp, vp);
+        method = "scroll"; break;
+      }
       default: throw new Exception("unsupported_action");
     }
     var d = new Dictionary<string, object>(); d["method"] = method;
@@ -1469,7 +1491,7 @@ public interface IKeoSelectionItem { void Select(); }
 [ComImport, Guid("619be086-1f4e-4ee4-bafa-210128738730"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IKeoExpandCollapse { void Expand(); void Collapse(); }
 [ComImport, Guid("88f4d42a-e881-459d-a77c-73bbbb7e02dc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface IKeoScroll { void Scroll(int horizontal, int vertical); }
+public interface IKeoScroll { void Scroll(int horizontal, int vertical); void SetScrollPercent(double horizontal, double vertical); }
 
 public static class KeoUia3 {
   static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
@@ -1859,6 +1881,20 @@ public static class KeoUia3 {
         if (sp == null) throw new Exception("no_scroll_pattern");
         int amt = action == "scroll_down" ? 4 : action == "scroll_up" ? 1 : action == "page_down" ? 3 : 0;
         sp.Scroll(2, amt); method = "scroll"; break;
+      }
+      case "scroll_to": {
+        // An exact position: "h,v" in percent; -1 keeps that direction as it is.
+        IKeoScroll sp = null; var walker = U().GetControlViewWalker(); var cur = e;
+        for (int i = 0; i < 12 && cur != null && sp == null; i++) { if (B(cur, P_HAS_SCROLL)) sp = Pat<IKeoScroll>(cur, PAT_SCROLL); if (sp == null) { try { cur = walker.GetParentElement(cur); } catch { cur = null; } } }
+        if (sp == null) throw new Exception("no_scroll_pattern");
+        var parts = (text ?? "").Split(',');
+        double hp = -1, vp = -1;
+        if (parts.Length != 2 || !double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hp) || !double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out vp)) throw new Exception("bad_scroll_position");
+        // A direction that cannot scroll is left alone (setting it is an error).
+        if (!B(cur, 30057)) hp = -1;
+        if (!B(cur, 30058)) vp = -1;
+        if (hp >= 0 || vp >= 0) sp.SetScrollPercent(hp, vp);
+        method = "scroll"; break;
       }
       default: throw new Exception("unsupported_action");
     }
