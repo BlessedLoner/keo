@@ -263,7 +263,8 @@ export function colourLayers(cw: number, ch: number, sample: (x: number, y: numb
 
 /** Which palette colour each canvas pixel gets (-1: paper, left white). Outlines take the colour on their left. */
 /** `blocked`: pixels never to paint (the lines already drawn on the canvas). `fixed`: the palette to use. */
-export function colourMap(cw: number, ch: number, sample: (x: number, y: number) => Rgb | null, max = 10, blocked?: Uint8Array, fixed?: Rgb[]): { colours: Rgb[]; label: Int16Array } {
+/** `ink`: thin dark lines are outlines drawn separately; false (painting a photo, which has none): they are colour too. */
+export function colourMap(cw: number, ch: number, sample: (x: number, y: number) => Rgb | null, max = 10, blocked?: Uint8Array, fixed?: Rgb[], ink = true): { colours: Rgb[]; label: Int16Array } {
   const label = new Int16Array(cw * ch).fill(-1);
   const isPaper = (c: Rgb) => c[0] > 232 && c[1] > 232 && c[2] > 232;
   const isDark = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 55;
@@ -286,7 +287,9 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
       if (!inside[y * cw + x]) continue;
       for (let yy = Math.max(0, y - r); yy <= Math.min(ch - 1, y + r); yy++) solid.fill(1, yy * cw + Math.max(0, x - r), yy * cw + Math.min(cw - 1, x + r) + 1);
     }
-  const isInk = (k: number) => dark[k] === 1 && solid[k] === 0;
+  // From a photo no outlines are drawn: a dark eye, lash or letter is painted in its own colour
+  // (taking the colour on its left would smear streaks across it).
+  const isInk = (k: number) => ink && dark[k] === 1 && solid[k] === 0;
   const seen: Array<Omit<Region, 'paint'>> = [];
   for (let y = 0; y < ch; y += 3)
     for (let x = 0; x < cw; x += 3) {

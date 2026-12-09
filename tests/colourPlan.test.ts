@@ -118,6 +118,18 @@ describe('colouring in a traced drawing', () => {
     expect(label[20 * 60 + 31]).toBe(0);
   });
 
+  it('from a photo, a thin dark detail (an eye, a lash) keeps its own dark colour instead of the one on its left', () => {
+    // A light-blue band with a thin dark-brown iris strip (4 px) across the middle; white paper on the left.
+    const sample = (x: number, y: number): Rgb => (x < 5 ? [255, 255, 255] : y >= 18 && y < 22 && x >= 10 && x < 50 ? [40, 25, 15] : [150, 180, 210]);
+    const drawn = colourMap(60, 40, sample, 10);
+    const photo = colourMap(60, 40, sample, 10, undefined, undefined, false);
+    const dark = (c: Rgb | undefined) => !!c && c[0] < 80 && c[1] < 80 && c[2] < 80;
+    // Line art: the strip is ink (drawn later), so it takes the colour beside it.
+    expect(dark(drawn.colours[drawn.label[20 * 60 + 30]!])).toBe(false);
+    // A photo: the strip is painted dark, with no streak of the colour beside it.
+    for (let x = 12; x < 48; x++) expect(dark(photo.colours[photo.label[20 * 60 + x]!])).toBe(true);
+  });
+
   it('evens out photo noise: a lone speck takes the colour around it, paper and lines stay', () => {
     const label = new Int16Array(10 * 10).fill(0);
     label[5 * 10 + 5] = 1; // a speck of another colour

@@ -630,7 +630,7 @@ export function drawPictureCapabilities(
       return true;
     };
     // The colours of the picture (where each one goes is worked out again once the lines are drawn).
-    const first = colourMap(cw, ch, sample, NCOL);
+    const first = colourMap(cw, ch, sample, NCOL, undefined, undefined, !blend);
     const paints = first.colours;
     if (!paints.length) {
       await drawCanvas(outlines);
@@ -791,7 +791,7 @@ export function drawPictureCapabilities(
     // Keo looks at the lines it drew, pixel for pixel, so the colour never goes over one. (If it
     // cannot see them, it draws them again on top at the end.)
     const lines = await readLines(view);
-    const { label } = colourMap(cw, ch, sample, NCOL, lines ?? undefined, paints);
+    const { label } = colourMap(cw, ch, sample, NCOL, lines ?? undefined, paints, !blend);
     // From a photo the end takes longer (blending, the clean-up, the palette's corner painted in):
     // time is kept for it, so the painting is always finished, never cut off.
     const mayPaint = () => mayColour(!lines, blend ? 8 * 60_000 : 0);
