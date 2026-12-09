@@ -154,3 +154,27 @@ function makeZip(files: Record<string, string>): Buffer {
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...parts, cd, end]);
 }
+
+describe('an attached picture to draw from', () => {
+  it('tells Keo to pass the picture as the drawing reference', async () => {
+    const { attachmentsForModel } = await import('../src/main/chat/attachments');
+    const text = attachmentsForModel([{ id: 'a', name: 'me.jpg', kind: 'image', size: 10, path: 'C:/Users/x/me.jpg', thumb: null }], true);
+    expect(text).toContain('pass C:/Users/x/me.jpg as `reference` to desktop__draw_picture');
+  });
+  it('gives a picture in another format a JPEG copy Keo can draw from', async () => {
+    const { AttachmentStaging } = await import('../src/main/chat/attachments');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-att-'));
+    const src = path.join(dir, 'me.webp');
+    fs.writeFileSync(src, Buffer.from('fake'));
+    const staging = new AttachmentStaging({ tempDir: path.join(dir, 'tmp'), images: { prepare: async () => ({ jpeg: Buffer.from('jpegbytes'), thumb: Buffer.from('t') }) } });
+    const a = await staging.fromPath(src, new AbortController().signal);
+    expect(a.kind).toBe('image');
+    expect(a.path).toBe(src);
+    expect(a.copy).toMatch(/me\.jpg$/);
+    expect(fs.readFileSync(a.copy!, 'utf8')).toBe('jpegbytes');
+    const png = path.join(dir, 'me.png');
+    fs.writeFileSync(png, Buffer.from('fake'));
+    expect((await staging.fromPath(png, new AbortController().signal)).copy).toBeUndefined();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

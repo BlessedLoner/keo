@@ -138,7 +138,19 @@ export function regions(ink: Uint8Array, cw: number, ch: number, sample: (x: num
   return out;
 }
 
-const d2 = (a: Rgb, b: Rgb) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+/**
+ * How different two colours look: brightness, plus hue weighed more than plain RGB does — in dim
+ * light a dark green and a dark brown are close in RGB but plainly different to the eye (plants
+ * stay green, skin stays warm).
+ */
+const HUE = 4;
+const d2 = (a: Rgb, b: Rgb) => {
+  const L = (c: Rgb) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+  const dl = L(a) - L(b);
+  const da = a[0] - a[1] - (b[0] - b[1]);
+  const db = (a[0] + a[1]) / 2 - a[2] - ((b[0] + b[1]) / 2 - b[2]);
+  return 3 * dl * dl + HUE * (da * da + db * db);
+};
 
 /** A small palette for the areas (k-means, weighted by area), and each area's paint from it. */
 export function palette(rs: Array<Omit<Region, 'paint'>>, max = 12): { colours: Rgb[]; regions: Region[] } {
@@ -184,15 +196,15 @@ export function palette(rs: Array<Omit<Region, 'paint'>>, max = 12): { colours: 
 }
 
 /** Where each palette swatch goes on the canvas (top-left corner, outside the drawing), as boxes. */
-export function swatchBoxes(count: number, size = 12, gap = 5, at: [number, number] = [4, 4]): Array<{ x: number; y: number; w: number; h: number }> {
-  return Array.from({ length: count }, (_, i) => ({ x: at[0] + i * (size + gap), y: at[1], w: size, h: size }));
+export function swatchBoxes(count: number, size = 12, gap = 5, at: [number, number] = [4, 4], perRow = Infinity): Array<{ x: number; y: number; w: number; h: number }> {
+  return Array.from({ length: count }, (_, i) => ({ x: at[0] + (i % perRow) * (size + gap), y: at[1] + Math.floor(i / perRow) * (size + gap), w: size, h: size }));
 }
 
 /** The palette strip as RGBA pixels (white around the swatches), to paste into the canvas. */
-export function paletteImage(colours: Rgb[], size = 12, gap = 5): { width: number; height: number; data: Uint8Array } {
-  const boxes = swatchBoxes(colours.length, size, gap, [0, 0]);
-  const width = Math.max(1, colours.length * (size + gap) - gap);
-  const height = size;
+export function paletteImage(colours: Rgb[], size = 12, gap = 5, perRow = Infinity): { width: number; height: number; data: Uint8Array } {
+  const boxes = swatchBoxes(colours.length, size, gap, [0, 0], perRow);
+  const width = Math.max(1, Math.min(colours.length, perRow) * (size + gap) - gap);
+  const height = Math.ceil(colours.length / Math.min(colours.length, perRow)) * (size + gap) - gap;
   const data = new Uint8Array(width * height * 4).fill(255);
   boxes.forEach((b, i) => {
     const [r, g, bl] = colours[i]!;
@@ -296,7 +308,7 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
     }
   }
   // A big canvas is smoothed a little wider: rounder, cleaner edges between colours.
-  smoothLabels(label, cw, ch, colours.length, 2, Math.max(cw, ch) > 600 ? 2 : 1);
+  smoothLabels(label, cw, ch, colours.length, 2, Math.max(cw, ch) > 600 ? 2 : 1, colours);
   return { colours, label };
 }
 
@@ -305,8 +317,11 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
  * colour takes that colour, so no scattered specks of a colour are left to touch up one by one.
  * Paper and lines (-1) are never changed and never spread.
  */
-export function smoothLabels(label: Int16Array, cw: number, ch: number, colours: number, passes = 2, radius = 1): void {
+export function smoothLabels(label: Int16Array, cw: number, ch: number, colours: number, passes = 2, radius = 1, values?: Rgb[], similar = 60): void {
   const count = new Int32Array(colours);
+  // With the colours given, only noise between similar shades is evened out: a strong contrast
+  // (letters, the rim of glasses, a highlight in an eye) is detail, and stays however small.
+  const close = (a: number, b: number) => !values || !similar || d2(values[a]!, values[b]!) <= similar * similar;
   const r = Math.max(1, radius);
   const need = Math.floor(((2 * r + 1) ** 2) / 2) + 1;
   for (let pass = 0; pass < passes; pass++) {
@@ -324,7 +339,7 @@ export function smoothLabels(label: Int16Array, cw: number, ch: number, colours:
           }
         let best = me;
         for (let c = 0; c < colours; c++) if (count[c]! > count[best]!) best = c;
-        if (best !== me && count[best]! >= need) label[k] = best;
+        if (best !== me && count[best]! >= need && close(me, best)) label[k] = best;
       }
   }
 }
@@ -358,7 +373,69 @@ export function brushPlan(label: Int16Array, cw: number, ch: number, colour: num
   // What the brush did not reach of this colour: the same back-and-forth, with a fine pencil.
   const rest = new Uint8Array(cw * ch);
   for (let k = 0; k < own.length; k++) rest[k] = own[k] && !big.covered[k] ? 1 : 0;
-  return { fill: big.strokes, edges: size > 1 ? snake(rest, cw, ch, 1).strokes : [] };
+  if (size <= 1) return { fill: big.strokes, edges: [] };
+  if (!rank) return { fill: big.strokes, edges: snake(rest, cw, ch, 1).strokes };
+  // The pencil may pass over the colours painted after this one (they cover it again), so the
+  // leftover bits join up into long strokes instead of thousands of dabs.
+  const mine = rank[colour]!;
+  const pass = new Uint8Array(cw * ch);
+  for (let k = 0; k < pass.length; k++) {
+    const l = label[k]!;
+    pass[k] = own[k] || (l >= 0 && rank[l]! > mine) ? 1 : 0;
+  }
+  return { fill: big.strokes, edges: pencilPaths(rest, pass, cw, ch) };
+}
+
+/**
+ * Fine-pencil strokes over every pixel of `todo`, travelling only over `pass` (which holds `todo`):
+ * the bits on a row join across short gaps, and a stroke goes on to the next bits a row or few below.
+ */
+export function pencilPaths(todo: Uint8Array, pass: Uint8Array, cw: number, ch: number, maxGap = 16, maxDown = 3): Array<Array<[number, number]>> {
+  type Run = { y: number; x1: number; x2: number; used: boolean };
+  const rows: Run[][] = Array.from({ length: ch }, () => []);
+  for (let y = 0; y < ch; y++) {
+    let cur: Run | null = null;
+    for (let x = 0; x < cw; x++) {
+      if (!todo[y * cw + x]) continue;
+      if (cur) {
+        let ok = x - cur.x2 - 1 <= maxGap;
+        for (let g = cur.x2 + 1; ok && g < x; g++) if (!pass[y * cw + g]) ok = false;
+        if (ok) {
+          cur.x2 = x;
+          continue;
+        }
+      }
+      cur = { y, x1: x, x2: x, used: false };
+      rows[y]!.push(cur);
+    }
+  }
+  const clear = (ax: number, ay: number, bx: number, by: number) => {
+    const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+    for (let t = 0; t <= n; t++) if (!pass[Math.round(ay + ((by - ay) * t) / n) * cw + Math.round(ax + ((bx - ax) * t) / n)]) return false;
+    return true;
+  };
+  const strokes: Array<Array<[number, number]>> = [];
+  for (let y0 = 0; y0 < ch; y0++)
+    for (const first of rows[y0]!) {
+      if (first.used) continue;
+      const stroke: Array<[number, number]> = [];
+      let r: Run | undefined = first;
+      let ltr = true;
+      while (r) {
+        const cur: Run = r;
+        cur.used = true;
+        const endX = ltr ? cur.x2 : cur.x1;
+        stroke.push([ltr ? cur.x1 : cur.x2, cur.y], [endX, cur.y]);
+        ltr = !ltr;
+        r = undefined;
+        for (let dy = 1; dy <= maxDown && !r && cur.y + dy < ch; dy++) {
+          const goLtr = ltr;
+          r = rows[cur.y + dy]!.find((n) => !n.used && Math.abs((goLtr ? n.x1 : n.x2) - endX) <= maxGap * 2 && clear(endX, cur.y, goLtr ? n.x1 : n.x2, n.y));
+        }
+      }
+      strokes.push(stroke);
+    }
+  return strokes;
 }
 
 /** Pixels within `r` (a square) of a set pixel of `m`. */
@@ -513,4 +590,187 @@ export function strokeWidth(g: { width: number; height: number; data: Uint8Array
     best = Math.max(best, longest);
   }
   return best;
+}
+
+/**
+ * Soft blending, as a painter with a few paints does it: where two similar colours meet (a shadow
+ * turning on a cheek, light across a wall), a thin line of the colour halfway between them runs
+ * along the border on both sides, so the step from one to the other is softer. Only for the
+ * borders with the most length (each in-between colour is one more paint on the palette).
+ * `mids`: the in-between colours; `lines[m]`: their strokes (fine pencil, canvas pixels).
+ */
+export function blendPlan(label: Int16Array, cw: number, ch: number, colours: Rgb[], opts: { maxMids?: number; similar?: number; minLength?: number } = {}): { mids: Rgb[]; lines: Array<Array<Array<[number, number]>>> } {
+  const similar = opts.similar ?? 60;
+  const maxMids = opts.maxMids ?? 6;
+  const minLength = opts.minLength ?? 4;
+  const n = colours.length;
+  // How long each border between two similar colours is.
+  const len = new Map<number, number>();
+  const key = (a: number, b: number) => (a < b ? a * n + b : b * n + a);
+  for (let y = 0; y < ch; y++)
+    for (let x = 0; x < cw; x++) {
+      const a = label[y * cw + x]!;
+      if (a < 0) continue;
+      for (const [nx, ny] of [
+        [x + 1, y],
+        [x, y + 1],
+      ] as const) {
+        if (nx >= cw || ny >= ch) continue;
+        const b = label[ny * cw + nx]!;
+        if (b < 0 || b === a || d2(colours[a]!, colours[b]!) > similar * similar) continue;
+        len.set(key(a, b), (len.get(key(a, b)) ?? 0) + 1);
+      }
+    }
+  const pairs = [...len.entries()].sort((p, q) => q[1] - p[1]).slice(0, maxMids);
+  const mids: Rgb[] = [];
+  const lines: Array<Array<Array<[number, number]>>> = [];
+  for (const [k] of pairs) {
+    const a = Math.floor(k / n);
+    const b = k % n;
+    const [ca, cb] = [colours[a]!, colours[b]!];
+    mids.push([Math.round((ca[0] + cb[0]) / 2), Math.round((ca[1] + cb[1]) / 2), Math.round((ca[2] + cb[2]) / 2)]);
+    // The pixels on either side of the a|b border.
+    const edge = new Uint8Array(cw * ch);
+    for (let y = 0; y < ch; y++)
+      for (let x = 0; x < cw; x++) {
+        const l = label[y * cw + x]!;
+        if (l !== a && l !== b) continue;
+        const other = l === a ? b : a;
+        if ((x + 1 < cw && label[y * cw + x + 1] === other) || (x > 0 && label[y * cw + x - 1] === other) || (y + 1 < ch && label[(y + 1) * cw + x] === other) || (y > 0 && label[(y - 1) * cw + x] === other)) edge[y * cw + x] = 1;
+      }
+    lines.push(traceLines(edge, cw, ch, minLength));
+  }
+  return { mids, lines };
+}
+
+/** The set pixels of `m` as connected pen lines (8-neighbours), simplified; short bits are left out. */
+export function traceLines(m: Uint8Array, cw: number, ch: number, minLength = 4): Array<Array<[number, number]>> {
+  const seen = new Uint8Array(cw * ch);
+  const out: Array<Array<[number, number]>> = [];
+  const nb = [
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+  ] as const;
+  const next = (x: number, y: number): [number, number] | null => {
+    for (const [dx, dy] of nb) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) continue;
+      const k = ny * cw + nx;
+      if (m[k] && !seen[k]) return [nx, ny];
+    }
+    return null;
+  };
+  for (let y = 0; y < ch; y++)
+    for (let x = 0; x < cw; x++) {
+      const k0 = y * cw + x;
+      if (!m[k0] || seen[k0]) continue;
+      seen[k0] = 1;
+      const path: Array<[number, number]> = [[x, y]];
+      let p = next(x, y);
+      while (p) {
+        seen[p[1] * cw + p[0]] = 1;
+        path.push(p);
+        p = next(p[0], p[1]);
+      }
+      if (path.length >= minLength) out.push(simplifyPath(path, 0.7));
+    }
+  return out;
+}
+
+/** Fewer points along a pixel path, never more than `eps` off it (Douglas–Peucker). */
+function simplifyPath(p: Array<[number, number]>, eps: number): Array<[number, number]> {
+  if (p.length < 3) return p;
+  const keep = new Uint8Array(p.length);
+  keep[0] = 1;
+  keep[p.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, p.length - 1]];
+  while (stack.length) {
+    const [i, j] = stack.pop()!;
+    const [ax, ay] = p[i]!;
+    const [bx, by] = p[j]!;
+    const L = Math.hypot(bx - ax, by - ay) || 1;
+    let far = -1;
+    let fd = eps;
+    for (let k = i + 1; k < j; k++) {
+      const d = Math.abs((bx - ax) * (ay - p[k]![1]) - (ax - p[k]![0]) * (by - ay)) / L;
+      if (d > fd) [fd, far] = [d, k];
+    }
+    if (far >= 0) {
+      keep[far] = 1;
+      stack.push([i, far], [far, j]);
+    }
+  }
+  return p.filter((_, k) => keep[k]);
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+/**
+ * The part of the picture under the palette's corner (`rect`), painted last once the palette is
+ * gone: each colour is picked from the painting itself (`at`: a spot deep inside an area of that
+ * colour, inside `within`, away from `rect`), then laid down with a fine pencil, row by row.
+ * Only colours that can be picked are used (each pixel gets the nearest of those).
+ */
+export function patchPlan(
+  label: Int16Array,
+  cw: number,
+  ch: number,
+  rect: Box,
+  sample: (x: number, y: number) => Rgb | null,
+  colours: Rgb[],
+  within: Box,
+  reach = 4,
+): Array<{ colour: number; at: [number, number]; strokes: Array<Array<[number, number]>> }> {
+  // A spot for each colour: the closest one to the corner whose surroundings are all that colour.
+  const at = new Array<[number, number] | null>(colours.length).fill(null);
+  const best = new Array<number>(colours.length).fill(Infinity);
+  const x0 = Math.max(reach, within.x + reach);
+  const y0 = Math.max(reach, within.y + reach);
+  const x1 = Math.min(cw - 1 - reach, within.x + within.w - 1 - reach);
+  const y1 = Math.min(ch - 1 - reach, within.y + within.h - 1 - reach);
+  const gap = reach + 4;
+  for (let y = y0; y <= y1; y += 2)
+    for (let x = x0; x <= x1; x += 2) {
+      if (x < rect.x + rect.w + gap && y < rect.y + rect.h + gap && x > rect.x - gap && y > rect.y - gap) continue;
+      const c = label[y * cw + x]!;
+      if (c < 0) continue;
+      const dist = Math.hypot(x - rect.x, y - rect.y);
+      if (dist >= best[c]!) continue;
+      let same = true;
+      for (let yy = y - reach; yy <= y + reach && same; yy++) for (let xx = x - reach; xx <= x + reach; xx++) if (label[yy * cw + xx] !== c) { same = false; break; }
+      if (same) [best[c], at[c]] = [dist, [x, y]];
+    }
+  const usable = colours.map((_, c) => c).filter((c) => at[c]);
+  if (!usable.length) return [];
+  const runs = new Map<number, Array<Array<[number, number]>>>();
+  for (let y = Math.max(0, rect.y); y < Math.min(ch, rect.y + rect.h); y++) {
+    let start = -1;
+    let cur = -1;
+    const end = Math.min(cw, rect.x + rect.w);
+    for (let x = Math.max(0, rect.x); x <= end; x++) {
+      let c = -1;
+      if (x < end) {
+        const s = sample(x, y);
+        if (s) {
+          let d = Infinity;
+          for (const k of usable) {
+            const e = d2(s, colours[k]!);
+            if (e < d) [d, c] = [e, k];
+          }
+        }
+      }
+      if (c !== cur) {
+        if (cur >= 0) runs.set(cur, [...(runs.get(cur) ?? []), [[start, y], [x - 1, y]]]);
+        [cur, start] = [c, x];
+      }
+    }
+  }
+  return usable.filter((c) => runs.has(c)).map((c) => ({ colour: c, at: at[c]!, strokes: runs.get(c)! }));
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { brushPlan, colourLayers, colourMap, paintOrder, smoothLabels, strokeWidth, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
-import { lineArtPrompt } from '../src/main/capabilities/drawPicture';
+import { blendPlan, brushPlan, patchPlan, pencilPaths, colourLayers, colourMap, paintOrder, smoothLabels, strokeWidth, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
+import { fitWhole, lineArtPrompt } from '../src/main/capabilities/drawPicture';
 
 /** A square outline (0–1000 units) on a 100×100 canvas, split in two by a middle line. */
 const box = (gap = false): number[][] => [
@@ -244,5 +244,139 @@ describe('colouring in a traced drawing', () => {
     expect(p).toMatch(/full-colour illustration/);
     expect(p).toMatch(/closed BLACK outline/);
     expect(p).toMatch(/one flat colour/);
+  });
+});
+
+describe('painting from a photo, softly', () => {
+  it('blends where two similar colours meet, with the colour halfway between, on both sides of the border', () => {
+    // Left half one brown, right half a slightly lighter brown.
+    const label = new Int16Array(40 * 30);
+    for (let y = 0; y < 30; y++) for (let x = 0; x < 40; x++) label[y * 40 + x] = x < 20 ? 0 : 1;
+    const { mids, lines } = blendPlan(label, 40, 30, [[120, 80, 50], [150, 100, 64]]);
+    expect(mids).toEqual([[135, 90, 57]]);
+    // Two lines down the border (x = 19 and x = 20), the length of it.
+    const xs = new Set(lines[0]!.flatMap((st) => st.map(([x]) => x)));
+    expect([...xs].sort()).toEqual([19, 20]);
+    const ys = lines[0]!.flatMap((st) => st.map(([, y]) => y));
+    expect(Math.min(...ys)).toBe(0);
+    expect(Math.max(...ys)).toBe(29);
+  });
+
+  it('never blends a strong contrast (letters, the rim of glasses stay sharp)', () => {
+    const label = new Int16Array(40 * 30);
+    for (let y = 0; y < 30; y++) for (let x = 0; x < 40; x++) label[y * 40 + x] = x < 20 ? 0 : 1;
+    expect(blendPlan(label, 40, 30, [[20, 20, 30], [230, 230, 220]]).mids).toEqual([]);
+  });
+
+  it('keeps small sharp detail when evening out noise: a thin light line (2 px) on dark stays', () => {
+    // A big canvas (smoothed over a wider area).
+    const cw = 700;
+    const ch = 20;
+    const sample = (x: number, y: number): Rgb => (y === 9 || y === 10 ? [235, 225, 200] : x % 7 === 3 && y % 5 === 2 ? [70, 70, 80] : [60, 60, 70]);
+    const { label, colours } = colourMap(cw, ch, sample, 4);
+    const light = colours.findIndex((c) => c[0] > 200);
+    expect(light).toBeGreaterThanOrEqual(0);
+    let kept = 0;
+    for (let x = 3; x < cw - 3; x++) if (label[9 * cw + x] === light && label[10 * cw + x] === light) kept++;
+    expect(kept).toBe(cw - 6);
+  });
+
+  it('a second row of swatches, and a palette picture that holds them', () => {
+    const boxes = swatchBoxes(5, 12, 5, [0, 0], 3);
+    expect(boxes.map((b) => [b.x, b.y])).toEqual([[0, 0], [17, 0], [34, 0], [0, 17], [17, 17]]);
+    const img = paletteImage([[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12], [13, 14, 15]], 12, 5, 3);
+    expect([img.width, img.height]).toEqual([46, 29]);
+    // The fifth swatch's colour at its place on the second row.
+    const k = (20 * img.width + 20) * 4;
+    expect([img.data[k], img.data[k + 1], img.data[k + 2]]).toEqual([13, 14, 15]);
+  });
+
+  it('fits the whole photo on the canvas, none of it cut off', () => {
+    // A portrait photo on a portrait canvas of the same shape fills it.
+    const to = fitWhole(600, 800, 600 / 800);
+    const [x0, y0] = to(10, 10);
+    const [x1, y1] = to(990, 990);
+    expect(x0).toBeCloseTo(0, 0);
+    expect(y0).toBeCloseTo(0, 0);
+    expect(x1).toBeCloseTo(600, 0);
+    expect(y1).toBeCloseTo(800, 0);
+    // On a square canvas: all of its height, centred across.
+    const sq = fitWhole(600, 800, 1);
+    expect(sq(500, 10)[1]).toBeCloseTo(0, 0);
+    expect(sq(500, 990)[1]).toBeCloseTo(800, 0);
+    expect(sq(500, 500)[0]).toBeCloseTo(300, 0);
+  });
+});
+
+describe('the palette corner, painted from a photo', () => {
+  it('picks each colour from deep inside the painting and fills the corner row by row', () => {
+    const cw = 200;
+    const ch = 100;
+    const red: Rgb = [200, 30, 30];
+    const blue: Rgb = [30, 30, 200];
+    // Left half red, right half blue; the corner is 60×10 at the top left (red and blue in it).
+    const colourAt = (x: number): Rgb => (x < 40 ? red : blue);
+    const label = new Int16Array(cw * ch);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) label[y * cw + x] = x < 100 ? 0 : 1;
+    const plan = patchPlan(label, cw, ch, { x: 0, y: 0, w: 60, h: 10 }, (x) => colourAt(x), [red, blue], { x: 0, y: 0, w: cw, h: ch });
+    expect(plan.map((p) => p.colour).sort()).toEqual([0, 1]);
+    for (const p of plan) {
+      const [x, y] = p.at;
+      // Deep inside its own colour and away from the corner.
+      expect(label[y * cw + x]).toBe(p.colour);
+      expect(y >= 10 || x >= 60).toBe(true);
+      for (let yy = y - 4; yy <= y + 4; yy++) for (let xx = x - 4; xx <= x + 4; xx++) expect(label[yy * cw + xx]).toBe(p.colour);
+    }
+    // Every corner pixel is covered once, by the right colour.
+    const got = new Int16Array(60 * 10).fill(-1);
+    for (const p of plan)
+      for (const [[x1, y], [x2]] of p.strokes as Array<[[number, number], [number, number]]>)
+        for (let x = x1; x <= x2; x++) {
+          expect(got[y * 60 + x]).toBe(-1);
+          got[y * 60 + x] = p.colour;
+        }
+    for (let y = 0; y < 10; y++) for (let x = 0; x < 60; x++) expect(got[y * 60 + x]).toBe(x < 40 ? 0 : 1);
+  });
+
+  it('uses only colours it can pick, and leaves paper where the photo is not', () => {
+    const cw = 100;
+    const ch = 60;
+    const label = new Int16Array(cw * ch).fill(0);
+    // Green is in the photo's corner but nowhere in the painting to pick it from.
+    const plan = patchPlan(label, cw, ch, { x: 0, y: 0, w: 30, h: 8 }, (x) => (x < 5 ? null : x < 15 ? [20, 200, 20] : [210, 40, 40]), [[210, 40, 40], [20, 200, 20]], { x: 0, y: 0, w: cw, h: ch });
+    expect(plan.map((p) => p.colour)).toEqual([0]);
+    for (const st of plan[0]!.strokes) expect(st[0]![0]).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe('fine pencil touch-ups', () => {
+  it('covers every leftover pixel, joins them into few strokes, and never crosses what it must not', () => {
+    const cw = 60;
+    const ch = 30;
+    const todo = new Uint8Array(cw * ch);
+    const pass = new Uint8Array(cw * ch).fill(1);
+    // Scattered specks to touch up, and a wall (an earlier colour) the pencil must not cross.
+    for (let y = 0; y < ch; y += 2) for (let x = 3; x < cw; x += 7) if (x !== 31) todo[y * cw + x] = 1;
+    for (let y = 0; y < ch; y++) pass[y * cw + 30] = 0;
+    const strokes = pencilPaths(todo, pass, cw, ch);
+    const hit = new Uint8Array(cw * ch);
+    for (const st of strokes)
+      for (let k = 0; k < st.length; k++) {
+        const [ax, ay] = st[k]!;
+        const [bx, by] = st[k + 1] ?? st[k]!;
+        const n = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+        for (let t = 0; t <= n; t++) {
+          const x = Math.round(ax + ((bx - ax) * t) / n);
+          const y = Math.round(ay + ((by - ay) * t) / n);
+          expect(pass[y * cw + x]).toBe(1);
+          hit[y * cw + x] = 1;
+        }
+      }
+    let specks = 0;
+    for (let k = 0; k < todo.length; k++) if (todo[k]) {
+      specks++;
+      expect(hit[k]).toBe(1);
+    }
+    expect(strokes.length).toBeLessThan(specks / 10);
   });
 });

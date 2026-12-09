@@ -1036,6 +1036,12 @@ export class Services {
             if (!gray) throw new KeoError('unreadable', 'The drawing could not be read.');
             return { gray, rgba: d.imageTools.rgba?.(r.path, 720) ?? null };
           },
+          load: d.imageTools.gray
+            ? (file, size) => {
+                const gray = d.imageTools.gray!(file, size);
+                return gray ? { gray, rgba: d.imageTools.rgba?.(file, size) ?? null } : null;
+              }
+            : undefined,
           grayOf: d.imageTools.gray
             ? (png) => {
                 const file = path.join(os.tmpdir(), `keo-brush-${Date.now()}.png`);

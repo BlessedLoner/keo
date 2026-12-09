@@ -204,11 +204,32 @@ function Thread({ conversation, projects }: { conversation: Conversation; projec
     [conversation.id, load, settings],
   );
 
-  // Auto-scroll while the user is at the bottom.
+  // Auto-scroll: the chat follows the newest text (while Keo writes, and when it is done) unless the
+  // user scrolls up to read; back at the bottom, it follows again. Anything that grows the thread
+  // (a reply streaming in, a card opening, a picture loading) keeps it at the bottom.
+  const lastAuto = useRef(-1);
+  const toBottom = useCallback(() => {
+    const el = scroller.current;
+    if (!el || !stick.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastAuto.current = el.scrollTop;
+  }, []);
+  useEffect(() => {
+    toBottom();
+  }, [messages, live, liveTools, toBottom]);
+  useEffect(() => {
+    stick.current = true;
+    toBottom();
+  }, [conversation.id, toBottom]);
   useEffect(() => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages, live, liveTools]);
+    const inner = el?.firstElementChild;
+    if (!el || !inner || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => toBottom());
+    ro.observe(inner);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [toBottom]);
 
   const send = useCallback(
     async (text: string, attachments?: string[], spoken?: boolean) => {
@@ -325,7 +346,16 @@ function Thread({ conversation, projects }: { conversation: Conversation; projec
         ref={scroller}
         onScroll={(e) => {
           const el = e.currentTarget;
+          // Keo's own scrolling says nothing about what the user wants.
+          if (Math.abs(el.scrollTop - lastAuto.current) < 2) return;
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        onWheel={(e) => {
+          // Scrolling up to read stops the following at once (even before the thread moves).
+          if (e.deltaY < 0) stick.current = false;
+        }}
+        onKeyDown={(e) => {
+          if (['PageUp', 'ArrowUp', 'Home'].includes(e.key)) stick.current = false;
         }}
       >
         <div className="thread-inner">

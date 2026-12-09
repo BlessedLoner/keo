@@ -102,7 +102,7 @@ export const GROUP_LABEL: Record<(typeof TOOL_GROUPS)[number], string> = {
 /** Words that bring a group in (the newest user messages, lower-cased). */
 const TRIGGERS: Record<(typeof TOOL_GROUPS)[number], RegExp> = {
   desktop:
-    /\b(open|launch|start|close|switch to|minimi[sz]e|maximi[sz]e|app|apps|application|window|windows|click|type|press|scroll|notepad|paint|word|excel|powerpoint|chrome|edge|firefox|spotify|explorer|settings|desktop|draw|install|program|task ?bar|menu|button|keyboard|mouse|computer|pc|laptop)\b/,
+    /\b(open|launch|start|close|switch to|minimi[sz]e|maximi[sz]e|app|apps|application|window|windows|click|type|press|scroll|notepad|paint|word|excel|powerpoint|chrome|edge|firefox|spotify|explorer|settings|desktop|draw|drawing|drawings|drawn|paint|painting|paintings|sketch|sketches|portrait|recreate|install|program|task ?bar|menu|button|keyboard|mouse|computer|pc|laptop)\b/,
   screen: /\b(screen|look at|what am i (looking|seeing)|point (it )?out|show me where|circle|highlight|this (chart|video|picture|page|error|thing))\b/,
   whatsapp: /\b(whatsapp|whats app|message|messages|text (him|her|them|my)|chat with|reply to|dm|contact|send (it|this|that|a message) to|tell (him|her|them|my))\b/,
   email: /\b(e-?mails?|mail|inbox|gmail|outlook|yahoo|newsletter|unread|reply to|forward|cc|bcc|attachment)\b|@\w+\.\w+/,

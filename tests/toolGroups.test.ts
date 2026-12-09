@@ -183,3 +183,12 @@ describe('focused tools in a conversation', () => {
     expect(req!.system).toContain('WhatsApp and messages');
   });
 });
+
+describe('asking for a drawing or painting', () => {
+  const base = { texts: [] as string[], pictures: false, documents: false, pencil: false, recent: [] as ToolGroup[] };
+  it('brings the drawing tools for drawing words, with or without an attached picture', () => {
+    for (const t of ['make a painting of this', 'can you do a drawing of my photo', 'sketch me a cat', 'recreate this picture', 'a portrait of me from this'])
+      expect(chooseGroups({ ...base, texts: [t], pictures: true }).has('desktop')).toBe(true);
+    expect(chooseGroups({ ...base, texts: ['draw a horse'] }).has('desktop')).toBe(true);
+  });
+});
