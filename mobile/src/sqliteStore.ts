@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import type { ChatStore, DirtyRow, PhoneConversation, PhoneMessage, SaveOptions } from './lib/chatStore';
+import { originOf, previewOf, type ChatStore, type DirtyRow, type PhoneConversation, type PhoneMessage, type SaveOptions } from './lib/chatStore';
 
 /**
  * The phone's chats in SQLite (one database per Keo account, so signing in with another account
@@ -38,6 +38,23 @@ export async function openChatStore(userId: string): Promise<ChatStore> {
 
   return {
     conversations: async () => (await db.getAllAsync<ConvRow>('SELECT * FROM conversations ORDER BY updated_at DESC LIMIT 500')).map(conv),
+    summaries: async () =>
+      (
+        await db.getAllAsync<ConvRow & { first_meta: string | null; last_text: string | null }>(
+          `SELECT c.*,
+             (SELECT meta FROM messages m WHERE m.conversation_id = c.id ORDER BY created_at ASC, rowid ASC LIMIT 1) AS first_meta,
+             (SELECT content FROM messages m WHERE m.conversation_id = c.id AND m.role != 'note' ORDER BY created_at DESC, rowid DESC LIMIT 1) AS last_text
+           FROM conversations c ORDER BY updated_at DESC LIMIT 500`,
+        )
+      ).map((r) => {
+        let first: Record<string, unknown> | null = null;
+        try {
+          first = r.first_meta ? (JSON.parse(r.first_meta) as Record<string, unknown>) : null;
+        } catch {
+          first = {};
+        }
+        return { ...conv(r), origin: originOf(first), preview: previewOf(r.last_text) };
+      }),
     conversation: async (id) => {
       const r = await db.getFirstAsync<ConvRow>('SELECT * FROM conversations WHERE id = ?', [id]);
       return r ? conv(r) : null;

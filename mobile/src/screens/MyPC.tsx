@@ -1,25 +1,35 @@
+import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
-import { useState } from 'react';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useEffect, useState } from 'react';
 import type { RemoteFile } from '../../../src/shared/remoteProtocol';
 import { bytesOfFile, keepBytes, saveToGallery, share } from '../media';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TERMINAL_REMOTE_TASK, type RemoteTask } from '../../../src/shared/remoteProtocol';
+import type { ConversationSummary } from '../lib/chatStore';
 import { primaryPc } from '../lib/remoteState';
 import { useKeo } from '../keo';
 import { color, font, radius, space, type } from '../theme';
 import { Button, Dot, Empty, Glass, Screen } from '../ui';
 import { AccountButton } from './Account';
+import { ChatList, ChatRow, Thread } from './Chat';
 
 /**
- * My PC (Keo Remote): whether the PC is online and what its Keo is really doing, tasks with their
- * real stage and latest step, instructions and their answers, and Stop all work.
+ * My PC (Keo Remote): the PC at a glance (online, what Keo is doing, Stop all), its chats — read them,
+ * carry one on, or start a new one that runs on the PC — and files and activity one tap away.
  */
 export function MyPC() {
-  const { remote, client } = useKeo();
+  const { remote, client, chat, chatRev } = useKeo();
   const pc = primaryPc(remote.snapshot);
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [openChat, setOpenChat] = useState<string | 'new' | null>(null);
+  const [sheet, setSheet] = useState<'files' | 'activity' | null>(null);
+  const [allChats, setAllChats] = useState(false);
+  const [chats, setChats] = useState<ConversationSummary[]>([]);
+  useEffect(() => {
+    void chat?.store.summaries().then((all) => setChats(all.filter((c) => c.origin === 'pc')));
+  }, [chat, chatRev]);
 
   if (!pc)
     return (
@@ -28,81 +38,145 @@ export function MyPC() {
       </Screen>
     );
 
+  const pcInfo = { id: pc.id, name: pc.name, online: pc.online };
+  if (openChat) return <Thread key="pc-chat" pc={pcInfo} id={openChat === 'new' ? null : openChat} onCreated={(id) => setOpenChat(id)} onBack={() => setOpenChat(null)} />;
+
   const tasks = remote.snapshot.tasks.filter((t) => t.deviceId === pc.id);
   const live = tasks.filter((t) => !TERMINAL_REMOTE_TASK.has(t.state));
-  const done = tasks.filter((t) => TERMINAL_REMOTE_TASK.has(t.state)).slice(0, 8);
-  const answers = remote.snapshot.commands.filter((c) => c.targetDeviceId === pc.id).slice(0, 6);
+  const now = live[0];
+  const workingIn = new Set(live.map((t) => t.conversationId).filter(Boolean));
+  const incomingFiles = (remote.snapshot.files ?? []).filter((f) => f.fromDeviceId === pc.id && f.status === 'ready').length;
 
-  const ask = async () => {
-    if (!text.trim()) return;
-    setBusy(true);
-    try {
-      await client.ask(pc.id, text.trim());
-      setText('');
-    } catch (e) {
-      Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
   const stopAll = () =>
     Alert.alert('Stop all work on your PC?', 'Keo stops what it is doing and tells you what stopped. Anything already done (a sent email, a saved file) stays done.', [
       { text: 'Keep working', style: 'cancel' },
       { text: 'Stop all', style: 'destructive', onPress: () => void client.stopAll(pc.id).catch((e) => Alert.alert('Not sent', String(e?.message ?? e))) },
     ]);
 
+  const status = !remote.connected
+    ? (remote.error ?? 'Connecting to Keo Cloud…')
+    : pc.online
+      ? pc.busy
+        ? 'Online · working'
+        : 'Online · ready'
+      : `Offline${pc.lastSeenAt ? ` · seen ${new Date(pc.lastSeenAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}`;
+
   return (
     <Screen title="My PC" right={<AccountButton />}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }} keyboardVerticalOffset={90}>
-        <ScrollView contentContainerStyle={{ gap: space.md, paddingBottom: space.xxl }} keyboardShouldPersistTaps="handled">
-          <Glass>
-            <View style={styles.row}>
-              <Dot tone={pc.online ? (pc.busy ? 'warn' : 'ok') : 'off'} />
-              <Text style={type.title}>{pc.name}</Text>
-            </View>
-            <Text style={[type.small, { marginTop: space.xs }]}>
-              {!remote.connected ? (remote.error ?? 'Connecting to Keo Cloud…') : pc.online ? (pc.activity ?? 'Online and idle.') : `Offline${pc.lastSeenAt ? ` · last seen ${new Date(pc.lastSeenAt).toLocaleString()}` : ''}. Instructions wait up to 24 hours for it.`}
+      <ScrollView contentContainerStyle={{ gap: space.md, paddingBottom: space.xxl }}>
+        <View style={styles.card}>
+          <LinearGradient colors={['rgba(255,255,255,0.10)', 'rgba(255,255,255,0.025)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+          <View style={styles.row}>
+            <Dot tone={pc.online ? (pc.busy || live.length ? 'warn' : 'ok') : 'off'} />
+            <Text style={[type.title, { flex: 1, fontSize: 18 }]} numberOfLines={1}>
+              {pc.name}
             </Text>
-          </Glass>
-
-          <Glass>
-            <Text style={type.label}>ASK YOUR PC’S KEO</Text>
-            <TextInput style={styles.input} placeholder="How is the website going?" placeholderTextColor={color.text3} value={text} onChangeText={setText} multiline maxLength={4000} />
-            <Button label="Send" busy={busy} disabled={!text.trim()} onPress={() => void ask()} />
-          </Glass>
-
-          {answers.length > 0 && (
-            <Glass>
-              <Text style={type.label}>ANSWERS</Text>
-              {answers.map((c) => (
-                <View key={c.commandId} style={styles.item}>
-                  <Text style={[type.body, { fontFamily: font.medium }]}>{c.kind === 'ask' ? c.text : c.kind === 'stop_all' ? 'Stop all work' : 'Cancel a task'}</Text>
-                  <Text style={type.small}>{c.result ?? statusWords(c.status)}</Text>
-                </View>
-              ))}
-            </Glass>
+            <Text style={[type.small, { fontSize: 12 }]}>{status}</Text>
+          </View>
+          <Text style={[type.small, { color: color.text2 }]} numberOfLines={2}>
+            {now ? `${now.title}${now.stage ? ` · ${now.stage}` : ''}${now.latest ? ` — ${now.latest}` : ''}` : pc.online ? (pc.activity ?? 'Nothing running. Start a chat to give it work.') : 'Anything you send waits up to 24 hours for it.'}
+          </Text>
+          {now?.progress != null && (
+            <View style={styles.bar}>
+              <LinearGradient colors={['#b9bcc4', '#ffffff']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ width: `${Math.round(now.progress * 100)}%`, height: 6, borderRadius: 3 }} />
+            </View>
           )}
+          <View style={{ flexDirection: 'row', gap: space.sm }}>
+            <View style={{ flex: 1 }}>
+              <Button label="New chat on PC" onPress={() => setOpenChat('new')} />
+            </View>
+            {(live.length > 0 || pc.busy) && <Button kind="ghost" danger label="Stop all" onPress={stopAll} />}
+          </View>
+        </View>
 
+        <View style={{ flexDirection: 'row', gap: space.sm }}>
+          <Tile icon="folder-open-outline" title="Files" note={incomingFiles ? `${incomingFiles} from your PC` : 'Send or get files'} onPress={() => setSheet('files')} />
+          <Tile icon="pulse-outline" title="Activity" note={live.length ? `${live.length} running` : 'What Keo did'} onPress={() => setSheet('activity')} />
+        </View>
+
+        <View style={[styles.row, { marginTop: space.xs }]}>
+          <Text style={[type.label, { flex: 1 }]}>PC CHATS</Text>
+          {chats.length > 6 && (
+            <Text accessibilityRole="button" onPress={() => setAllChats(true)} style={[type.small, { color: color.text2 }]}>
+              See all {chats.length}
+            </Text>
+          )}
+        </View>
+        {chats.length === 0 ? (
+          <Text style={type.small}>Chats from your PC show up here. Start one with “New chat on PC”.</Text>
+        ) : (
+          <View>
+            {chats.slice(0, 6).map((c) => (
+              <ChatRow key={c.id} item={c} working={workingIn.has(c.id)} onPress={() => setOpenChat(c.id)} />
+            ))}
+          </View>
+        )}
+      </ScrollView>
+
+      <ChatList
+        origin="pc"
+        title="PC chats"
+        visible={allChats}
+        onClose={() => setAllChats(false)}
+        onPick={(id) => {
+          setAllChats(false);
+          setOpenChat(id);
+        }}
+        onNew={() => {
+          setAllChats(false);
+          setOpenChat('new');
+        }}
+      />
+      <Sheet visible={sheet === 'files'} title="Files" onClose={() => setSheet(null)}>
+        <Files pcId={pc.id} pcName={pc.name} />
+      </Sheet>
+      <Sheet visible={sheet === 'activity'} title="Activity" onClose={() => setSheet(null)}>
+        <Glass>
+          <Text style={type.label}>WORKING ON</Text>
+          {live.length ? live.map((t) => <TaskRow key={t.taskId} t={t} onCancel={() => void client.cancelTask(pc.id, t.taskId).catch((e) => Alert.alert('Not sent', String(e?.message ?? e)))} />) : <Text style={[type.small, { marginTop: space.sm }]}>Nothing right now.</Text>}
+        </Glass>
+        {tasks.some((t) => TERMINAL_REMOTE_TASK.has(t.state)) && (
           <Glass>
-            <Text style={type.label}>WORKING ON</Text>
-            {live.length ? live.map((t) => <TaskRow key={t.taskId} t={t} onCancel={() => void client.cancelTask(pc.id, t.taskId).catch((e) => Alert.alert('Not sent', String(e?.message ?? e)))} />) : <Text style={[type.small, { marginTop: space.sm }]}>Nothing right now.</Text>}
-          </Glass>
-
-          {done.length > 0 && (
-            <Glass>
-              <Text style={type.label}>RECENTLY</Text>
-              {done.map((t) => (
+            <Text style={type.label}>RECENTLY</Text>
+            {tasks
+              .filter((t) => TERMINAL_REMOTE_TASK.has(t.state))
+              .slice(0, 12)
+              .map((t) => (
                 <TaskRow key={t.taskId} t={t} />
               ))}
-            </Glass>
-          )}
-
-          <Files pcId={pc.id} pcName={pc.name} />
-
-          <Button kind="ghost" danger label="Stop all work" onPress={stopAll} disabled={!pc.online && live.length === 0} />
-        </ScrollView>
-      </KeyboardAvoidingView>
+          </Glass>
+        )}
+      </Sheet>
     </Screen>
+  );
+}
+
+function Tile({ icon, title, note, onPress }: { icon: keyof typeof Ionicons.glyphMap; title: string; note: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onPress} style={({ pressed }) => [styles.tile, pressed && { backgroundColor: color.glass3 }]}>
+      <Ionicons name={icon} size={22} color={color.text} />
+      <Text style={[type.body, { fontFamily: font.medium }]}>{title}</Text>
+      <Text style={[type.small, { fontSize: 12 }]} numberOfLines={1}>
+        {note}
+      </Text>
+    </Pressable>
+  );
+}
+
+function Sheet({ visible, title, onClose, children }: { visible: boolean; title: string; onClose: () => void; children: React.ReactNode }) {
+  const inset = useSafeAreaInsets();
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose} presentationStyle="pageSheet">
+      <View style={{ flex: 1, backgroundColor: color.bg, paddingTop: Platform.OS === 'android' ? inset.top + space.sm : space.lg, paddingHorizontal: space.lg }}>
+        <View style={[styles.row, { marginBottom: space.md }]}>
+          <Text style={[type.display, { flex: 1, fontSize: 26 }]}>{title}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.round}>
+            <Ionicons name="close" size={20} color={color.text} />
+          </Pressable>
+        </View>
+        <ScrollView contentContainerStyle={{ gap: space.md, paddingBottom: space.xxl }}>{children}</ScrollView>
+      </View>
+    </Modal>
   );
 }
 
@@ -236,10 +310,11 @@ function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
   );
 }
 
-const statusWords = (s: string) => (s === 'queued' ? 'Waiting for your PC to come online…' : s === 'delivered' ? 'Sent to your PC…' : s === 'accepted' ? 'Your PC is on it…' : s === 'expired' ? 'Expired: your PC was offline.' : s);
-
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   item: { paddingVertical: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hair, gap: 2, marginTop: space.sm },
-  input: { minHeight: 56, maxHeight: 140, borderRadius: radius.sm, borderWidth: 1, borderColor: color.hair2, color: color.text, padding: space.md, marginVertical: space.md, fontFamily: font.regular, fontSize: 15, textAlignVertical: 'top' },
+  card: { borderRadius: radius.lg, padding: space.lg, gap: space.md, overflow: 'hidden', borderWidth: 1, borderColor: color.hair2 },
+  bar: { height: 6, borderRadius: 3, backgroundColor: color.hair },
+  tile: { flex: 1, borderRadius: radius.md, padding: space.md, gap: 4, backgroundColor: color.glass2, borderWidth: 1, borderColor: color.hair },
+  round: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: color.hair2, alignItems: 'center', justifyContent: 'center' },
 });

@@ -39,8 +39,29 @@ export interface SaveOptions {
   fromSync?: boolean;
 }
 
+/** A conversation in a list: where it was started (phone or PC) and its latest words. */
+export interface ConversationSummary extends PhoneConversation {
+  origin: 'phone' | 'pc';
+  preview: string;
+}
+
+/**
+ * Where a chat was started: the phone marks every message it writes (`from: 'phone'`), so a chat whose
+ * first message has that mark is a phone chat; one with no messages yet is too (it was just made here).
+ * A chat the phone asked the PC to start is the PC's: its messages are written on the PC.
+ */
+export function originOf(firstMeta: Record<string, unknown> | null): 'phone' | 'pc' {
+  return !firstMeta || firstMeta.from === 'phone' ? 'phone' : 'pc';
+}
+
+export function previewOf(text: string | null | undefined): string {
+  return (text ?? '').replace(/[#*_`>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
 export interface ChatStore {
   conversations(): Promise<PhoneConversation[]>;
+  /** Conversations, newest first, with where each was started and its latest words. */
+  summaries(): Promise<ConversationSummary[]>;
   conversation(id: string): Promise<PhoneConversation | null>;
   messages(conversationId: string): Promise<PhoneMessage[]>;
   message(id: string): Promise<PhoneMessage | null>;
@@ -75,6 +96,13 @@ export class MemoryChatStore implements ChatStore {
   }
   async conversations() {
     return [...this.convs.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+  async summaries() {
+    return (await this.conversations()).map((c) => {
+      const ms = [...this.msgs.values()].filter((m) => m.conversationId === c.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      const last = [...ms].reverse().find((m) => m.role !== 'note');
+      return { ...c, origin: originOf(ms[0]?.meta ?? null), preview: previewOf(last?.content) };
+    });
   }
   async conversation(id: string) {
     return this.convs.get(id) ?? null;

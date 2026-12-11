@@ -78,8 +78,9 @@ export class ConversationRepo {
     return c;
   }
 
-  create(title = 'New conversation', projectId: string | null = null): Conversation {
-    const id = newId();
+  /** `withId`: an id another device chose (the phone starting a chat here), so both name it the same. */
+  create(title = 'New conversation', projectId: string | null = null, withId?: string): Conversation {
+    const id = withId && /^[A-Za-z0-9_-]{8,64}$/.test(withId) && !this.get(withId) ? withId : newId();
     const now = nowIso();
     this.db.run('INSERT INTO conversations (id, title, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', [
       id,

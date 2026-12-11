@@ -124,7 +124,7 @@ class World {
       },
       conversations: {
         get: (id) => (id === 'conv-site' ? { id, title: 'Bakery website', projectId: 'proj-1', createdAt: '', updatedAt: '', messageCount: 3 } : null),
-        create: (title) => ({ id: 'conv-phone', title, projectId: null, createdAt: '', updatedAt: '', messageCount: 0 }),
+        create: (title, _project, withId) => ({ id: withId ?? 'conv-phone', title, projectId: null, createdAt: '', updatedAt: '', messageCount: 0 }),
       },
       tasks: {
         list: () => this.tasks,
@@ -211,6 +211,11 @@ describe('Keo Remote on the PC', () => {
     await w.phoneSays({ type: 'command.send', clientId: 'ask-2', targetDeviceId: w.pcId(), kind: 'ask', text: 'Export the podcast' });
     await flush();
     expect(w.sent[1]).toEqual({ conversationId: 'conv-phone', text: 'Export the podcast' });
+
+    // A new chat the phone started on the PC keeps the id the phone chose, so the phone can open it at once.
+    await w.phoneSays({ type: 'command.send', clientId: 'ask-3', targetDeviceId: w.pcId(), kind: 'ask', text: 'Make a poster', conversationId: 'phonechosen123' });
+    await flush();
+    expect(w.sent[2]).toEqual({ conversationId: 'phonechosen123', text: 'Make a poster' });
   });
 
   it('shows the phone each chat turn’s real stage and latest step, and when it finishes', async () => {

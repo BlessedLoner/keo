@@ -1,8 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, Image, type ScrollViewInstance } from 'react-native';
+import { Alert, Animated, Easing, FlatList, Linking, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, Image, type ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { PhoneConversation, PhoneMessage } from '../lib/chatStore';
+import { TERMINAL_REMOTE_TASK } from '../../../src/shared/remoteProtocol';
+import type { ConversationSummary, PhoneConversation, PhoneMessage } from '../lib/chatStore';
 import { useKeo } from '../keo';
 import { color, font, radius, space, type } from '../theme';
 import { Empty, KeoFace, Screen } from '../ui';
@@ -14,67 +16,148 @@ import type { Attachment } from '../lib/chatController';
 import { keepAttachment } from '../media';
 import { Voice } from './Voice';
 
-/** Chat: the same conversations as the PC, and talking to Keo from the phone. */
+/**
+ * Chat: the phone's own conversations with Keo (chats started on the PC live in My PC). It opens
+ * straight into a chat, like a messenger; the list of earlier chats slides in from the menu button.
+ */
 export function Chat() {
   const { chat } = useKeo();
-  const [open, setOpen] = useState<string | 'new' | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [history, setHistory] = useState(false);
   if (!chat)
     return (
       <Screen title="Chat" right={<AccountButton />}>
         <Empty title="Opening your chats…" body="Getting your conversations ready." />
       </Screen>
     );
-  if (open) return <Thread id={open === 'new' ? null : open} onBack={() => setOpen(null)} onCreated={(id) => setOpen(id)} />;
-  return <List onOpen={setOpen} />;
-}
-
-function List({ onOpen }: { onOpen: (id: string | 'new') => void }) {
-  const { chat, chatRev } = useKeo();
-  const [items, setItems] = useState<PhoneConversation[]>([]);
-  const [query, setQuery] = useState('');
-  useEffect(() => {
-    void chat?.store.conversations().then(setItems);
-  }, [chat, chatRev]);
-  const shown = query.trim() ? items.filter((c) => c.title.toLowerCase().includes(query.trim().toLowerCase())) : items;
   return (
-    <Screen
-      title="Chat"
-      right={
-        <View style={{ flexDirection: 'row', gap: space.sm, alignItems: 'center' }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="New conversation" onPress={() => onOpen('new')} style={styles.round}>
-            <Ionicons name="create-outline" size={20} color={color.text} />
-          </Pressable>
-          <AccountButton />
-        </View>
-      }
-    >
-      <TextInput style={styles.search} placeholder="Search conversations" placeholderTextColor={color.text3} value={query} onChangeText={setQuery} />
-      <FlatList
-        data={shown}
-        keyExtractor={(c) => c.id}
-        contentContainerStyle={{ paddingBottom: space.xxl }}
-        ListEmptyComponent={<Empty title={query ? 'Nothing matches' : 'No conversations yet'} body={query ? 'Try another word.' : 'Start one here, or chat on your PC — it shows up here too.'} />}
-        renderItem={({ item }) => (
-          <Pressable onPress={() => onOpen(item.id)} style={({ pressed }) => [styles.row, pressed && { backgroundColor: color.glass2 }]}>
-            <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={1}>
-              {item.title}
-            </Text>
-            <Text style={type.small}>{new Date(item.updatedAt).toLocaleString()}</Text>
-          </Pressable>
-        )}
+    <>
+      <Thread key={open ?? 'new'} id={open} onCreated={setOpen} onNew={() => setOpen(null)} onHistory={() => setHistory(true)} />
+      <ChatList
+        origin="phone"
+        title="Your chats"
+        visible={history}
+        onClose={() => setHistory(false)}
+        onPick={(id) => {
+          setHistory(false);
+          setOpen(id);
+        }}
+        onNew={() => {
+          setHistory(false);
+          setOpen(null);
+        }}
       />
-    </Screen>
+    </>
   );
 }
 
-function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => void; onCreated: (id: string) => void }) {
+/** When a chat last changed, the way a messenger says it. */
+export function when(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (now.getTime() - d.getTime() < 6 * 86_400_000) return d.toLocaleDateString([], { weekday: 'short' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
+/** A sheet listing the phone's chats or the PC's, with search. */
+export function ChatList({ origin, title, visible, onClose, onPick, onNew }: { origin: 'phone' | 'pc'; title: string; visible: boolean; onClose: () => void; onPick: (id: string) => void; onNew?: () => void }) {
   const { chat, chatRev } = useKeo();
+  const inset = useSafeAreaInsets();
+  const [items, setItems] = useState<ConversationSummary[]>([]);
+  const [query, setQuery] = useState('');
+  useEffect(() => {
+    if (visible) void chat?.store.summaries().then((all) => setItems(all.filter((c) => c.origin === origin)));
+  }, [chat, chatRev, visible, origin]);
+  const q = query.trim().toLowerCase();
+  const shown = q ? items.filter((c) => c.title.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q)) : items;
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose} presentationStyle="pageSheet">
+      <View style={{ flex: 1, backgroundColor: color.bg, paddingTop: Platform.OS === 'android' ? inset.top + space.sm : space.lg, paddingHorizontal: space.lg }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, marginBottom: space.md }}>
+          <Text style={[type.display, { flex: 1, fontSize: 26 }]}>{title}</Text>
+          {onNew && (
+            <Pressable accessibilityRole="button" accessibilityLabel="New chat" onPress={onNew} style={styles.round}>
+              <Ionicons name="add" size={20} color={color.text} />
+            </Pressable>
+          )}
+          <Pressable accessibilityRole="button" accessibilityLabel="Close" onPress={onClose} style={styles.round}>
+            <Ionicons name="close" size={20} color={color.text} />
+          </Pressable>
+        </View>
+        <TextInput style={styles.search} placeholder="Search" placeholderTextColor={color.text3} value={query} onChangeText={setQuery} />
+        <FlatList
+          data={shown}
+          keyExtractor={(c) => c.id}
+          contentContainerStyle={{ paddingBottom: space.xxl }}
+          ListEmptyComponent={<Empty title={q ? 'Nothing matches' : 'No chats yet'} body={q ? 'Try another word.' : origin === 'phone' ? 'Ask Keo anything to start one.' : 'Chats from your PC show up here.'} />}
+          renderItem={({ item }) => <ChatRow item={item} onPress={() => onPick(item.id)} />}
+        />
+      </View>
+    </Modal>
+  );
+}
+
+export function ChatRow({ item, onPress, working }: { item: ConversationSummary; onPress: () => void; working?: boolean }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [styles.row, pressed && { backgroundColor: color.glass2 }]}>
+      <View style={[styles.rowDot, working && { backgroundColor: color.warn }]} />
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={1}>
+          {item.title}
+        </Text>
+        {item.preview ? (
+          <Text style={type.small} numberOfLines={1}>
+            {working ? 'Working… ' : ''}
+            {item.preview}
+          </Text>
+        ) : null}
+      </View>
+      <Text style={[type.small, { fontSize: 12, color: color.text3 }]}>{when(item.updatedAt)}</Text>
+    </Pressable>
+  );
+}
+
+const SUGGESTIONS = ['Help me plan a scholarship application', 'Explain something I’m stuck on', 'Write a message for me'];
+
+/** Words that fade and rise in when they first show (replies, the greeting). */
+function Rise({ children, delay = 0 }: { children: React.ReactNode; delay?: number }) {
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(v, { toValue: 1, duration: 380, delay, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
+  }, [v, delay]);
+  return <Animated.View style={{ opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [10, 0] }) }] }}>{children}</Animated.View>;
+}
+
+/**
+ * One conversation. On the phone (no `pc`): Keo answers here. With `pc`: a chat that runs on the PC —
+ * what you write goes to the PC's Keo, its live progress shows here, and its reply arrives by sync.
+ */
+export function Thread({
+  id,
+  onCreated,
+  onNew,
+  onHistory,
+  onBack,
+  pc,
+}: {
+  id: string | null;
+  onCreated: (id: string) => void;
+  onNew?: () => void;
+  onHistory?: () => void;
+  onBack?: () => void;
+  pc?: { id: string; name: string; online: boolean };
+}) {
+  const { chat, chatRev, client, remote } = useKeo();
   const inset = useSafeAreaInsets();
   const [conv, setConv] = useState<PhoneConversation | null>(null);
   const [msgs, setMsgs] = useState<PhoneMessage[]>([]);
   const [text, setText] = useState('');
   const [voice, setVoice] = useState(false);
   const [pics, setPics] = useState<Attachment[]>([]);
+  /** A message sent to the PC that has no reply yet (PC chats only). */
+  const [sentToPc, setSentToPc] = useState<{ text: string; at: string } | null>(null);
 
   const addPicture = () =>
     Alert.alert('Add a picture', undefined, [
@@ -95,7 +178,8 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
   };
   const scroll = useRef<ScrollViewInstance>(null);
   const controller = chat!.controller;
-  const live = id ? controller.live(id) : null;
+  const live = id && !pc ? controller.live(id) : null;
+  const pcTask = pc && id ? remote.snapshot.tasks.find((t) => t.deviceId === pc.id && t.conversationId === id && !TERMINAL_REMOTE_TASK.has(t.state)) : undefined;
 
   const load = useCallback(async () => {
     if (!id || !chat) return;
@@ -108,45 +192,123 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
   useEffect(() => {
     const t = setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 50);
     return () => clearTimeout(t);
-  }, [msgs.length, live?.text]);
+  }, [msgs.length, live?.text, sentToPc, pcTask?.latest]);
+  // The PC's reply arrived (by sync): the "sent" note goes. While waiting, sync a little more often.
+  useEffect(() => {
+    if (!sentToPc) return;
+    if (msgs.some((m) => m.role === 'assistant' && m.createdAt > sentToPc.at && m.status !== 'streaming')) {
+      setSentToPc(null);
+      return;
+    }
+    const t = setInterval(() => void chat?.sync.sync(), 5000);
+    return () => clearInterval(t);
+  }, [sentToPc, msgs, chat]);
 
-  const send = async () => {
-    const words = text.trim();
+  const tap = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+
+  const send = async (words0?: string) => {
+    const words = (words0 ?? text).trim();
     if (!words && !pics.length) return;
+    tap();
     const attached = pics;
-    setText('');
-    setPics([]);
+    if (words0 === undefined) {
+      setText('');
+      setPics([]);
+    }
     try {
+      if (pc) {
+        const cid = id ?? newId();
+        await client.ask(pc.id, words, { conversationId: cid });
+        setSentToPc({ text: words, at: new Date().toISOString() });
+        if (!id) onCreated(cid);
+        return;
+      }
       const cid = await controller.send(id, words, { attachments: attached });
       if (!id) onCreated(cid);
     } catch (e) {
-      setText(words);
-      setPics(attached);
+      if (words0 === undefined) {
+        setText(words);
+        setPics(attached);
+      }
       Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
     }
   };
 
+  const title = conv?.title ?? (pc ? (sentToPc ? sentToPc.text.slice(0, 40) : 'New chat on your PC') : 'New chat');
+  const busy = pc ? !!sentToPc || !!pcTask : !!(id && controller.busy(id));
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1, backgroundColor: color.bg }}>
       <View style={[styles.head, { paddingTop: inset.top + space.sm }]}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Back to conversations" onPress={onBack} hitSlop={12} style={styles.round}>
-          <Ionicons name="chevron-back" size={22} color={color.text} />
-        </Pressable>
-        <Text style={[type.title, { flex: 1 }]} numberOfLines={1}>
-          {conv?.title ?? 'New conversation'}
-        </Text>
+        {onBack ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onBack} hitSlop={12} style={styles.round}>
+            <Ionicons name="chevron-back" size={22} color={color.text} />
+          </Pressable>
+        ) : onHistory ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Your chats" onPress={onHistory} hitSlop={8} style={styles.round}>
+            <Ionicons name="menu" size={20} color={color.text} />
+          </Pressable>
+        ) : null}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={[type.title, { fontSize: 17 }]} numberOfLines={1}>
+            {title}
+          </Text>
+          {pc ? (
+            <Text style={[type.small, { fontSize: 12 }]} numberOfLines={1}>
+              On {pc.name} · {pc.online ? 'online' : 'offline — it runs when the PC is back'}
+            </Text>
+          ) : null}
+        </View>
+        {onNew && (
+          <Pressable accessibilityRole="button" accessibilityLabel="New chat" onPress={onNew} hitSlop={8} style={styles.round}>
+            <Ionicons name="add" size={20} color={color.text} />
+          </Pressable>
+        )}
+        {!pc && <AccountButton />}
       </View>
-      <ScrollView ref={scroll} contentContainerStyle={{ padding: space.lg, gap: space.lg }} keyboardShouldPersistTaps="handled">
-        {!id && msgs.length === 0 && (
-          <View style={{ alignItems: 'center', gap: space.sm, paddingTop: space.xxl }}>
-            <KeoFace size={56} />
-            <Text style={[type.title, { textAlign: 'center' }]}>What should we make?</Text>
-            <Text style={[type.small, { textAlign: 'center', maxWidth: 280 }]}>Ask anything — or ask about your PC: “How is the website going?”</Text>
-          </View>
+      <ScrollView ref={scroll} contentContainerStyle={{ padding: space.lg, gap: space.lg, flexGrow: 1 }} keyboardShouldPersistTaps="handled">
+        {msgs.length === 0 && !sentToPc && (
+          <Rise>
+            <View style={{ gap: space.md, paddingTop: space.xl }}>
+              <KeoFace size={48} />
+              <Text style={[type.display, { fontSize: 26, lineHeight: 32 }]}>{pc ? `What should ${pc.name} do?` : 'What do you want to get done?'}</Text>
+              <Text style={type.small}>{pc ? 'Keo on your PC does it with its own tools and asks you before anything that sends, buys or deletes.' : 'Ask anything: a plan, a problem, advice, a message to write. Keo searches the web when facts matter.'}</Text>
+              {!pc && (
+                <View style={{ gap: space.sm, marginTop: space.sm }}>
+                  {SUGGESTIONS.map((s, i) => (
+                    <Rise key={s} delay={120 + i * 70}>
+                      <Pressable accessibilityRole="button" onPress={() => void send(s)} style={({ pressed }) => [styles.suggest, pressed && { backgroundColor: color.glass3 }]}>
+                        <Text style={type.body}>{s}</Text>
+                      </Pressable>
+                    </Rise>
+                  ))}
+                </View>
+              )}
+            </View>
+          </Rise>
         )}
         {msgs.map((m) => (
-          <Bubble key={m.id} m={m} live={live?.messageId === m.id ? live.text : null} onAnswer={id ? (words) => void controller.send(id, words, { attachments: [] }).catch((e) => Alert.alert('Not sent', e instanceof Error ? e.message : String(e))) : undefined} />
+          <Bubble
+            key={m.id}
+            m={m}
+            live={live?.messageId === m.id ? live.text : null}
+            onAnswer={id ? (words) => void send(words) : undefined}
+          />
         ))}
+        {sentToPc && !msgs.some((m) => m.role === 'user' && m.content === sentToPc.text && m.createdAt >= sentToPc.at.slice(0, 16)) && (
+          <View style={{ alignSelf: 'flex-end', maxWidth: '85%' }}>
+            <View style={styles.user}>
+              <Text style={type.body}>{sentToPc.text}</Text>
+            </View>
+          </View>
+        )}
+        {pc && (sentToPc || pcTask) && (
+          <View style={styles.working}>
+            <Thinking />
+            <Text style={[type.small, { flex: 1 }]} numberOfLines={2}>
+              {pcTask ? `${pcTask.stage ?? 'Working'}${pcTask.latest ? ` — ${pcTask.latest}` : ''}` : pc.online ? `Sent to ${pc.name}. Keo is starting…` : `Waiting for ${pc.name} to come online (up to 24 hours).`}
+            </Text>
+          </View>
+        )}
       </ScrollView>
       {pics.length > 0 && (
         <View style={styles.tray}>
@@ -161,16 +323,18 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
         </View>
       )}
       <View style={[styles.composer, { paddingBottom: space.sm }]}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Add a picture" onPress={addPicture} disabled={pics.length >= 4} style={[styles.plus, pics.length >= 4 && { opacity: 0.4 }]}>
-          <Ionicons name="add" size={22} color={color.text} />
-        </Pressable>
-        <TextInput style={styles.input} placeholder="Message Keo" placeholderTextColor={color.text3} value={text} onChangeText={setText} multiline maxLength={8000} />
-        {id && controller.busy(id) ? (
+        {!pc && (
+          <Pressable accessibilityRole="button" accessibilityLabel="Add a picture" onPress={addPicture} disabled={pics.length >= 4} style={[styles.plus, pics.length >= 4 && { opacity: 0.4 }]}>
+            <Ionicons name="add" size={22} color={color.text} />
+          </Pressable>
+        )}
+        <TextInput style={styles.input} placeholder={pc ? `Tell ${pc.name}’s Keo…` : 'Message Keo'} placeholderTextColor={color.text3} value={text} onChangeText={setText} multiline maxLength={pc ? 4000 : 8000} />
+        {!pc && id && busy ? (
           <Pressable accessibilityRole="button" accessibilityLabel="Stop" onPress={() => controller.stop(id)} style={styles.send}>
             <Ionicons name="stop" size={18} color={color.onChrome} />
           </Pressable>
-        ) : text.trim() || pics.length ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Send" onPress={() => void send()} style={styles.send}>
+        ) : text.trim() || pics.length || pc ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Send" disabled={!text.trim() && !pics.length} onPress={() => void send()} style={[styles.send, !text.trim() && !pics.length && { opacity: 0.4 }]}>
             <Ionicons name="arrow-up" size={20} color={color.onChrome} />
           </Pressable>
         ) : (
@@ -192,15 +356,35 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
   );
 }
 
+/** Three dots that pulse while Keo works. */
+export function Thinking() {
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(v, { toValue: 1, duration: 1100, easing: Easing.linear, useNativeDriver: true }));
+    loop.start();
+    return () => loop.stop();
+  }, [v]);
+  return (
+    <View style={{ flexDirection: 'row', gap: 4 }}>
+      {[0, 1, 2].map((i) => (
+        <Animated.View
+          key={i}
+          style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color.text, opacity: v.interpolate({ inputRange: [0, (i + 0.5) / 3, 1], outputRange: [0.25, 1, 0.25] }) }}
+        />
+      ))}
+    </View>
+  );
+}
+
 /** The next-step box Keo put under a reply on the PC: what is done, and one question with answer buttons. */
-type NextStepMeta = { recap: string; question?: string; options: string[] };
+type NextStepMeta = { recap?: string; question?: string; options: string[] };
 
 function NextStep({ data, onAnswer }: { data: NextStepMeta; onAnswer?: (words: string) => void }) {
   const [chosen, setChosen] = useState<string | null>(null);
   return (
     <View style={styles.next}>
-      <Text style={type.small}>{data.recap}</Text>
-      {data.question ? <Text style={[type.body, { fontFamily: font.medium, marginTop: space.sm }]}>{data.question}</Text> : null}
+      {data.recap ? <Text style={type.small}>{data.recap}</Text> : null}
+      {data.question ? <Text style={[type.body, { fontFamily: font.medium, marginTop: data.recap ? space.sm : 0 }]}>{data.question}</Text> : null}
       {data.question && data.options.length > 0 && onAnswer ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.sm }}>
           {data.options.map((o, k) => (
@@ -257,10 +441,25 @@ function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; o
   const text = live ?? m.content;
   const asked = (m.meta.askedPc as Array<{ request: string }> | undefined) ?? [];
   const error = typeof m.meta.error === 'string' ? m.meta.error : null;
-  const next = ((m.meta.tools as Array<{ nextStep?: NextStepMeta }> | undefined) ?? []).map((t) => t.nextStep).filter((n): n is NextStepMeta => !!n && typeof n.recap === 'string').pop();
+  // Keo's next-step buttons: from the phone's reply itself, or the box Keo showed on the PC.
+  const own = m.meta.nextStep as NextStepMeta | undefined;
+  const next = own && Array.isArray(own.options) ? own : ((m.meta.tools as Array<{ nextStep?: NextStepMeta }> | undefined) ?? []).map((t) => t.nextStep).filter((n): n is NextStepMeta => !!n && typeof n.recap === 'string').pop();
+  const sources = ((m.meta.sources as Array<{ title: string; url: string }> | undefined) ?? []).filter((x) => typeof x?.url === 'string').slice(0, 5);
   return (
     <View style={{ gap: space.xs }}>
-      {m.status === 'streaming' && !text ? <Text style={type.small}>Keo is thinking…</Text> : <Rich text={text} />}
+      {m.status === 'streaming' && !text ? <Thinking /> : <Rich text={text} />}
+      {sources.length > 0 && m.status !== 'streaming' && (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs }}>
+          {sources.map((x) => (
+            <Pressable key={x.url} accessibilityRole="link" accessibilityLabel={x.title} onPress={() => void Linking.openURL(x.url)} style={styles.source}>
+              <Ionicons name="globe-outline" size={12} color={color.text3} />
+              <Text style={[type.small, { fontSize: 12 }]} numberOfLines={1}>
+                {hostOf(x.url)}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       {asked.length > 0 && <Text style={[type.small, { color: color.text3 }]}>Asked your PC: {asked.map((a) => `“${a.request}”`).join(', ')}</Text>}
       {m.status === 'cancelled' && <Text style={[type.small, { color: color.text3 }]}>Stopped.</Text>}
       {m.status === 'interrupted' && <Text style={[type.small, { color: color.text3 }]}>The app closed before this finished.</Text>}
@@ -270,10 +469,22 @@ function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; o
   );
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url.slice(0, 30);
+  }
+}
+
 const styles = StyleSheet.create({
+  source: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: 180, borderWidth: 1, borderColor: color.hair, borderRadius: 12, paddingVertical: 3, paddingHorizontal: 8 },
   round: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: color.hair2, alignItems: 'center', justifyContent: 'center' },
   search: { height: 42, borderRadius: radius.pill, borderWidth: 1, borderColor: color.hair, backgroundColor: color.glass, color: color.text, paddingHorizontal: space.lg, fontFamily: font.regular, fontSize: 15, marginBottom: space.sm },
-  row: { paddingVertical: space.md, paddingHorizontal: space.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.hair, gap: 2, borderRadius: radius.sm },
+  row: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.md, paddingHorizontal: space.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.hair, borderRadius: radius.sm },
+  rowDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: 'transparent' },
+  suggest: { paddingVertical: 14, paddingHorizontal: space.lg, borderRadius: radius.md, backgroundColor: color.glass2, borderWidth: 1, borderColor: color.hair },
+  working: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.sm, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: color.hair, backgroundColor: color.glass },
   head: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingBottom: space.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.hair },
   tray: { flexDirection: 'row', gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm },
   trayImg: { width: 56, height: 56, borderRadius: radius.sm },

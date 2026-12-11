@@ -14,7 +14,12 @@ export interface ChatEngineDeps {
   gatewayUrl: string;
   token: () => Promise<string | null>;
   stream: StreamPost;
-  model: () => string;
+  /** The Keo Cloud model for this turn (the plan decides which are allowed; see pickModel). */
+  model: (turn: { text: string; voice: boolean; images: boolean }) => string;
+  /** Web search through Keo Cloud (the plan's daily searches); null when unavailable. */
+  search?: ((query: string, signal: AbortSignal) => Promise<SearchResult[]>) | null;
+  /** The user's reply length choice (read per reply). */
+  replyStyle?: () => Promise<ReplyStyle>;
   /** What Keo Remote knows about the PC right now (null when none is connected). */
   pcContext: () => string | null;
   /** Asks the PC's Keo; null when there is no PC to ask. */
@@ -22,10 +27,29 @@ export interface ChatEngineDeps {
   now?: () => Date;
 }
 
+/** How long the user wants typed replies on the phone (Profile → How Keo replies). */
+export const REPLY_STYLES = ['auto', 'short', 'detailed'] as const;
+export type ReplyStyle = (typeof REPLY_STYLES)[number];
+
+export interface SearchResult {
+  title: string;
+  url: string;
+  description: string;
+}
+
+/** Keo's offer of what to do next: buttons under the reply (a tap sends the option). */
+export interface NextStepOffer {
+  question: string;
+  options: string[];
+}
+
 export interface ReplyResult {
   text: string;
   /** What Keo did on the way (shown under the reply). */
   steps: Array<{ kind: 'ask_pc'; request: string; answer: string }>;
+  /** Pages Keo found while answering (shown as sources). */
+  sources?: Array<{ title: string; url: string }>;
+  nextStep?: NextStepOffer;
 }
 
 const ASK_PC = {
@@ -38,15 +62,75 @@ const ASK_PC = {
   },
 } as const;
 
-export function systemPrompt(pc: string | null, now: Date, voice = false): string {
+const WEB_SEARCH = {
+  type: 'function',
+  function: {
+    name: 'web_search',
+    description:
+      'Search the web for current, specific facts: deadlines, requirements, fees, official pages and links, news, prices, how a service works today. Returns titles, links and snippets. Use it before giving facts that change over time or links to pages. One clear query per call (e.g. "Chinese Government Scholarship 2027 application deadline").',
+    parameters: { type: 'object', properties: { query: { type: 'string', description: 'What to search for.' } }, required: ['query'] },
+  },
+} as const;
+
+const SUGGEST_NEXT = {
+  type: 'function',
+  function: {
+    name: 'suggest_next',
+    description:
+      'Show buttons under your reply for the most useful next moves (the user taps one to send it). Call it at most once, together with or after your answer, when there are clear next steps (e.g. "Write my study plan", "List the documents", "Find universities"). Each option is what the user would say, 2 to 6 words.',
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'A short question, e.g. "What next?"' },
+        options: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 3 },
+      },
+      required: ['question', 'options'],
+    },
+  },
+} as const;
+
+/** Picks this turn's model from the ones the plan allows: Keo Strong for real questions when the plan has it. */
+export function pickModel(allowed: readonly string[], turn: { text: string; voice: boolean; images: boolean }): string {
+  const fast = allowed.includes('keo-fast') || !allowed.length ? 'keo-fast' : allowed[0]!;
+  if (!allowed.includes('keo-strong')) return fast;
+  const t = turn.text.trim();
+  const asks = /\b(how|why|what|which|where|when|help|should|explain|plan|write|compare|apply|advice|steps?)\b/i.test(t) || t.includes('?');
+  if (turn.images) return 'keo-strong';
+  if (turn.voice) return t.length > 60 || asks ? 'keo-strong' : fast;
+  // Small talk and one-word replies stay quick; questions, problems, advice and plans get the stronger model.
+  return t.length < 25 && !asks ? fast : 'keo-strong';
+}
+
+export function systemPrompt(pc: string | null, now: Date, voice = false, tools: { search?: boolean; style?: ReplyStyle } = {}): string {
   return [
-    'You are Keo, the user’s creative AI, here in the Keo app on their phone. Be warm, brief and practical; plain text with short paragraphs (markdown bold and lists are fine).',
-    `Now: ${now.toISOString()}.`,
+    'You are Keo, the user’s AI, here in the Keo app on their phone. You are as helpful as the best AI assistants: you understand what the person is really trying to do and give them what they need to get it done, like an expert friend sitting beside them.',
+    `Today is ${now.toISOString().slice(0, 10)} (now: ${now.toISOString()}). Work out dates against today and call out anything closing soon.`,
+    [
+      'How to help well:',
+      '- Answer the person behind the question. When something affected them (stress, a setback, doubt), first show in a sentence that you understand, then give an honest, balanced view and what they can do next. Warm, never flattering, no lecture.',
+      '- Goals and problems ("I want to apply for a scholarship in China", "my visa was refused", "how do I start selling online"): give a clear path, not a vague overview: the realistic options (name the real programmes, sites and organisations), which one you recommend for them and why, then numbered steps in order with exactly where to go and what to prepare (documents, tests, fees), timelines and deadlines, and the usual blockers. End with what to do first, today.',
+      '- Stuck in an app, site or service: one or two lines on why it happens, then numbered steps with the exact menus, buttons and fields, what they will see, and the usual blockers. Never invent menu names.',
+      '- Links: only links you saw in web_search results this turn (the exact page, not just the home page). Never build a URL from memory.',
+      '- What the answer depends on (their country, level, budget, device): use what they told you. If it really matters and you do not know it, ask one short question first, or, when one case is far more likely, answer for it and state the assumption in one line.',
+      '- Match the depth to the question: a quick question gets a quick answer; advice, a plan, a decision or a problem gets a complete, well-organised answer (short headings or numbered steps, bold for key facts) with a clear recommendation. No filler, no repeating the question, no generic "do your research".',
+      tools.search
+        ? '- Facts that change (deadlines, requirements, fees, programmes, prices, news): search first with web_search (up to three searches), then answer from what you found and say where it came from. If search is unavailable or finds nothing, answer from what you know and say the details should be checked on the official site.'
+        : '- You cannot search the web here: for facts that change (deadlines, fees, requirements), say they should be checked on the official site.',
+    ].join('\n'),
     pc
-      ? `The user’s PC also runs Keo (Keo Remote). Its current state:\n${pc}\nFor anything about the PC or work on it, or when the user wants the PC to do something, call ask_my_pc — never guess progress or claim the PC did something it did not report. If the PC is offline, say the request will wait for it.`
+      ? `The user’s PC also runs Keo (Keo Remote). Its current state:\n${pc}\nFor anything about the PC or work on it, or when the user wants the PC to do something, call ask_my_pc; never guess progress or claim the PC did something it did not report. If the PC is offline, say the request will wait for it.`
       : 'No PC is connected to this account yet. If the user wants Keo on their PC to do something, tell them to turn on Keo Remote in Keo on the PC (Settings → Phone).',
     'You cannot operate this phone or its apps. Never invent results.',
-    ...(voice ? ['The user is talking to you by voice and your reply will be spoken aloud: answer in one to three short, natural sentences, like a person talking. No lists, headings, markdown or links.'] : []),
+    ...(voice
+      ? ['The user is talking to you by voice and your reply will be spoken aloud: one to three short, natural sentences, like a person talking. No lists, headings, markdown or links. Short is not shallow: say the single most useful thing (the real answer, the first concrete step, or the key thing to watch out for) with real names and numbers. For anything long, give the gist and the first step, then offer to put the full steps in the chat.']
+      : [
+          'After a substantial answer with clear next moves, call suggest_next once with two or three options (what the user would say next).',
+          ...(tools.style === 'short'
+            ? ['The user prefers short replies: lead with the answer and the first step in a few lines; offer the full steps instead of writing them out.']
+            : tools.style === 'detailed'
+              ? ['The user prefers detailed replies: give the complete picture (options, full numbered steps, documents, timelines, pitfalls) whenever the question allows.']
+              : []),
+        ]),
   ].join('\n\n');
 }
 
@@ -62,8 +146,9 @@ export class ChatEngine {
   /** `images`: pictures (data URLs) by message id, for the messages that have them (the latest few). */
   async reply(history: PhoneMessage[], onText: (soFar: string) => void, signal: AbortSignal, o: { voice?: boolean; images?: Record<string, string[]> } = {}): Promise<ReplyResult> {
     const steps: ReplyResult['steps'] = [];
+    const style = (await this.d.replyStyle?.().catch(() => 'auto' as const)) ?? 'auto';
     const messages: Array<Record<string, unknown>> = [
-      { role: 'system', content: systemPrompt(this.d.pcContext(), this.d.now?.() ?? new Date(), o.voice) },
+      { role: 'system', content: systemPrompt(this.d.pcContext(), this.d.now?.() ?? new Date(), o.voice, { search: !!this.d.search, style }) },
       ...history
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content.trim() || o.images?.[m.id]?.length) && m.status !== 'streaming')
         .slice(-30)
@@ -73,10 +158,23 @@ export class ChatEngine {
           return pics.length ? { role: m.role, content: [{ type: 'text', text }, ...pics.map((url) => ({ type: 'image_url', image_url: { url } }))] } : { role: m.role, content: text };
         }),
     ];
+    const last = [...history].reverse().find((m) => m.role === 'user');
+    const model = this.d.model({ text: last?.content ?? '', voice: !!o.voice, images: !!(last && o.images?.[last.id]?.length) });
+    const tools = [...(this.d.askPc ? [ASK_PC] : []), ...(this.d.search ? [WEB_SEARCH] : []), ...(o.voice ? [] : [SUGGEST_NEXT])];
+    const sources: Array<{ title: string; url: string }> = [];
+    let nextStep: NextStepOffer | undefined;
+    let searches = 0;
+    const done = (text: string): ReplyResult => ({ text, steps, ...(sources.length ? { sources } : {}), ...(nextStep ? { nextStep } : {}) });
     let shown = '';
-    for (let round = 0; round < 4; round++) {
-      const { text, calls } = await this.once(messages, (t) => onText(shown + t), signal, round < 3 && !!this.d.askPc);
-      if (!calls.length) return { text: shown + text, steps };
+    for (let round = 0; round < 6; round++) {
+      const { text, calls } = await this.once(messages, (t) => onText(shown + t), signal, round < 5 && tools.length ? tools : [], model);
+      // Only the next-step buttons asked for: the answer is complete.
+      const onlyNext = calls.length > 0 && calls.every((c) => c.name === 'suggest_next');
+      if (onlyNext) {
+        nextStep = readNextStep(calls[0]!.args) ?? nextStep;
+        if ((shown + text).trim()) return done(shown + text);
+      }
+      if (!calls.length) return done(shown + text);
       shown += text ? `${text}\n\n` : '';
       messages.push({ role: 'assistant', content: text || null, tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args } })) });
       for (const c of calls) {
@@ -87,7 +185,29 @@ export class ChatEngine {
           /* answered below */
         }
         let answer: string;
-        if (c.name !== 'ask_my_pc' || !this.d.askPc) answer = 'That tool is not available here.';
+        if (c.name === 'suggest_next') {
+          nextStep = readNextStep(c.args) ?? nextStep;
+          answer = 'Shown under your reply. Now write the answer itself if you have not yet.';
+        } else if (c.name === 'web_search' && this.d.search) {
+          let query = '';
+          try {
+            query = String((JSON.parse(c.args || '{}') as { query?: unknown }).query ?? '').trim();
+          } catch {
+            /* answered below */
+          }
+          if (!query) answer = 'No query was given.';
+          else if (++searches > 3) answer = 'Search limit for this answer reached: answer from what you found.';
+          else {
+            onText(`${shown}_Searching: ${query.slice(0, 80)}…_`);
+            try {
+              const found = await this.d.search(query, signal);
+              for (const f of found) if (f.url && !sources.some((x) => x.url === f.url) && sources.length < 8) sources.push({ title: f.title || f.url, url: f.url });
+              answer = found.length ? found.map((f, i) => `${i + 1}. ${f.title}\n${f.url}\n${f.description}`).join('\n\n') : 'No results.';
+            } catch (e) {
+              answer = `Search did not work: ${e instanceof Error ? e.message : String(e)}. Answer from what you know and say what to check on the official site.`;
+            }
+          }
+        } else if (c.name !== 'ask_my_pc' || !this.d.askPc) answer = 'That tool is not available here.';
         else if (!request) answer = 'No request was given.';
         else {
           onText(`${shown}_Asking your PC…_`);
@@ -101,14 +221,14 @@ export class ChatEngine {
         messages.push({ role: 'tool', tool_call_id: c.id, content: answer.slice(0, 8000) });
       }
     }
-    return { text: shown.trim() || 'I could not finish that. Try again.', steps };
+    return done(shown.trim() || 'I could not finish that. Try again.');
   }
 
   /** One model call, streamed. */
-  private async once(messages: Array<Record<string, unknown>>, onText: (t: string) => void, signal: AbortSignal, tools: boolean): Promise<{ text: string; calls: ToolCall[] }> {
+  private async once(messages: Array<Record<string, unknown>>, onText: (t: string) => void, signal: AbortSignal, tools: readonly unknown[], model: string): Promise<{ text: string; calls: ToolCall[] }> {
     const token = await this.d.token();
     if (!token) throw new Error('Sign in to your Keo account first.');
-    const body = JSON.stringify({ model: this.d.model(), stream: true, messages, ...(tools ? { tools: [ASK_PC] } : {}) });
+    const body = JSON.stringify({ model, stream: true, messages, ...(tools.length ? { tools } : {}) });
     const sse = new SseReader();
     let text = '';
     const calls: ToolCall[] = [];
@@ -180,6 +300,18 @@ export function describePc(s: import('../../../src/shared/remoteProtocol').Remot
     ...live.map((t) => `- Working on: ${t.title} — ${t.state}${t.stage ? `, ${t.stage}` : ''}${t.latest ? ` (latest: ${t.latest.slice(0, 160)})` : ''}`),
     ...recent.map((a) => `- Recently: ${a.title}${a.detail ? ` — ${a.detail.slice(0, 120)}` : ''}`),
   ].join('\n');
+}
+
+/** The buttons Keo asked for (null when the call was not in the right shape). */
+export function readNextStep(args: string): NextStepOffer | null {
+  try {
+    const v = JSON.parse(args || '{}') as { question?: unknown; options?: unknown };
+    const options = Array.isArray(v.options) ? v.options.map((x) => String(x).trim().slice(0, 60)).filter(Boolean).slice(0, 3) : [];
+    if (!options.length) return null;
+    return { question: String(v.question ?? 'What next?').trim().slice(0, 120) || 'What next?', options };
+  } catch {
+    return null;
+  }
 }
 
 /** A short title from the first thing the user said. */

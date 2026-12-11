@@ -111,7 +111,17 @@ export class ChatController {
         controller.signal,
         { voice, images },
       );
-      final = { ...reply, content: r.text, status: 'complete', meta: { ...reply.meta, ...(r.steps.length ? { askedPc: r.steps.map((x) => ({ request: x.request.slice(0, 300), answer: x.answer.slice(0, 600) })) } : {}) } };
+      final = {
+        ...reply,
+        content: r.text,
+        status: 'complete',
+        meta: {
+          ...reply.meta,
+          ...(r.steps.length ? { askedPc: r.steps.map((x) => ({ request: x.request.slice(0, 300), answer: x.answer.slice(0, 600) })) } : {}),
+          ...(r.sources?.length ? { sources: r.sources.map((x) => ({ title: x.title.slice(0, 200), url: x.url.slice(0, 1000) })) } : {}),
+          ...(r.nextStep ? { nextStep: r.nextStep } : {}),
+        },
+      };
     } catch (e) {
       const soFar = this.running.get(id)?.text ?? '';
       if (controller.signal.aborted) final = { ...reply, content: soFar || 'Stopped.', status: 'cancelled' };

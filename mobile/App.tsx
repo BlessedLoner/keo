@@ -10,8 +10,8 @@ import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Easing, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { pendingApprovals } from './src/lib/remoteState';
 import { KeoProvider, useKeo } from './src/keo';
@@ -22,6 +22,7 @@ import { SignIn } from './src/screens/SignIn';
 import { Chat } from './src/screens/Chat';
 import { Create } from './src/screens/Create';
 import { color, font } from './src/theme';
+import { Intro } from './src/Intro';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -51,6 +52,11 @@ export default function App() {
 
 function Root() {
   const { ready, session, remote, client } = useKeo();
+  // The opening animation plays once per launch, then the app rises in behind it.
+  const [intro, setIntro] = useState(true);
+  const rise = useRef(new Animated.Value(0)).current;
+  const reveal = useCallback(() => Animated.timing(rise, { toValue: 1, duration: 480, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(), [rise]);
+  const done = useCallback(() => setIntro(false), []);
 
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync().catch(() => undefined);
@@ -72,12 +78,21 @@ function Root() {
   }, []);
 
   if (!ready) return <View style={{ flex: 1, backgroundColor: color.bg }} />;
-  if (!session) return <SignIn />;
+  return (
+    <View style={{ flex: 1, backgroundColor: color.bg }}>
+      <Animated.View style={{ flex: 1, opacity: rise, transform: [{ translateY: rise.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }] }}>{session ? <Tabs /> : <SignIn />}</Animated.View>
+      {intro && <Intro onReveal={reveal} onDone={done} />}
+    </View>
+  );
+}
+
+function Tabs() {
+  const { remote } = useKeo();
   const waiting = pendingApprovals(remote.snapshot).length;
   return (
     <NavigationContainer ref={nav} theme={{ ...DarkTheme, colors: { ...DarkTheme.colors, background: color.bg, card: color.bg, border: color.hair } }}>
       <Tab.Navigator
-        initialRouteName={waiting ? 'Needs you' : 'My PC'}
+        initialRouteName={waiting ? 'Needs you' : 'Chat'}
         screenOptions={({ route }) => ({
           headerShown: false,
           tabBarActiveTintColor: color.text,

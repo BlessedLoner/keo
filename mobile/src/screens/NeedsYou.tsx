@@ -1,56 +1,164 @@
+import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { useState } from 'react';
-import { Alert, Modal, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { RemoteApproval } from '../../../src/shared/remoteProtocol';
-import { pendingApprovals } from '../lib/remoteState';
+import { pendingApprovals, primaryPc } from '../lib/remoteState';
 import { useKeo } from '../keo';
 import { color, font, radius, space, type } from '../theme';
 import { Button, Empty, Glass, Screen } from '../ui';
 import { AccountButton } from './Account';
+import { when } from './Chat';
+
+/** A question Keo left under its last reply (its next-step box), not answered yet. */
+export interface OpenQuestion {
+  conversationId: string;
+  title: string;
+  origin: 'phone' | 'pc';
+  recap: string | null;
+  question: string;
+  options: string[];
+  at: string;
+}
 
 /**
- * Needs you: approvals waiting for the user (the exact action, its content and consequences;
- * approving needs the PIN set on the PC), then what Keo did, declined, or could not do.
+ * Needs you: one inbox. Waiting first — approvals (the exact action; approving needs the PIN set on
+ * the PC) and questions Keo asked (answer with a tap) — then what Keo finished or could not do.
  */
 export function NeedsYou() {
-  const { remote, client } = useKeo();
+  const { remote, client, chat, chatRev } = useKeo();
   const waiting = pendingApprovals(remote.snapshot);
   const [open, setOpen] = useState<RemoteApproval | null>(null);
+  const [filter, setFilter] = useState<'waiting' | 'done' | 'all'>('waiting');
+  const [questions, setQuestions] = useState<OpenQuestion[]>([]);
+  const [answered, setAnswered] = useState<Record<string, string>>({});
+  const pc = primaryPc(remote.snapshot);
   const history = remote.snapshot.activity.slice(0, 40);
+
+  useEffect(() => {
+    if (!chat) return;
+    let gone = false;
+    void (async () => {
+      const out: OpenQuestion[] = [];
+      for (const c of (await chat.store.summaries()).slice(0, 25)) {
+        const ms = await chat.store.messages(c.id);
+        const last = [...ms].reverse().find((m) => m.role !== 'note');
+        if (!last || last.role !== 'assistant' || last.status !== 'complete') continue;
+        const own = last.meta.nextStep as { question?: string; options?: string[] } | undefined;
+        const pcBox = ((last.meta.tools as Array<{ nextStep?: { recap?: string; question?: string; options?: string[] } }> | undefined) ?? []).map((t) => t.nextStep).filter(Boolean).pop();
+        const box = own?.question ? own : pcBox;
+        if (!box?.question || !Array.isArray(box.options) || !box.options.length) continue;
+        out.push({ conversationId: c.id, title: c.title, origin: c.origin, recap: (pcBox && 'recap' in pcBox ? pcBox.recap : null) ?? null, question: box.question, options: box.options.slice(0, 3), at: last.createdAt });
+      }
+      if (!gone) setQuestions(out.slice(0, 8));
+    })();
+    return () => {
+      gone = true;
+    };
+  }, [chat, chatRev]);
+
+  const answer = async (q: OpenQuestion, words: string) => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+    setAnswered((a) => ({ ...a, [q.conversationId]: words }));
+    try {
+      if (q.origin === 'pc') {
+        if (!pc) throw new Error('No PC is connected.');
+        await client.ask(pc.id, words, { conversationId: q.conversationId });
+      } else await chat!.controller.send(q.conversationId, words, { attachments: [] });
+    } catch (e) {
+      setAnswered((a) => {
+        const { [q.conversationId]: _gone, ...rest } = a;
+        return rest;
+      });
+      Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const showWaiting = filter !== 'done';
+  const showDone = filter !== 'waiting';
+  const waitingCount = waiting.length + questions.filter((q) => !answered[q.conversationId]).length;
 
   return (
     <Screen title="Needs you" right={<AccountButton />}>
-      <ScrollView contentContainerStyle={{ gap: space.md, paddingBottom: space.xxl }}>
-        {waiting.length === 0 && history.length === 0 && <Empty title="All clear" body="When Keo on your PC wants to send, buy or delete something, it asks here first." />}
-        {waiting.map((a) => (
-          <Glass key={a.approvalId} style={{ borderColor: color.hair2 }}>
-            <Text style={type.label}>WAITING FOR YOU</Text>
-            <Text style={[type.title, { marginTop: space.xs }]}>{a.action}</Text>
-            {a.target && <Text style={type.small}>To: {a.target}</Text>}
-            <Text style={[type.small, { color: color.text3, marginTop: space.xs }]}>Expires {new Date(a.expiresAt).toLocaleTimeString()}</Text>
-            <View style={{ marginTop: space.md }}>
-              <Button label="Review" onPress={() => setOpen(a)} />
-            </View>
-          </Glass>
+      <View style={{ flexDirection: 'row', gap: space.sm, marginBottom: space.md }}>
+        {(['waiting', 'done', 'all'] as const).map((f) => (
+          <Pressable key={f} accessibilityRole="button" accessibilityState={{ selected: filter === f }} onPress={() => setFilter(f)} style={[styles.chip, filter === f && styles.chipOn]}>
+            <Text style={[type.small, { color: filter === f ? color.onChrome : color.text2, fontFamily: font.medium }]}>{f === 'waiting' ? `Waiting${waitingCount ? ` · ${waitingCount}` : ''}` : f === 'done' ? 'Done' : 'All'}</Text>
+          </Pressable>
         ))}
-        {history.length > 0 && (
-          <Glass>
-            <Text style={type.label}>ACTIVITY</Text>
-            {history.map((h) => (
-              <View key={h.id} style={styles.item}>
-                <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={2}>
-                  {h.title}
+      </View>
+      <ScrollView contentContainerStyle={{ gap: space.md, paddingBottom: space.xxl }}>
+        {showWaiting && waitingCount === 0 && filter === 'waiting' && <Empty title="All clear" body="When Keo needs your OK or asks what to do next, it shows here." />}
+        {showWaiting &&
+          waiting.map((a) => (
+            <View key={a.approvalId} style={[styles.card, { borderColor: 'rgba(245,165,36,0.4)' }]}>
+              <View style={styles.kicker}>
+                <Ionicons name="shield-checkmark-outline" size={14} color={color.warn} />
+                <Text style={[type.label, { color: color.warn }]}>APPROVAL · expires {new Date(a.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+              </View>
+              <Text style={[type.body, { fontFamily: font.medium }]}>{a.action}</Text>
+              {a.target && <Text style={type.small}>To: {a.target}</Text>}
+              {a.details ? (
+                <Text style={[type.small, styles.quote]} numberOfLines={3}>
+                  {a.details}
                 </Text>
-                {h.detail ? (
-                  <Text style={type.small} numberOfLines={3}>
-                    {h.detail}
+              ) : null}
+              <Button label="Review and decide" onPress={() => setOpen(a)} />
+            </View>
+          ))}
+        {showWaiting &&
+          questions
+            .filter((q) => !answered[q.conversationId])
+            .map((q) => (
+              <View key={q.conversationId} style={styles.card}>
+                <Text style={type.label}>
+                  KEO ASKS · {q.origin === 'pc' ? (pc?.name ?? 'PC') : 'Phone'} · {when(q.at)}
+                </Text>
+                <Text style={[type.small, { color: color.text3 }]} numberOfLines={1}>
+                  {q.title}
+                </Text>
+                {q.recap ? (
+                  <Text style={type.small} numberOfLines={4}>
+                    {q.recap}
                   </Text>
                 ) : null}
-                <Text style={[type.small, { color: color.text3 }]}>{new Date(h.at).toLocaleString()}</Text>
+                <Text style={[type.body, { fontFamily: font.medium }]}>{q.question}</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
+                  {q.options.map((o, k) => (
+                    <Pressable key={o} accessibilityRole="button" onPress={() => void answer(q, o)} style={[styles.option, k === 0 && styles.optionMain]}>
+                      <Text style={[type.small, { color: k === 0 ? color.onChrome : color.text, fontFamily: font.medium }]}>{o}</Text>
+                    </Pressable>
+                  ))}
+                </View>
               </View>
             ))}
-          </Glass>
+        {showWaiting && Object.keys(answered).length > 0 && filter !== 'all' && (
+          <Text style={[type.small, { textAlign: 'center' }]}>Answered: Keo is on it. The reply shows in the chat.</Text>
         )}
+        {showDone && history.length > 0 && <Text style={[type.label, { marginTop: space.sm }]}>FINISHED AND RECENT</Text>}
+        {showDone &&
+          history.map((h) => {
+            const bad = /didn.t|could not|failed|declined|stopped/i.test(`${h.title} ${h.detail ?? ''}`);
+            return (
+              <View key={h.id} style={styles.done}>
+                <View style={[styles.doneIcon, bad && { backgroundColor: 'rgba(255,107,107,0.12)' }]}>
+                  <Ionicons name={bad ? 'alert' : 'checkmark'} size={16} color={bad ? color.bad : color.ok} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={2}>
+                    {h.title}
+                  </Text>
+                  {h.detail ? (
+                    <Text style={type.small} numberOfLines={2}>
+                      {h.detail}
+                    </Text>
+                  ) : null}
+                </View>
+                <Text style={[type.small, { fontSize: 12, color: color.text3 }]}>{when(h.at)}</Text>
+              </View>
+            );
+          })}
+        {showDone && history.length === 0 && filter === 'done' && <Empty title="Nothing yet" body="What Keo finishes on your PC shows here." />}
       </ScrollView>
       {open && <Review a={open} pinSet={remote.snapshot.pinSet} onClose={() => setOpen(null)} decide={(d, pin) => client.decide(open.approvalId, open.inputHash, d, pin)} />}
     </Screen>
@@ -113,6 +221,15 @@ function Review({ a, pinSet, onClose, decide }: { a: RemoteApproval; pinSet: boo
 }
 
 const styles = StyleSheet.create({
+  chip: { height: 32, paddingHorizontal: 14, borderRadius: 16, borderWidth: 1, borderColor: color.hair2, alignItems: 'center', justifyContent: 'center' },
+  chipOn: { backgroundColor: '#e8e9ec', borderColor: '#e8e9ec' },
+  card: { borderRadius: radius.lg, padding: space.lg, gap: space.sm, backgroundColor: color.glass2, borderWidth: 1, borderColor: color.hair2 },
+  kicker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  quote: { color: color.text2, backgroundColor: color.glass, borderRadius: radius.sm, padding: space.md },
+  option: { borderWidth: 1, borderColor: color.hair2, borderRadius: 18, paddingVertical: 8, paddingHorizontal: 14 },
+  optionMain: { backgroundColor: '#e8e9ec', borderColor: '#e8e9ec' },
+  done: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingVertical: space.sm, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.hair },
+  doneIcon: { width: 34, height: 34, borderRadius: 11, backgroundColor: 'rgba(62,207,142,0.12)', alignItems: 'center', justifyContent: 'center' },
   item: { paddingVertical: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hair, gap: 2, marginTop: space.sm },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
   sheet: { maxHeight: '88%', backgroundColor: '#0d0d10', borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: color.hair2, padding: space.xl },

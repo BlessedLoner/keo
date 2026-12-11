@@ -7,7 +7,7 @@ import { openDatabase } from '../src/main/db/database';
 import { ConversationRepo } from '../src/main/repos/conversations';
 import { ChatSync } from '../src/main/sync/chatSync';
 import { Logger } from '../src/main/logging/logger';
-import { ChatEngine, SseReader, describePc, titleFrom, type StreamPost } from '../mobile/src/lib/chatEngine';
+import { ChatEngine, SseReader, describePc, pickModel, readNextStep, systemPrompt, titleFrom, type StreamPost } from '../mobile/src/lib/chatEngine';
 import { ChatController } from '../mobile/src/lib/chatController';
 import { MemoryChatStore } from '../mobile/src/lib/chatStore';
 import { PhoneSync } from '../mobile/src/lib/phoneSync';
@@ -66,7 +66,8 @@ describe('Chat on the phone', () => {
     const ai = fakeAi([{ status: 429, body: JSON.stringify({ error: { message: 'Today’s AI allowance is used up. It comes back at midnight UTC.' } }) }]);
     const engine = new ChatEngine({ gatewayUrl: GATEWAY, token: async () => 'tok', stream: ai.stream, model: () => 'keo-fast', pcContext: () => null, askPc: null });
     await expect(engine.reply([], () => undefined, new AbortController().signal)).rejects.toThrow('Today’s AI allowance is used up.');
-    expect(ai.bodies[0]!.tools).toBeUndefined();
+    // No PC and no search: only the next-step buttons are offered.
+    expect((ai.bodies[0]!.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)).toEqual(['suggest_next']);
   });
 
   it('saves the conversation, the reply as it really ended, and a stopped reply as stopped', async () => {
@@ -150,5 +151,96 @@ describe('Chat on the phone', () => {
     expect(r.push('lo"}}]}\n\ndata: [DONE]\n')).toEqual([{ choices: [{ delta: { content: 'Hello' } }] }]);
     expect(titleFrom('  Make me a logo  ')).toBe('Make me a logo');
     expect(describePc(EMPTY_SNAPSHOT, null)).toBeNull();
+  });
+});
+
+describe('Smarter replies on the phone', () => {
+  it('follows the plan: Keo Strong only when the plan includes it, and not for small talk', () => {
+    const free = ['keo-fast'];
+    const pro = ['keo-fast', 'keo-strong'];
+    const q = { text: 'How do I apply for a scholarship in China?', voice: false, images: false };
+    expect(pickModel(free, q)).toBe('keo-fast');
+    expect(pickModel(pro, q)).toBe('keo-strong');
+    expect(pickModel(pro, { text: 'thanks!', voice: false, images: false })).toBe('keo-fast');
+    expect(pickModel(pro, { text: 'ok', voice: true, images: false })).toBe('keo-fast');
+    expect(pickModel(pro, { text: 'look', voice: false, images: true })).toBe('keo-strong');
+    expect(pickModel([], q)).toBe('keo-fast'); // not read yet: Keo Cloud's default
+  });
+
+  it('searches the web, answers from it, keeps the sources and offers next steps', async () => {
+    const queries: string[] = [];
+    const ai = fakeAi([
+      sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 's1', function: { name: 'web_search', arguments: '{"query":"Chinese Government Scholarship deadline"}' } }] } }] }),
+      sse(text('**Chinese Government Scholarship (CSC)**: apply by early April.'), { choices: [{ delta: { tool_calls: [{ index: 0, id: 'n1', function: { name: 'suggest_next', arguments: '{"question":"What next?","options":["List the documents","Find universities","x","y"]}' } }] } }] }),
+    ]);
+    const engine = new ChatEngine({
+      gatewayUrl: GATEWAY,
+      token: async () => 'tok',
+      stream: ai.stream,
+      model: (t) => pickModel(['keo-fast', 'keo-strong'], t),
+      pcContext: () => null,
+      askPc: null,
+      search: async (q) => (queries.push(q), [{ title: 'CSC Scholarship', url: 'https://www.campuschina.org/', description: 'Applications open...' }]),
+    });
+    const seen: string[] = [];
+    const r = await engine.reply([{ id: 'm1', conversationId: 'c', role: 'user', content: 'I want to apply for a scholarship in China, where do I start?', status: 'complete', createdAt: '', meta: {} }], (t) => seen.push(t), new AbortController().signal);
+    expect(queries).toEqual(['Chinese Government Scholarship deadline']);
+    expect(seen.some((t) => t.includes('Searching'))).toBe(true);
+    expect(r.text).toContain('Chinese Government Scholarship');
+    expect(r.sources).toEqual([{ title: 'CSC Scholarship', url: 'https://www.campuschina.org/' }]);
+    expect(r.nextStep).toEqual({ question: 'What next?', options: ['List the documents', 'Find universities', 'x'] });
+    expect(ai.bodies[0]!.model).toBe('keo-strong');
+    const second = ai.bodies[1]!.messages as Array<{ role: string; content: string }>;
+    expect(second.find((m) => m.role === 'tool')?.content).toContain('https://www.campuschina.org/');
+    expect(second[0]!.content).toContain('web_search');
+  });
+
+  it('answers anyway when search is refused (Free plan used its searches)', async () => {
+    const ai = fakeAi([
+      sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 's1', function: { name: 'web_search', arguments: '{"query":"visa fees"}' } }] } }] }),
+      sse(text('Check the embassy site for the current fee.')),
+    ]);
+    const engine = new ChatEngine({ gatewayUrl: GATEWAY, token: async () => 'tok', stream: ai.stream, model: () => 'keo-fast', pcContext: () => null, askPc: null, search: async () => { throw new Error('You’ve used today’s web search allowance in the Free plan.'); } });
+    const r = await engine.reply([{ id: 'm1', conversationId: 'c', role: 'user', content: 'visa fee?', status: 'complete', createdAt: '', meta: {} }], () => undefined, new AbortController().signal);
+    expect(r.text).toBe('Check the embassy site for the current fee.');
+    expect(r.sources).toBeUndefined();
+    const tool = (ai.bodies[1]!.messages as Array<{ role: string; content: string }>).find((m) => m.role === 'tool')!.content;
+    expect(tool).toContain('web search allowance');
+  });
+
+  it('spoken replies stay short but get no buttons; the guide asks for real steps', () => {
+    const now = new Date('2026-12-11T10:00:00Z');
+    expect(systemPrompt(null, now, true)).toContain('Short is not shallow');
+    expect(systemPrompt(null, now, false, { search: true })).toContain('numbered steps');
+    expect(systemPrompt(null, now, false)).toContain('Today is 2026-12-11');
+    expect(readNextStep('{"options":[]}')).toBeNull();
+    expect(readNextStep('not json')).toBeNull();
+  });
+});
+
+describe('Phone chats and PC chats', () => {
+  it('splits chats by where they were started: the phone marks its own messages', async () => {
+    const store = new MemoryChatStore();
+    const at = '2026-12-11T10:00:00.000Z';
+    await store.saveConversation({ id: 'p1', title: 'Scholarship', projectId: null, createdAt: at, updatedAt: at });
+    await store.saveMessage({ id: 'a', conversationId: 'p1', role: 'user', content: 'Help me apply', status: 'complete', createdAt: at, meta: { from: 'phone' } });
+    await store.saveMessage({ id: 'b', conversationId: 'p1', role: 'assistant', content: '**Start** with CSC', status: 'complete', createdAt: '2026-12-11T10:00:01.000Z', meta: { from: 'phone' } });
+    await store.saveConversation({ id: 'c1', title: 'Portfolio website', projectId: null, createdAt: at, updatedAt: '2026-12-11T09:00:00.000Z' }, { fromSync: true });
+    await store.saveMessage({ id: 'c', conversationId: 'c1', role: 'user', content: 'Build my site', status: 'complete', createdAt: at, meta: { synced: true } }, { fromSync: true });
+    await store.saveConversation({ id: 'n1', title: 'New', projectId: null, createdAt: at, updatedAt: '2026-12-11T08:00:00.000Z' });
+    const s = await store.summaries();
+    expect(s.map((x) => [x.id, x.origin, x.preview])).toEqual([
+      ['p1', 'phone', 'Start with CSC'],
+      ['c1', 'pc', 'Build my site'],
+      ['n1', 'phone', ''],
+    ]);
+  });
+
+  it('the PC keeps a chat id another device chose, but never reuses one or takes a strange one', () => {
+    const db = openDatabase(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'keo-conv-')), 'k.db'));
+    const repo = new ConversationRepo(db);
+    expect(repo.create('Poster', null, 'phonechosen123').id).toBe('phonechosen123');
+    expect(repo.create('Again', null, 'phonechosen123').id).not.toBe('phonechosen123');
+    expect(repo.create('Odd', null, '../../x').id).not.toBe('../../x');
   });
 });

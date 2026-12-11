@@ -60,7 +60,7 @@ export interface RemoteLinkDeps {
     cancel(conversationId: string): boolean;
     activeConversations(): string[];
   };
-  conversations: { get(id: string): Conversation | null; create(title: string, projectId?: string | null): Conversation };
+  conversations: { get(id: string): Conversation | null; create(title: string, projectId?: string | null, withId?: string): Conversation };
   tasks: {
     list(): Task[];
     get(id: string): Task | null;
@@ -515,7 +515,9 @@ export class RemoteLink {
     this.d.log.info('remote.command', { kind: c.kind, commandId: c.commandId });
     try {
       if (c.kind === 'ask') {
-        const conv = (c.conversationId && this.d.conversations.get(c.conversationId)) || this.d.conversations.create('From your phone', c.projectId);
+        // A new chat the phone started on this PC keeps the id the phone chose (the phone opens it straight away).
+        const title = (c.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 48) || 'From your phone';
+        const conv = (c.conversationId && this.d.conversations.get(c.conversationId)) || this.d.conversations.create(title, c.projectId, c.conversationId ?? undefined);
         // Exactly as if typed on this PC: the same agent, tools and approvals.
         const r = this.d.agent.send(conv.id, c.text ?? '');
         update('accepted', null);

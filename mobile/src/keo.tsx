@@ -9,7 +9,8 @@ import { KeoAuth, type Session } from './lib/auth';
 import { RemoteClient, type RemoteView, type WsLike } from './lib/remoteClient';
 import { EMPTY_SNAPSHOT, primaryPc } from './lib/remoteState';
 import { ChatController } from './lib/chatController';
-import { ChatEngine, describePc } from './lib/chatEngine';
+import { ChatEngine, describePc, pickModel } from './lib/chatEngine';
+import { CloudTools } from './lib/cloudTools';
 import type { ChatStore } from './lib/chatStore';
 import { PhoneSync } from './lib/phoneSync';
 import { VoiceApi } from './lib/voice';
@@ -35,6 +36,7 @@ export interface ChatServices {
   sync: PhoneSync;
   voice: VoiceApi;
   create: CreateApi;
+  cloud: CloudTools;
 }
 
 interface KeoState {
@@ -119,11 +121,16 @@ export function KeoProvider({ children }: { children: ReactNode }) {
     void openChatStore(session.userId).then((store) => {
       if (gone) return;
       const sync = new PhoneSync({ store, fetch: (u, i) => fetch(u, i), gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), pulled: bump });
+      const cloud = new CloudTools({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) });
+      void cloud.refresh();
       const engine = new ChatEngine({
         gatewayUrl: KEO_CLOUD.gatewayUrl,
         token: () => auth.token(),
         stream: streamPost,
-        model: () => 'keo-fast',
+        // The plan decides the models (Keo Cloud enforces it): Keo Strong for real questions when included.
+        model: (turn) => pickModel(cloud.allowedModels(), turn),
+        search: (query, signal) => cloud.search(query, signal),
+        replyStyle: async () => { const v = await store.getMeta("pref.replyStyle"); return v === "short" || v === "detailed" ? v : "auto"; },
         pcContext: () => describePc(remoteRef.current.snapshot, primaryPc(remoteRef.current.snapshot)?.id ?? null),
         askPc: async (request) => {
           const pc = primaryPc(remoteRef.current.snapshot);
@@ -135,7 +142,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
         },
       });
       const controller = new ChatController({ store, engine, changed: bump, synced: () => void sync.sync().then(bump), loadImage: imageDataUrl });
-      const services = { store, controller, sync, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
+      const services = { store, controller, sync, cloud, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
       chatRef.current = services;
       setChat(services);
       void sync.sync().then(bump);
