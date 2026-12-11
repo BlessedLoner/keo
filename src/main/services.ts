@@ -574,7 +574,11 @@ export class Services {
         };
       },
       idleMs: async () => (await this.desktop.backend.userActivity()).idleMs,
-      stopAll: () => void this.stopAll(),
+      keoInputAt: () => {
+        const b = this.desktop.backend as { keoInputAt?: () => number };
+        return b.keoInputAt ? b.keoInputAt() : 0;
+      },
+      stopAll: (reason) => void this.stopAll(reason),
       log: this.log,
     });
     this.vision = new VisionService(this.observations, this.desktop, d.captureSource, d.imageTools, this.providers, d.profile.observationsDir, this.log);
@@ -1279,6 +1283,7 @@ export class Services {
         openPath: d.openPath ?? (async () => false),
         created: new CreatedFiles(path.join(d.profile.userData, 'created-files.json')),
         backupRoot: () => path.join(d.profile.userData, 'created-backups'),
+        ...(d.renderReport ? { renderPdf: (html: string) => d.renderReport!(html, 'pdf') } : {}),
       }),
       ...pictureCapabilities({
         studio: this.pictures,
@@ -1524,6 +1529,8 @@ export class Services {
     });
     this.tasks.onActivity((a) => {
       if (a.phase === 'executing' && WORKS_ON_SCREEN.test(a.capabilityId)) this.glowFor(20_000);
+      // Input during Keo's own screen step (its clicks, focus changes, checks) is Keo's, not the user's.
+      if (a.phase === 'done' && WORKS_ON_SCREEN.test(a.capabilityId)) this.control.stepEnded();
       const step = this.taskRepo.stepById(a.stepId);
       const app = (step?.input as { target?: { processName?: string } } | null)?.target?.processName ?? null;
       this.presence.stepActivity(a, app);
@@ -1764,10 +1771,11 @@ export class Services {
     if (st.speak) this.push('presence:command', { type: 'announce', text });
   }
 
-  stopAll(): { cancelledTurns: number; cancelledTasks: number; revokedGrants: number } {
+  stopAll(reason?: 'user_took_over'): { cancelledTurns: number; cancelledTasks: number; revokedGrants: number } {
     this.control.end('stopped');
     let cancelledTurns = 0;
-    for (const id of this.agent.activeConversations()) if (this.agent.cancel(id)) cancelledTurns++;
+    const note = reason === 'user_took_over' ? 'Keo stopped because the mouse or keyboard was used while it was working, and handed the computer back. Nothing more was done. Say “continue” to carry on from here.' : undefined;
+    for (const id of this.agent.activeConversations()) if (this.agent.cancel(id, note)) cancelledTurns++;
     let cancelledTasks = 0;
     for (const t of this.tasks.list(200)) {
       if (['awaiting_authorization', 'ready', 'running', 'waiting_dependency'].includes(t.state)) {

@@ -39,7 +39,7 @@ export function writeAtomic(target: string, data: Buffer | string): void {
   }
 }
 
-export type CreatedKind = 'document' | 'presentation' | 'spreadsheet' | 'web_app' | 'model_3d';
+export type CreatedKind = 'document' | 'presentation' | 'spreadsheet' | 'web_app' | 'model_3d' | 'pdf';
 
 export interface CreatedFile {
   path: string;

@@ -433,7 +433,7 @@ describe('tool schemas', () => {
   it('are plain JSON schemas every provider accepts (no recursive $ref)', () => {
     setup();
     const specs = h.services.registry.toolSpecs().filter((t) => t.name.startsWith('create__'));
-    expect(specs.map((t) => t.name).sort()).toEqual(['create__document', 'create__get_spec', 'create__model', 'create__open', 'create__presentation', 'create__recent', 'create__spreadsheet', 'create__web_app']);
+    expect(specs.map((t) => t.name).sort()).toEqual(['create__document', 'create__get_spec', 'create__model', 'create__open', 'create__pdf', 'create__presentation', 'create__recent', 'create__spreadsheet', 'create__web_app']);
     for (const t of specs) {
       const text = JSON.stringify(t.inputSchema);
       expect(text).not.toContain('$ref');

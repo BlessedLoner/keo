@@ -203,6 +203,9 @@ export function waitForStart(ready: Promise<void>, ms = HELPER_START_WAIT_MS): P
   });
 }
 
+/** Helper commands that send mouse or keyboard input (or may, to bring a window to the front). */
+const INPUT_COMMANDS = new Set(['focus', 'move', 'type', 'paste', 'click_screen', 'draw', 'hold', 'wheel', 'keys', 'click', 'wheel_at', 'click_at', 'uia_act', 'uia3_act', 'file_dialog_open', 'file_dialog_cancel']);
+
 export class Win32Backend implements DesktopBackend {
   private proc: ChildProcessWithoutNullStreams | null = null;
   private ready: Promise<void> | null = null;
@@ -320,7 +323,16 @@ export class Win32Backend implements DesktopBackend {
     };
     const next = this.queue.then(run, run);
     this.queue = next.catch(() => undefined);
+    // Keo's own mouse and keyboard input (including the ALT tap that brings a window to the front):
+    // remembered so it is never taken for the user taking over.
+    if (INPUT_COMMANDS.has(cmd)) void next.finally(() => (this.lastInputAt = Date.now())).catch(() => undefined);
     return next;
+  }
+
+  /** When Keo itself last sent mouse or keyboard input through the helper (0 = never). */
+  lastInputAt = 0;
+  keoInputAt(): number {
+    return Math.max(this.lastInputAt, this.modernProc?.lastInputAt ?? 0);
   }
 
   async list(): Promise<RawWindow[]> {

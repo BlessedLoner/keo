@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { docToHtml } from '../create/docHtml';
 import { buildDocx, type LoadedImage } from '../create/docx';
 import { pageProblems, withPolicy } from '../create/html';
 import { imageInfo } from '../create/images';
@@ -29,6 +30,8 @@ export interface CreateDeps {
   created: CreatedFiles;
   /** Where the old version goes when the user approves replacing a file. */
   backupRoot(): string;
+  /** Prints a self-contained HTML page to a PDF (in the Keo app). */
+  renderPdf?(html: string): Promise<Buffer>;
 }
 
 const fail = (code: string, message: string) => new CapabilityError(code, message, { dispatched: 'no' });
@@ -47,8 +50,8 @@ const isInside = (p: string, dir: string) => {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
 
-const EXT: Record<CreatedKind, string> = { document: '.docx', presentation: '.pptx', spreadsheet: '.xlsx', web_app: '.html', model_3d: '.stl' };
-const NOUN: Record<CreatedKind, string> = { document: 'Word document', presentation: 'PowerPoint deck', spreadsheet: 'Excel workbook', web_app: 'web page', model_3d: '3D model (STL)' };
+const EXT: Record<CreatedKind, string> = { document: '.docx', presentation: '.pptx', spreadsheet: '.xlsx', web_app: '.html', model_3d: '.stl', pdf: '.pdf' };
+const NOUN: Record<CreatedKind, string> = { document: 'Word document', presentation: 'PowerPoint deck', spreadsheet: 'Excel workbook', web_app: 'web page', model_3d: '3D model (STL)', pdf: 'PDF' };
 const IMAGE_EXT = /\.(png|jpe?g|gif)$/i;
 /** Specs larger than this are not kept for later edits (the file itself is still made). */
 const MAX_KEPT_SPEC = 2_000_000;
@@ -227,6 +230,24 @@ export function createCapabilities(d: CreateDeps): AnyCapability[] {
     }),
   });
 
+  const pdf = maker<DocSpec>({
+    id: 'create.pdf',
+    kind: 'pdf',
+    title: 'Make a PDF',
+    description:
+      'Make a real PDF file (A4): a letter, report, notes, invoice, CV, or an existing file turned into a PDF (read the file first with files__read and put its full content in the blocks, nothing left out). Same blocks as a Word document: headings, paragraphs (**bold**, *italic*), lists, tables, page breaks and pictures from full paths.',
+    spec: DocSpec,
+    titleOf: (s) => s.title,
+    images: (s) => s.blocks.flatMap((b) => (b.type === 'image' ? [b.path] : [])),
+    consequences: (s) => [`A PDF with ${s.blocks.length} blocks.`],
+    build: async (s, images) => {
+      if (!d.renderPdf) throw fail('unavailable', 'PDFs can be made only in the Keo app.');
+      const data = await d.renderPdf(docToHtml(s, images));
+      if (data.length < 500 || data.subarray(0, 5).toString('latin1') !== '%PDF-') throw fail('build_failed', 'The PDF did not come out right. Nothing was saved.');
+      return { data, details: { blocks: s.blocks.length, pictures: images.size } };
+    },
+  });
+
   const presentation = maker<DeckSpec>({
     id: 'create.presentation',
     kind: 'presentation',
@@ -344,7 +365,7 @@ export function createCapabilities(d: CreateDeps): AnyCapability[] {
     version: '1.0.0',
     title: 'Files Keo made',
     description: 'List the documents, decks, workbooks, web pages and 3D models Keo made recently (newest first), with their paths — to open, change or regenerate one (“the presentation you made yesterday”).',
-    input: z.object({ kind: z.enum(['document', 'presentation', 'spreadsheet', 'web_app', 'model_3d']).optional(), limit: z.number().int().min(1).max(50).default(15) }).strict(),
+    input: z.object({ kind: z.enum(['document', 'presentation', 'spreadsheet', 'web_app', 'model_3d', 'pdf']).optional(), limit: z.number().int().min(1).max(50).default(15) }).strict(),
     output: z.object({ files: z.array(z.object({ path: z.string(), kind: z.string(), title: z.string(), createdAt: z.string(), exists: z.boolean() })) }),
     risk: 'low',
     approval: 'never',
@@ -401,5 +422,5 @@ export function createCapabilities(d: CreateDeps): AnyCapability[] {
     },
   });
 
-  return [document, presentation, spreadsheet, webApp, model3d, open, recent, getSpec];
+  return [document, pdf, presentation, spreadsheet, webApp, model3d, open, recent, getSpec];
 }

@@ -22,7 +22,7 @@ import { asksForOtherLanguage, clearlyNotEnglish, REWRITE_IN_ENGLISH } from './l
 import { breaksChain, CHECK_FIRST, isTransient, recoverHint, SKIPPED_NOTE } from './recovery';
 import { chooseRoute, needsPlan, type RouteDecision } from './routing';
 import { turnEnding } from './ending';
-import { carryPlan, compactTurn, shrinkOldCalls, describeProblems, finishIssues, finishNote, parsePlan, planContext, PLAN_TOOL, PLAN_TOOL_SPEC, RepeatGuard, type Problem } from './workPlan';
+import { carryPlan, compactTurn, shrinkOldCalls, describeProblems, deadEndReply, DEAD_END_NOTE, finishIssues, finishNote, parsePlan, planContext, PLAN_TOOL, PLAN_TOOL_SPEC, RepeatGuard, type Problem } from './workPlan';
 
 export interface PendingQuestion {
   capabilityId: string;
@@ -106,6 +106,8 @@ interface ActiveTurn {
   taskIds: string[];
   /** Builds whose files this turn changed (the builder's finish check looks at them). */
   builds?: Set<string>;
+  /** Why it was stopped, when not by the user's Stop (said in the reply). */
+  stopNote?: string;
 }
 
 export class AgentService {
@@ -371,9 +373,10 @@ export class AgentService {
     return this.runTurn(conversationId, (msgs[lastUserIdx] as Message).id);
   }
 
-  cancel(conversationId: string): boolean {
+  cancel(conversationId: string, note?: string): boolean {
     const t = this.active.get(conversationId);
     if (!t) return false;
+    if (note) t.stopNote = note;
     t.controller.abort();
     return true;
   }
@@ -685,6 +688,7 @@ export class AgentService {
       let usageIn = 0;
       let claimNudged = false;
       let finishNudged = false;
+      let deadEndNudged = false;
       let buildNudges = 0;
       let cutRetries = 0;
       // What worked earlier in this conversation: a reply that sums it up is not making anything up.
@@ -894,6 +898,17 @@ export class AgentService {
             if (text && !text.endsWith('\n')) note('\n\n');
             messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '(no text)' }], native: result.native });
             messages.push({ role: 'user', content: [{ type: 'text', text: finishNote(issue) }] });
+            phase('thinking');
+            continue;
+          }
+          // A dead end ("sign in first") with no other way offered: Keo looks for one that works now.
+          const choices = (meta.tools ?? []).some((t) => t.capabilityId === 'keo.next_step');
+          if (!issue && !deadEndNudged && tools.length && deadEndReply(result.text, choices) && used + 1 < roundLimit()) {
+            deadEndNudged = true;
+            this.log.warn('agent.dead_end_checked', {}, correlationId);
+            if (text && !text.endsWith('\n')) note('\n\n');
+            messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '(no text)' }], native: result.native });
+            messages.push({ role: 'user', content: [{ type: 'text', text: DEAD_END_NOTE }] });
             phase('thinking');
             continue;
           }
@@ -1156,6 +1171,12 @@ export class AgentService {
             : new ProviderError('unknown', `Unexpected error: ${errorMessage(err)}`);
       if (pe.kind === 'cancelled' || signal.aborted) {
         finalStatus = 'cancelled';
+        if (turn.stopNote) {
+          // Stopped for a reason the user did not see happen: say it, and how to carry on.
+          const n = `${text ? '\n\n' : ''}_${turn.stopNote}_`;
+          text += n;
+          this.emit({ type: 'text_delta', conversationId, messageId: assistant.id, delta: n });
+        }
       } else if (pe.paused) {
         // The Keo AI allowance ran out mid-task: a pause, not a failure. Everything done so far stays;
         // the task carries on when the allowance resets (or now, on another model the user picks).

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -41,6 +42,7 @@ const Action = z.discriminatedUnion('op', [
   z.object({ op: z.literal('duplicate'), path: Path }).strict(),
   z.object({ op: z.literal('delete'), path: Path }).strict(),
   z.object({ op: z.literal('sort'), folder: Path, by: z.enum(['type', 'month']).default('type') }).strict(),
+  z.object({ op: z.literal('zip'), path: Path.describe('The file or folder to put in a .zip'), to: Path.describe('The folder the .zip goes into (e.g. "Desktop")'), name: z.string().trim().min(1).max(120).optional().describe('Name of the .zip (default: the item\'s name)') }).strict(),
 ]);
 type Action = z.infer<typeof Action>;
 
@@ -155,14 +157,16 @@ export function manageFileCapabilities(d: ManageFilesDeps): AnyCapability[] {
               ? `duplicate ${a.path}`
               : a.op === 'delete'
                 ? `send ${a.path} to the Recycle Bin`
-                : `sort ${a.folder} into folders by ${a.by}`;
+                : a.op === 'zip'
+                  ? `put ${a.path} in a zip in ${a.to}`
+                  : `sort ${a.folder} into folders by ${a.by}`;
 
   const manage = defineCapability({
     id: 'files.manage',
     version: '1.0.0',
     title: 'Work with files and folders',
     description:
-      'Make folders, rename, copy, move, duplicate, send to the Recycle Bin, and sort a folder into subfolders (this MOVES its files into new folders — it is never the way to change how a folder is shown or ordered in File Explorer; sorting the view by date or name is done on the screen) by type (Images, Videos, Music, Documents, Archives, Installers, Other) or by month — up to 50 actions in ONE call, done directly and exactly (never on the screen in File Explorer). Paths: full paths, or a known folder followed by the rest: "Documents/New Keo Test", "Downloads/report.pdf", "Pictures". copy and move put the item INTO the "to" folder (made if missing). Nothing is ever overwritten: a name already taken becomes "name (2)". Use files__search first to find a file the user describes. Every call can be undone with files__undo. Use this for any request about organising, creating, renaming or moving files and folders; show the result with files__reveal if the user wants to see it.',
+      'Make folders, rename, copy, move, duplicate, zip (a file or folder into a .zip, e.g. on the Desktop), send to the Recycle Bin, and sort a folder into subfolders (this MOVES its files into new folders — it is never the way to change how a folder is shown or ordered in File Explorer; sorting the view by date or name is done on the screen) by type (Images, Videos, Music, Documents, Archives, Installers, Other) or by month — up to 50 actions in ONE call, done directly and exactly (never on the screen in File Explorer). Paths: full paths, or a known folder followed by the rest: "Documents/New Keo Test", "Downloads/report.pdf", "Pictures". copy and move put the item INTO the "to" folder (made if missing). Nothing is ever overwritten: a name already taken becomes "name (2)". Use files__search first to find a file the user describes. Every call can be undone with files__undo. Use this for any request about organising, creating, renaming or moving files and folders; show the result with files__reveal if the user wants to see it.',
     input: z.object({ actions: z.array(Action).min(1).max(50) }).strict(),
     output: z.object({ done: z.array(z.string()), failed: z.array(z.string()), undo: z.string() }),
     risk: 'medium',
@@ -244,6 +248,19 @@ export function manageFileCapabilities(d: ManageFilesDeps): AnyCapability[] {
               undo.push({ kind: 'remove_created', from: to, to: '' });
               done.push(`${a.op === 'copy' ? 'copied' : 'duplicated'} ${from} as ${to}`);
             }
+          } else if (a.op === 'zip') {
+            const from = resolve(a.path);
+            guard(from, 'The item');
+            if (!fs.existsSync(from)) throw new Error(`${from} does not exist`);
+            const dir = resolve(a.to);
+            guard(dir, 'The destination');
+            fs.mkdirSync(dir, { recursive: true });
+            const base = (a.name ?? path.basename(from)).replace(/\.zip$/i, '').replace(/[<>:"/\\|?*]+/g, ' ').trim() || 'Archive';
+            const to = free(path.join(dir, `${base}.zip`));
+            await zipItem(from, to);
+            if (!fs.existsSync(to) || fs.statSync(to).size < 22) throw new Error(`the zip of ${from} was not made`);
+            undo.push({ kind: 'remove_created', from: to, to: '' });
+            done.push(`zipped ${from} as ${to} (${Math.max(1, Math.round(fs.statSync(to).size / 1024))} KB)`);
           } else if (a.op === 'delete') {
             const p = resolve(a.path);
             guard(p, 'The item');
@@ -349,4 +366,17 @@ export function manageFileCapabilities(d: ManageFilesDeps): AnyCapability[] {
   });
 
   return [manage, undo];
+}
+
+/** Puts a file or folder in a .zip with Windows' own tar (bsdtar, built into Windows 10 and 11). */
+function zipItem(from: string, to: string): Promise<void> {
+  return new Promise((ok, fail) => {
+    const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+    execFile(fs.existsSync(tar) ? tar : 'tar', ['-a', '-c', '-f', to, '-C', path.dirname(from), path.basename(from)], { timeout: 5 * 60_000, windowsHide: true }, (e, _out, err) => {
+      if (e) {
+        fs.rmSync(to, { force: true });
+        fail(new Error(`zipping failed: ${String(err || e.message).trim().slice(0, 200)}`));
+      } else ok();
+    });
+  });
 }

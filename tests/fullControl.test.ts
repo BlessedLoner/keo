@@ -339,6 +339,25 @@ describe('Full control', () => {
     await new Promise((r) => setTimeout(r, 120)); // the rest of Keo stops too
   });
 
+  it('input during Keo’s own screen step is Keo’s; input after the step ended is the user taking over', async () => {
+    let idle = 0;
+    const stops: unknown[] = [];
+    const s = new ControlSession({ ui: () => null, idleMs: async () => idle, stopAll: (r) => stops.push(r), log: { info: () => undefined }, settleMs: 0, keoInputAt: () => 0 });
+    const signal = new AbortController().signal;
+    (await s.begin(signal, {}))(); // Keo clicks
+    await new Promise((r) => setTimeout(r, 60));
+    s.stepEnded(); // …its step went on (a check, a focus change) and then finished
+    idle = 30; // the input came during that step, before it ended
+    (await s.begin(signal, {}))();
+    expect(s.isActive()).toBe(true);
+    await new Promise((r) => setTimeout(r, 500));
+    idle = 10; // now someone moved the mouse after the step
+    await expect(s.begin(signal, {})).rejects.toMatchObject({ code: 'cancelled' });
+    expect(s.isActive()).toBe(false);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(stops).toEqual(['user_took_over']);
+  });
+
   it('turning it off ends control at once; the banner window can only press Stop', () => {
     const s = new ControlSession({ ui: () => null, idleMs: async () => 0, stopAll: () => undefined, log: { info: () => undefined }, settleMs: 0 });
     void s.enter();

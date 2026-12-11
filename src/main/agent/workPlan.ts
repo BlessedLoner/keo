@@ -308,3 +308,19 @@ export function finishNote(issue: FinishIssue): string {
   if (issue.unproven.length) parts.push(`these steps are marked done but nothing says what showed it: ${issue.unproven.map((s) => `"${s.title}" (done when: ${s.doneWhen})`).join(', ')} — check each one now and record what you saw in its note, or mark it failed`);
   return `[Keo application note — not typed by the user] Before you finish: ${parts.join(', and ')}. Do not call the work done. Either continue (try a different tool or input for what failed, or re-check the result), or tell the user plainly what was done, what was verified, and what is still open, and update ${PLAN_TOOL} so no step is left pending.`;
 }
+
+/**
+ * A reply that ends at something only the user can do (sign in, install, subscribe…) and offers no
+ * other way. Not when the user is offered a choice, or the reply already names another way.
+ */
+export function deadEndReply(text: string, offeredChoices: boolean): boolean {
+  if (offeredChoices) return false;
+  const t = text.toLowerCase();
+  const blocked = /\b(sign(ed)?[ -]?in|log(ged)?[ -]?in|signed out|logged out|not signed|install(ed)?|subscri(be|ption)|premium|paywall|account)\b/.test(t) && /\b(need|needs|required|requires|disabled|can['’]?t|cannot|unable|not available|isn['’]?t available|won['’]?t|only|first|until|once you|blocked)\b/.test(t);
+  if (!blocked) return false;
+  const offersOther = /\b(instead|alternatively|another way|other way|or i can|i can also|would you like me to|want me to|shall i|should i)\b/.test(t);
+  return !offersOther;
+}
+
+export const DEAD_END_NOTE =
+  '[Keo application note — not typed by the user] Your reply stops at something only the user can do (signing in, installing, subscribing) and offers nothing else. Before you finish: find the nearest way that works right now without it (music → YouTube or another free player; a missing app → its web version or a file Keo can make; a page behind a login → a public source) and either do it now if the request clearly allows it, or offer it with keo__next_step (one button for the other way, one for the user doing the blocked step) so the user picks with one tap. Keep the reply short.';

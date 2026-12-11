@@ -20,8 +20,10 @@ export interface ControlSessionDeps {
   ui: () => ControlUi | null;
   /** Time since the last keyboard/mouse input (Keo's own included). */
   idleMs(): Promise<number>;
+  /** When Keo itself last sent mouse or keyboard input (focusing a window taps ALT, for one). */
+  keoInputAt?(): number;
   /** Stops everything (turns, tasks, jobs). */
-  stopAll(): void;
+  stopAll(reason?: 'user_took_over'): void;
   log: { info(event: string, data?: Record<string, unknown>): void };
   /** Seconds without a Keo action before control is handed back. */
   idleEndMs?: number;
@@ -73,14 +75,15 @@ export class ControlSession {
     await this.enter();
     if (wasActive && this.lastActionEnd && !opts.userApproved) {
       const idle = await this.d.idleMs().catch(() => Number.POSITIVE_INFINITY);
-      const sinceKeo = Date.now() - this.lastActionEnd;
+      const sinceKeo = Date.now() - Math.max(this.lastActionEnd, this.d.keoInputAt?.() ?? 0);
       // Input newer than Keo's own last action came from the user.
       if (idle + 400 < sinceKeo) {
+        this.d.log.info('fullcontrol.took_over', { idleMs: Math.round(idle), sinceKeoMs: sinceKeo });
         this.end('user_took_over');
         // Everything else stops right after this action is recorded as not done (nothing was sent).
         setTimeout(() => {
           try {
-            this.d.stopAll();
+            this.d.stopAll('user_took_over');
           } catch {
             /* Keo is shutting down */
           }
@@ -102,6 +105,11 @@ export class ControlSession {
       this.lastActionEnd = Date.now();
       this.armIdle();
     };
+  }
+
+  /** A whole screen step finished: whatever input happened during it was Keo's own. */
+  stepEnded(): void {
+    if (this.active && this.lastActionEnd) this.lastActionEnd = Date.now();
   }
 
   /** A new request from the user (typed or said): their typing in Keo is not taking over. */

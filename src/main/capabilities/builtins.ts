@@ -1,4 +1,5 @@
 import { launchByAppId } from '../desktop/appDiscovery';
+import { readPcStatus } from '../system/pcStatus';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -990,7 +991,41 @@ export function builtinCapabilities(d: CapabilityDeps): AnyCapability[] {
     },
   });
 
+  const pcStatus = defineCapability({
+    id: 'system.status',
+    category: 'context',
+    version: '1.0.0',
+    title: 'How the PC is doing',
+    description:
+      'Read how this PC is doing, straight from Windows (no screen, nothing changed, about a second): memory used and the programs using the most memory, how busy the processor is, free disk space, the Wi-Fi network and signal, whether the internet works, and how long since a restart. Use it for "my PC is slow", "what is using my memory", "which Wi-Fi am I on", "is my internet working", "how much space is left" — instead of opening Task Manager or Settings. Then explain in plain words and suggest what to close or do.',
+    input: z.object({}).strict(),
+    output: z.object({
+      memory: z.object({ totalGb: z.number(), usedGb: z.number(), usedPercent: z.number() }),
+      topApps: z.array(z.object({ name: z.string(), memoryMb: z.number(), processes: z.number() })),
+      cpuPercent: z.number().nullable(),
+      disks: z.array(z.object({ drive: z.string(), freeGb: z.number(), totalGb: z.number() })),
+      wifi: z.object({ connected: z.boolean(), network: z.string().nullable(), signalPercent: z.number().nullable() }).nullable(),
+      internet: z.object({ working: z.boolean(), ms: z.number().nullable() }),
+      uptimeHours: z.number(),
+    }),
+    risk: 'read',
+    approval: 'never',
+    permissions: [],
+    consequential: false,
+    idempotent: true,
+    timeoutMs: 15000,
+    maxAttempts: 1,
+    modelVisible: true,
+    verificationPolicy: 'Read from Windows (tasklist, netsh, the disks) and one small internet check.',
+    preview: () => ({ summary: 'Check how the PC is doing', target: null, consequences: ['Reads memory, programs, disk space and the network; nothing is changed.'], dataExport: null }),
+    auditView: () => ({}),
+    async execute() {
+      return readPcStatus();
+    },
+  });
+
   return [
+    pcStatus,
     memorySearch,
     memoryPropose,
     webSearch,

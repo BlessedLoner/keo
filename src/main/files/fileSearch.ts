@@ -241,7 +241,8 @@ export class FileSearch {
         if (!isDir && !e.isFile()) continue;
         const lower = e.name.toLowerCase();
         if (words.length && !words.every((w) => lower.includes(w))) continue;
-        if (!words.length && q.kind === 'any' && !since) continue;
+        // No words, kind or date: only a folder ("the biggest files in Downloads") lists everything in it.
+        if (!words.length && q.kind === 'any' && !since && !q.folder) continue;
         let st: fs.Stats;
         try {
           st = await fs.promises.stat(full);

@@ -90,3 +90,21 @@ describe('working with files and folders', () => {
     await expect(run([{ op: 'make_folder', path: 'relative/thing' }])).rejects.toThrow(/not a full path or a known folder/);
   });
 });
+
+describe('zipping', () => {
+  it.skipIf(process.platform !== 'win32')('puts a folder in a .zip on the Desktop, never over an existing zip, and undo removes it', async () => {
+    const { known, run, undo } = setup();
+    const folder = path.join(known.documents, 'Keo Round');
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'budget.txt'), 'Rent 150000\n');
+    fs.writeFileSync(path.join(known.desktop, 'Keo Round.zip'), 'an older zip');
+    const r = await run([{ op: 'zip', path: 'Documents/Keo Round', to: 'Desktop' }]);
+    expect(r.failed).toEqual([]);
+    const zip = path.join(known.desktop, 'Keo Round (2).zip');
+    expect(fs.readFileSync(zip).subarray(0, 2).toString('latin1')).toBe('PK');
+    expect(fs.readFileSync(path.join(known.desktop, 'Keo Round.zip'), 'utf8')).toBe('an older zip');
+    expect(fs.existsSync(path.join(folder, 'budget.txt'))).toBe(true); // the original stays
+    await undo.execute(undo.input.parse({}) as never, ctx);
+    expect(fs.existsSync(zip)).toBe(false);
+  });
+});
