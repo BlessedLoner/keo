@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { headerMatches, holdsText, normName, sameChat, type WaMessage } from '../desktop/whatsapp';
+import { headerMatches, holdsText, normName, sameChat, similarNames, type WaMessage } from '../desktop/whatsapp';
 import { KeoError } from '../util/errors';
 
 /**
@@ -17,7 +17,8 @@ export interface ChatBackground {
   /** The open chat: its name and the latest messages (oldest first); `group` when the app says it is a group. */
   read(): Promise<{ header: string | null; messages: WaMessage[]; group?: boolean }>;
   /** Sends a message in the open chat (which must be `contact`) and checks it appears. */
-  send(contact: string, text: string, signal?: AbortSignal): Promise<{ appears: boolean }>;
+  /** `draftKept`: unsent text that was already in the box — moved aside, the message sent, then put back. */
+  send(contact: string, text: string, signal?: AbortSignal): Promise<{ appears: boolean; draftKept?: string }>;
   /** Private chats with unread messages, from the chat list (for answer-everyone). */
   unread(): Promise<Array<{ title: string; count: number }>>;
   /**
@@ -112,7 +113,7 @@ export interface WebChatSite {
    * and times) — used before the page's look, which changes. Each script returns null when the
    * data is not there (then the page is read instead).
    */
-  store?: { chats: string; open: (id: string) => string; read: string; openNumber?: (digits: string) => string };
+  store?: { chats: string; open: (id: string) => string; read: string; openNumber?: (digits: string) => string; contacts?: string };
   /** Where things are for files and status (WhatsApp): (label) → the centre of a visible button/item with that label or text, or null. */
   find?: (label: string) => string;
   /** The caption box of the picture/document preview. */
@@ -195,6 +196,21 @@ const WA_OPEN_NUMBER = (digits: string) => `(async () => {
   await Cmd.openChatBottom({ chat });
   return true;
 })()`;
+/** The account's saved contacts (people only), including ones with no chat yet: the saved name, their own WhatsApp name, and the number. */
+const WA_CONTACTS = `(() => {
+  let C;
+  try { C = window.require('WAWebContactCollection').ContactCollection; } catch (e) { return null; }
+  if (!C) return null;
+  const out = [];
+  for (const c of C.getModelsArray()) {
+    const id = c.id && c.id._serialized;
+    if (!id || !/@c\\.us$/.test(id)) continue;
+    const names = [c.name, c.formattedName, c.pushname, c.verifiedName, c.shortName].map((x) => String(x || '').trim()).filter(Boolean);
+    if (!names.length) continue;
+    out.push({ names: [...new Set(names)], number: id.split('@')[0], saved: !!c.isMyContact });
+  }
+  return out.slice(0, 5000);
+})()`;
 const WA_READ = `(() => {
   let Chat;
   try { Chat = window.require('WAWebChatCollection').ChatCollection; } catch (e) { return null; }
@@ -228,7 +244,7 @@ const WA_FIND = (label: string) => `(() => {
 })()`;
 
 export const WHATSAPP_SITE: WebChatSite = {
-  store: { chats: WA_CHATS, open: WA_OPEN, read: WA_READ, openNumber: WA_OPEN_NUMBER },
+  store: { chats: WA_CHATS, open: WA_OPEN, read: WA_READ, openNumber: WA_OPEN_NUMBER, contacts: WA_CONTACTS },
   find: WA_FIND,
   caption: center('div[contenteditable="true"][aria-label="Add a caption"]'),
   previewSend: `(() => {
@@ -507,6 +523,9 @@ export class WebChat implements ChatBackground {
     return this.d.browser.evaluate<{ ready: boolean; qr: boolean }>(this.site.state).catch(() => ({ ready: false, qr: false }));
   }
 
+  /** Names close to the last one that could not be found exactly (offered back as "did you mean"). */
+  private lastNear: string[] = [];
+
   /** Runs one of the app's own-data scripts; null when it cannot (then the page is read instead). */
   private async fromStore<T>(script: string | undefined): Promise<T | null> {
     if (!script || !this.d.browser.evaluatePage) return null;
@@ -649,12 +668,30 @@ export class WebChat implements ChatBackground {
         }
         // A phone number that is not in the list yet: start the chat with it.
         const digits = contact.replace(/[\s()+-]/g, '');
-        if (!hit && /^\d{7,15}$/.test(digits) && this.site.store?.openNumber && (await this.fromStore<boolean>(this.site.store.openNumber(digits)))) {
+        const openNumber = async (n: string) => {
+          if (!this.site.store?.openNumber || !(await this.fromStore<boolean>(this.site.store.openNumber(n)))) return null;
           for (let k = 0; k < 20; k++) {
             const r = await this.readPage();
-            if (r.header) return { opened: true, header: r.header, candidates: [r.header] };
+            if (r.header) return r.header;
             await sleep(200);
           }
+          return null;
+        };
+        if (!hit && /^\d{7,15}$/.test(digits)) {
+          const h = await openNumber(digits);
+          if (h) return { opened: true, header: h, candidates: [h] };
+        }
+        // A saved contact with no chat yet (or a chat under another name): find them in the contacts, as the
+        // phone's search does, and open the chat by their number.
+        if (!hit && this.site.store?.contacts) {
+          const people = (await this.fromStore<Array<{ names: string[]; number: string; saved: boolean }>>(this.site.store.contacts)) ?? [];
+          const person = people.find((p) => p.names.some((n) => sameChat(n, contact)));
+          if (person) {
+            const h = await openNumber(person.number);
+            if (h) return { opened: true, header: h, candidates: [h] };
+          }
+          const near = similarNames(contact, [...all.map((c) => c.title), ...people.filter((p) => p.saved).map((p) => p.names[0]!)]);
+          if (near.length) this.lastNear = near;
         }
       }
       const want = normName(contact);
@@ -670,28 +707,38 @@ export class WebChat implements ChatBackground {
       }
       const box = await b.evaluate<{ x: number; y: number } | null>(this.site.search);
       if (!box) throw new KeoError('not_recognized', `Could not find ${this.site.appName}’s search box.`);
+      const near = this.lastNear;
+      this.lastNear = [];
       await b.clickPoint(box.x, box.y);
       await b.press('ctrl+a');
       await b.insertText(contact);
-      let found: Array<{ title: string; x: number; y: number }> = [];
-      for (let k = 0; k < 20 && !signal?.aborted; k++) {
-        await sleep(250);
-        found = await b.evaluate<Array<{ title: string; x: number; y: number }>>(this.site.chats(want));
-        if (found.some((f) => normName(f.title) === want)) break;
-      }
-      const titles = [...new Set(found.map((f) => f.title))];
-      const exact = found.find((f) => normName(f.title) === want) ?? (titles.length === 1 ? found[0] : undefined);
-      if (!exact) return { opened: false, header: null, candidates: titles };
-      await b.clickPoint(exact.x, exact.y);
-      for (let k = 0; k < 16; k++) {
-        await sleep(250);
-        const r = await this.readPage();
-        if (headerMatches(r.header, contact) || headerMatches(r.header, exact.title)) {
-          await b.press('escape').catch(() => undefined); // clear the search
-          return { opened: true, header: r.header, candidates: titles };
+      try {
+        let found: Array<{ title: string; x: number; y: number }> = [];
+        for (let k = 0; k < 20 && !signal?.aborted; k++) {
+          await sleep(250);
+          found = await b.evaluate<Array<{ title: string; x: number; y: number }>>(this.site.chats(want));
+          if (found.some((f) => sameChat(f.title, contact))) break;
         }
+        const titles = [...new Set([...found.map((f) => f.title), ...near])].slice(0, 8);
+        const exact = found.find((f) => sameChat(f.title, contact)) ?? (found.length && new Set(found.map((f) => f.title)).size === 1 ? found[0] : undefined);
+        if (!exact) return { opened: false, header: null, candidates: titles };
+        await b.clickPoint(exact.x, exact.y);
+        for (let k = 0; k < 16; k++) {
+          await sleep(250);
+          const r = await this.readPage();
+          if (headerMatches(r.header, contact) || headerMatches(r.header, exact.title)) return { opened: true, header: r.header, candidates: titles };
+        }
+        return { opened: false, header: null, candidates: titles };
+      } finally {
+        // Never leave the name in the search box: it would get in the way of the next step.
+        const still = await b.evaluate<{ x: number; y: number } | null>(this.site.search).catch(() => null);
+        if (still) {
+          await b.clickPoint(still.x, still.y).catch(() => undefined);
+          await b.press('ctrl+a').catch(() => undefined);
+          await b.press('delete').catch(() => undefined);
+        }
+        await b.press('escape').catch(() => undefined);
       }
-      return { opened: false, header: null, candidates: titles };
     }
   }
 
@@ -731,7 +778,7 @@ export class WebChat implements ChatBackground {
     });
   }
 
-  async send(contact: string, text: string, signal?: AbortSignal): Promise<{ appears: boolean }> {
+  async send(contact: string, text: string, signal?: AbortSignal): Promise<{ appears: boolean; draftKept?: string }> {
     return this.one(async () => {
       await this.ensure();
       const b = this.d.browser;
@@ -740,8 +787,16 @@ export class WebChat implements ChatBackground {
       if (!headerMatches(before.header, contact)) throw new KeoError('chat_mismatch', `The open chat is “${before.header ?? 'none'}”, not “${contact}”. Nothing was sent.`);
       const box = await b.evaluate<{ x: number; y: number; text: string } | null>(this.site.compose);
       if (!box) throw new KeoError('not_recognized', 'Could not find the message box. Nothing was sent.');
-      if (box.text.trim()) throw new KeoError('draft_present', 'The message box already has text in it, so nothing was sent.');
       await b.clickPoint(box.x, box.y);
+      // Unsent text already in the box (left from before, or typed on another device): move it aside so it
+      // is not sent with the message, and put it back afterwards — nothing of the user's is lost.
+      const leftover = box.text.trim();
+      if (leftover) {
+        await b.press('ctrl+a');
+        await b.press('delete');
+        const now = await b.evaluate<{ text: string } | null>(this.site.compose);
+        if (now?.text.trim()) throw new KeoError('draft_present', 'The message box had text in it that Keo could not clear, so nothing was sent.');
+      }
       const lines = text.split(/\r?\n/);
       for (const [k, line] of lines.entries()) {
         if (k) await b.press('shift+enter');
@@ -764,9 +819,13 @@ export class WebChat implements ChatBackground {
       for (let k = 0; k < 20; k++) {
         await sleep(250);
         // One more of Keo's own messages holding this text than before (an earlier identical one does not count).
-        if (mineWith((await this.readPage()).messages, text) > mineWith(before.messages, text)) return { appears: true };
+        if (mineWith((await this.readPage()).messages, text) > mineWith(before.messages, text)) {
+          if (leftover) await this.typeLines(leftover).catch(() => undefined);
+          return { appears: true, ...(leftover ? { draftKept: leftover } : {}) };
+        }
       }
-      return { appears: false };
+      if (leftover) await this.typeLines(leftover).catch(() => undefined);
+      return { appears: false, ...(leftover ? { draftKept: leftover } : {}) };
     });
   }
 
@@ -804,8 +863,23 @@ export class WebChat implements ChatBackground {
       await this.ensureOpen(contact, signal);
       const before = await this.readPage();
       if (!headerMatches(before.header, contact)) throw new KeoError('chat_mismatch', `The open chat is “${before.header ?? 'none'}”, not “${contact}”. Nothing was sent.`);
-      const box = await b.evaluate<{ text: string } | null>(this.site.compose);
-      if (box?.text.trim()) throw new KeoError('draft_present', 'The message box already has text in it, so nothing was sent.');
+      const box = await b.evaluate<{ x: number; y: number; text: string } | null>(this.site.compose);
+      // Unsent text in the box would ride along as the caption: move it aside and put it back afterwards.
+      const leftover = box?.text.trim() ?? '';
+      if (box && leftover) {
+        await b.clickPoint(box.x, box.y);
+        await b.press('ctrl+a');
+        await b.press('delete');
+        if ((await b.evaluate<{ text: string } | null>(this.site.compose))?.text.trim()) throw new KeoError('draft_present', 'The message box had text in it that Keo could not clear, so nothing was sent.');
+      }
+      const putBack = async () => {
+        if (!leftover) return;
+        const c = await b.evaluate<{ x: number; y: number } | null>(this.site.compose).catch(() => null);
+        if (c) {
+          await b.clickPoint(c.x, c.y).catch(() => undefined);
+          await this.typeLines(leftover).catch(() => undefined);
+        }
+      };
       const media = files.every((f) => /\.(jpe?g|png|gif|webp|heic|mp4|mov|m4v|3gp|webm|avi|mkv)$/i.test(f));
       const attach = await this.at(this.site.find('Attach'), 'Attach');
       await b.clickPoint(attach.x, attach.y);
@@ -832,8 +906,12 @@ export class WebChat implements ChatBackground {
       const mineMedia = (ms: WaMessage[]) => ms.filter((m) => m.from === 'me' && m.text.startsWith('[')).length;
       for (let k = 0; k < 60; k++) {
         await sleep(500);
-        if (mineMedia((await this.readPage()).messages) > mineMedia(before.messages)) return { appears: true };
+        if (mineMedia((await this.readPage()).messages) > mineMedia(before.messages)) {
+          await putBack();
+          return { appears: true };
+        }
       }
+      await putBack();
       return { appears: false };
     });
   }

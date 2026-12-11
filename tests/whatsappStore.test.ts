@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebChat, WHATSAPP_SITE, type WebChatBrowser } from '../src/main/livechat/webChat';
+import { normName, similarNames } from '../src/main/desktop/whatsapp';
 
 type Msg = { id: string; from: 'me' | 'them'; text: string; status: string | null; at: number };
 type Chat = { title: string; id: string; group: boolean; archived?: boolean; unread: number; msgs: Msg[] };
@@ -18,8 +19,11 @@ class FakeWhatsApp implements WebChatBrowser {
     { title: 'Old friend', id: 'old@lid', group: false, archived: true, unread: 1, msgs: [{ id: 'o1', from: 'them', text: 'hey', status: null, at: 2000 }] },
     { title: 'Läñ-Zô🇰🇼Pabs🤑', id: 'lan@lid', group: false, unread: 2, msgs: [{ id: 'l1', from: 'them', text: 'Are you there?', status: null, at: 4000 }] },
   ];
+  /** Saved contacts (some with no chat yet). */
+  contacts: Array<{ names: string[]; number: string; saved: boolean }> = [];
   active: string | null = null;
   compose = '';
+  searchText = '';
   /** The picture/document preview (after files are chosen), or the status editor. */
   preview: { files: string[]; caption: string; kind: 'chat' | 'status' } | null = null;
   statusEditor: { text: string } | null = null;
@@ -31,7 +35,7 @@ class FakeWhatsApp implements WebChatBrowser {
   clicks: string[] = [];
   chosen: string[][] = [];
   private seq = 0;
-  private focus: 'compose' | 'caption' | 'status' | null = null;
+  private focus: 'compose' | 'caption' | 'status' | 'search' | null = null;
   private menu = false;
 
   running() {
@@ -64,6 +68,7 @@ class FakeWhatsApp implements WebChatBrowser {
     compose: { x: 110, y: 110 },
     'Add status': { x: 120, y: 120 },
     Text: { x: 130, y: 130 },
+    search: { x: 140, y: 140 },
   };
   /** The "+" menu of the status screen is open. */
   private statusMenu = false;
@@ -88,6 +93,12 @@ class FakeWhatsApp implements WebChatBrowser {
     if (script === s.myStatus) return (this.view === 'status' ? this.myStatus : null) as T;
     for (const label of Object.keys(this.places)) if (script === s.find!(label)) return (this.visible(label) ? this.places[label] : null) as T;
     if (script === s.read) return this.readNow() as T;
+    if (script === s.search) return this.places.search as T;
+    if (this.searchText && script === s.chats(normName(this.searchText))) {
+      const q = normName(this.searchText);
+      return this.chats.filter((c) => normName(c.title).includes(q)).map((c, k) => ({ title: c.title, x: 500, y: 500 + k })) as T;
+    }
+    if (script.includes('#pane-side span[title]')) return [] as T;
     return null as T;
   }
   async evaluatePage<T>(script: string): Promise<T> {
@@ -99,6 +110,15 @@ class FakeWhatsApp implements WebChatBrowser {
       }) as T;
     }
     if (script === s.read) return this.readNow() as T;
+    if (script === s.contacts) return this.contacts as T;
+    for (const p of this.contacts) {
+      if (script === s.openNumber!(p.number)) {
+        let c = this.chats.find((x) => x.id === `${p.number}@c.us`);
+        if (!c) this.chats.push((c = { title: p.saved ? p.names[0]! : `+${p.number}`, id: `${p.number}@c.us`, group: false, unread: 0, msgs: [] }));
+        this.active = c.id;
+        return true as T;
+      }
+    }
     for (const c of this.chats) {
       if (script === s.open(c.id)) {
         this.active = c.id;
@@ -121,6 +141,11 @@ class FakeWhatsApp implements WebChatBrowser {
     else if (label === 'compose') this.focus = 'compose';
     else if (label === 'caption') this.focus = 'caption';
     else if (label === 'statusBox') this.focus = 'status';
+    else if (label === 'search') this.focus = 'search';
+    else if (label.startsWith('500,')) {
+      const hit = this.chats.filter((c) => normName(c.title).includes(normName(this.searchText)))[y - 500];
+      if (hit) this.active = hit.id;
+    }
     else if (label === 'send') this.pressSend();
   }
   async chooseFiles(x: number, y: number, files: string[]) {
@@ -134,7 +159,8 @@ class FakeWhatsApp implements WebChatBrowser {
   }
   async insertText(text: string) {
     if (this.failTyping) return;
-    if (this.focus === 'compose') this.compose += text;
+    if (this.focus === 'search') this.searchText += text;
+    else if (this.focus === 'compose') this.compose += text;
     else if (this.focus === 'caption' && this.preview) this.preview.caption += text;
     else if (this.focus === 'status' && this.statusEditor) this.statusEditor.text += text;
   }
@@ -148,7 +174,10 @@ class FakeWhatsApp implements WebChatBrowser {
       this.menu = false;
     } else if (combo === 'ctrl+a') {
       /* selects */
-    } else if (combo === 'delete') this.compose = '';
+    } else if (combo === 'delete') {
+      if (this.focus === 'search') this.searchText = '';
+      else this.compose = '';
+    }
   }
   private addMine(text: string) {
     const c = this.chatById(this.active);
@@ -225,12 +254,13 @@ describe('WhatsApp files and status', () => {
     expect(page.chats[0]!.msgs.at(-1)!.text).toBe('[a document (plan.pdf)]');
   });
 
-  it('leaves the preview without sending when it cannot finish (nothing half-sent)', async () => {
+  it('keeps unsent text in the box out of the caption, and puts it back afterwards', async () => {
     const { wa, page } = make();
     await wa.openChat('Mum');
     page.compose = 'half a message';
-    await expect(wa.sendFiles('Mum', ['C:\\pics\\cake.png'], '')).rejects.toMatchObject({ code: 'draft_present' });
-    expect(page.chosen).toEqual([]);
+    expect(await wa.sendFiles('Mum', ['C:\\pics\\cake.png'], '')).toEqual({ appears: true });
+    expect(page.chats[0]!.msgs.at(-1)!.text).toBe('[a picture]');
+    expect(page.compose).toBe('half a message');
   });
 
   it('posts a text status and confirms it from “My status”', async () => {
@@ -268,5 +298,44 @@ describe('WhatsApp files and status', () => {
     const { wa, page } = make();
     expect(await wa.postStatus({ files: ['C:\\pics\\sunset.jpg'], caption: 'Evening 🌅' })).toEqual({ posted: true });
     expect(page.chosen).toEqual([['C:\\pics\\sunset.jpg']]);
+  });
+});
+
+describe('Finding the person and sending like a person would', () => {
+  const link = 'https://expo.dev/artifacts/eas/yZppVJmM4d0soSBLQFzHDJvwzQ0NhxSly8cdpJcPXdI.apk';
+
+  it('finds a saved contact who has no chat yet, by any spelling of the name, and sends the link in one message', async () => {
+    const { wa, page } = make();
+    page.contacts = [{ names: ['Kidbro 2'], number: '2348079697268', saved: true }];
+    expect(await wa.openChat('kidbro2')).toMatchObject({ opened: true, header: 'Kidbro 2' });
+    expect(await wa.send('Kidbro 2', link)).toEqual({ appears: true });
+    const chat = page.chats.find((c) => c.title === 'Kidbro 2')!;
+    expect(chat.msgs.map((m) => m.text)).toEqual([link]);
+  });
+
+  it('when nobody matches, offers the close names and leaves the search box empty', async () => {
+    const { wa, page } = make();
+    page.contacts = [{ names: ['Kid Bro'], number: '2348000000001', saved: true }];
+    const r = await wa.openChat('Kidbro 2');
+    expect(r.opened).toBe(false);
+    expect(r.candidates).toContain('Kid Bro');
+    expect(page.searchText).toBe('');
+  });
+
+  it('sends when the box already holds unsent text: the message goes alone and the text is put back', async () => {
+    const { wa, page } = make();
+    await wa.openChat('Mum');
+    page.compose = 'https://expo.dev/artif';
+    expect(await wa.send('Mum', link)).toEqual({ appears: true, draftKept: 'https://expo.dev/artif' });
+    expect(page.chats[0]!.msgs.at(-1)).toMatchObject({ from: 'me', text: link });
+    expect(page.compose).toBe('https://expo.dev/artif');
+  });
+
+  it('matches names the way people write them, and never offers unrelated names', () => {
+    const names = ['Kid Bro 2 🔥', 'Kidbro', 'Mum', 'Family group', 'Kidbr0 2'];
+    expect(similarNames('kidbro 2', names)[0]).toBe('Kid Bro 2 🔥');
+    expect(similarNames('kidbro 2', names)).toEqual(expect.arrayContaining(['Kidbro', 'Kidbr0 2']));
+    expect(similarNames('kidbro 2', names)).not.toContain('Mum');
+    expect(similarNames('zz', names)).toEqual([]);
   });
 });

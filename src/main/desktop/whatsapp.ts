@@ -56,6 +56,48 @@ export const normName = (s: string): string =>
     .trim();
 
 /**
+ * Names that are probably the one the user meant ("kidbro2", "Kid Bro 2 🔥", "Kidbro" for "Kidbro 2"),
+ * best first: same letters ignoring spaces, one containing the other, every word of it starting a word
+ * of the name, or a typo or two. Never a guess at random: names with nothing in common are left out.
+ */
+export function similarNames(wanted: string, names: readonly string[], max = 8): string[] {
+  const w = normName(wanted);
+  const wt = w.replace(/\s+/g, '');
+  if (!wt) return [];
+  const words = w.split(' ').filter(Boolean);
+  const scored: Array<{ name: string; score: number }> = [];
+  for (const name of new Set(names)) {
+    const n = normName(name);
+    const nt = n.replace(/\s+/g, '');
+    if (!nt) continue;
+    let score = 0;
+    if (nt === wt) score = 100;
+    else if (wt.length >= 3 && (nt.includes(wt) || (nt.length >= 3 && wt.includes(nt)))) score = 80 - Math.min(30, Math.abs(nt.length - wt.length));
+    else if (words.length && words.every((x) => n.split(' ').some((y) => y.startsWith(x)))) score = 60;
+    else {
+      const d = editDistance(wt, nt);
+      if (d <= Math.max(1, Math.floor(wt.length / 5))) score = 50 - d * 5;
+    }
+    if (score) scored.push({ name, score });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score || a.name.length - b.name.length)
+    .slice(0, max)
+    .map((s) => s.name);
+}
+
+function editDistance(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 3) return 99;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/**
  * The contact/group name from a header label: WhatsApp appends screen-reader
  * hints, presence and labels (“click here for contact info”, “Business
  * Account”, “online”, “typing…”, “last seen today at 10:02”) to the same element.

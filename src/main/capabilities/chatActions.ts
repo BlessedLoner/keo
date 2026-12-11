@@ -31,8 +31,8 @@ export function chatActionCapabilities(d: { backgrounds?: { whatsapp_bg?: ChatBa
   const open = async (bg: ChatBackground, a: AppT, chat: string) => {
     const o = await bg.openChat(chat);
     if (!o.opened) {
-      const more = o.candidates.length ? ` Chats with a similar name: ${o.candidates.slice(0, 8).join(', ')}.` : '';
-      throw new CapabilityError('chat_not_found', `Could not find the chat “${chat}” in ${label(a)}.${more} Use the name exactly as it shows, or a phone number with the country code.`, { dispatched: 'no' });
+      const more = o.candidates.length ? ` Close names in the chats and contacts: ${o.candidates.slice(0, 8).join(', ')}.` : ' No chat or saved contact has a name close to it.';
+      throw new CapabilityError('chat_not_found', `Could not find “${chat}” in ${label(a)} (searched the chats and the saved contacts).${more} Next: if one of the close names is plainly the same person, use it; otherwise ask the user which one, or for the number with country code.`, { dispatched: 'no' });
     }
     return o.header ?? chat;
   };
@@ -143,7 +143,8 @@ export function chatActionCapabilities(d: { backgrounds?: { whatsapp_bg?: ChatBa
       const header = await open(bg, i.app, i.to);
       try {
         const r = await bg.send(header, i.text);
-        return { to: header, sent: r.appears, note: r.appears ? 'Sent: it shows in the chat.' : `Pressed Send; ${label(i.app)} did not show it yet. Do not send it again — check with chat__background_read.` };
+        const kept = r.draftKept ? ` There was unsent text in the box (“${r.draftKept.slice(0, 80)}”): Keo kept it out of this message and put it back as a draft.` : '';
+        return { to: header, sent: r.appears, note: (r.appears ? 'Sent: it shows in the chat.' : `Pressed Send; ${label(i.app)} did not show it yet. Do not send it again — check with chat__background_read.`) + kept };
       } catch (e) {
         throw new CapabilityError('send_failed', e instanceof Error ? e.message : String(e), { dispatched: 'unknown' });
       }
