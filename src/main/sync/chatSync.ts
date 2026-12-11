@@ -269,7 +269,16 @@ export function syncMeta(raw: string): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (m.model) out.model = m.model;
   if (m.error) out.error = String(m.error).slice(0, 500);
-  if (m.tools?.length) out.tools = m.tools.slice(0, 30).map((t) => ({ capabilityId: t.capabilityId, summary: String(t.summary ?? '').slice(0, 200), outcome: t.outcome }));
+  if (m.tools?.length)
+    out.tools = m.tools.slice(0, 30).map((t) => ({
+      capabilityId: t.capabilityId,
+      summary: String(t.summary ?? '').slice(0, 200),
+      outcome: t.outcome,
+      // The next-step box (a recap, one question, answer buttons): the phone shows it too.
+      ...(t.nextStep
+        ? { nextStep: { recap: String(t.nextStep.recap ?? '').slice(0, 400), ...(t.nextStep.question ? { question: String(t.nextStep.question).slice(0, 140) } : {}), options: (t.nextStep.options ?? []).slice(0, 3).map((o) => String(o).slice(0, 40)) } }
+        : {}),
+    }));
   if (m.plan?.steps?.length) out.plan = { steps: m.plan.steps.slice(0, 20).map((s) => ({ title: s.title.slice(0, 200), status: s.status })) };
   if (m.attachments?.length) out.attachments = m.attachments.slice(0, 20).map((a) => ({ name: a.name.slice(0, 200), kind: a.kind, size: a.size }));
   return out;

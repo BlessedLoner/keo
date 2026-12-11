@@ -461,6 +461,110 @@ public static class KeoWin {
   [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint p);
   static void Fine(bool on) { try { if (on) timeBeginPeriod(1); else timeEndPeriod(1); } catch { } }
 
+  // ---- Keo holds the mouse and keyboard while it draws.
+  // The user's own (physical) mouse and keys are set aside, so a nudge of the mouse can never pull a
+  // brush stroke across the picture; Keo's own (injected) input goes through. Esc gives everything
+  // back at once (and stops the drawing). The hold runs out by itself unless Keo renews it, so a
+  // stuck or closed Keo never keeps the computer.
+  delegate IntPtr LLProc(int code, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, LLProc fn, IntPtr mod, uint tid);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] struct HMSG { public IntPtr hwnd; public uint message; public IntPtr w; public IntPtr l; public uint time; public POINT pt; }
+  [DllImport("user32.dll")] static extern int GetMessage(out HMSG m, IntPtr h, uint a, uint b);
+  [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
+  [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+  [DllImport("user32.dll")] static extern bool PostThreadMessage(uint tid, uint msg, IntPtr w, IntPtr l);
+  static LLProc holdMouseProc, holdKeyProc;
+  static uint holdThreadId = 0;
+  static Thread holdThread;
+  static long holdUntil = 0, escAt = 0, setAside = 0;
+  static volatile bool holdOn = false;
+  static readonly bool[] heldButton = new bool[8];
+  static readonly HashSet<int> heldKeys = new HashSet<int>();
+  static long NowMs() { return DateTime.UtcNow.Ticks / 10000; }
+  static bool Holding() { return Interlocked.Read(ref holdUntil) > NowMs(); }
+  static int ButtonOf(int msg, out bool isDown) {
+    isDown = msg == 0x201 || msg == 0x204 || msg == 0x207 || msg == 0x20B;
+    if (msg == 0x201 || msg == 0x202) return 0;
+    if (msg == 0x204 || msg == 0x205) return 1;
+    if (msg == 0x207 || msg == 0x208) return 2;
+    if (msg == 0x20B || msg == 0x20C) return 3;
+    return -1;
+  }
+  static IntPtr HoldMouse(int code, IntPtr w, IntPtr l) {
+    if (code >= 0) {
+      int flags = Marshal.ReadInt32(l, 12);
+      if ((flags & 0x3) == 0) {
+        bool isDown; int b = ButtonOf(w.ToInt32(), out isDown);
+        // A button the user pressed before the hold is let up again (never left stuck down).
+        if (b >= 0 && !isDown && !heldButton[b]) return CallNextHookEx(IntPtr.Zero, code, w, l);
+        if (b >= 0 && !isDown) { heldButton[b] = false; Interlocked.Increment(ref setAside); return (IntPtr)1; }
+        if (Holding()) { if (b >= 0) heldButton[b] = true; Interlocked.Increment(ref setAside); return (IntPtr)1; }
+      }
+    }
+    return CallNextHookEx(IntPtr.Zero, code, w, l);
+  }
+  static IntPtr HoldKey(int code, IntPtr w, IntPtr l) {
+    if (code >= 0) {
+      int vk = Marshal.ReadInt32(l, 0), flags = Marshal.ReadInt32(l, 8);
+      if ((flags & 0x10) == 0) {
+        int msg = w.ToInt32();
+        bool isDown = msg == 0x100 || msg == 0x104;
+        if (!isDown) {
+          lock (heldKeys) { if (heldKeys.Remove(vk)) return (IntPtr)1; }
+          return CallNextHookEx(IntPtr.Zero, code, w, l);
+        }
+        if (Holding()) {
+          if (vk == 0x1B) { Interlocked.Exchange(ref escAt, NowMs()); holdOn = false; Interlocked.Exchange(ref holdUntil, 0); return CallNextHookEx(IntPtr.Zero, code, w, l); }
+          lock (heldKeys) heldKeys.Add(vk);
+          Interlocked.Increment(ref setAside);
+          return (IntPtr)1;
+        }
+      }
+    }
+    return CallNextHookEx(IntPtr.Zero, code, w, l);
+  }
+  static void StartHoldThread() {
+    if (holdThread != null) return;
+    var ready = new ManualResetEvent(false);
+    holdThread = new Thread(() => {
+      holdMouseProc = HoldMouse; holdKeyProc = HoldKey;
+      IntPtr mod = GetModuleHandle(null);
+      IntPtr hm = SetWindowsHookEx(14, holdMouseProc, mod, 0);
+      IntPtr hk = SetWindowsHookEx(13, holdKeyProc, mod, 0);
+      holdThreadId = GetCurrentThreadId();
+      ready.Set();
+      HMSG m;
+      while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+      // Given back: no hook stays on the computer once Keo has finished drawing.
+      if (hm != IntPtr.Zero) UnhookWindowsHookEx(hm);
+      if (hk != IntPtr.Zero) UnhookWindowsHookEx(hk);
+    });
+    holdThread.IsBackground = true;
+    holdThread.Start();
+    ready.WaitOne(3000);
+  }
+  // ms > 0: hold (or keep holding) for that long; 0: give everything back. fresh: a new drawing.
+  // After Esc, drawing stops (user_escape) until Keo gives the hold back.
+  public static Dictionary<string, object> HoldInput(int ms, bool fresh) {
+    if (fresh) { Interlocked.Exchange(ref escAt, 0); Interlocked.Exchange(ref setAside, 0); }
+    bool escaped = Interlocked.Read(ref escAt) > 0;
+    if (ms > 0 && !escaped) { StartHoldThread(); holdOn = true; Interlocked.Exchange(ref holdUntil, NowMs() + ms); }
+    else { holdOn = false; Interlocked.Exchange(ref holdUntil, 0); }
+    if (ms <= 0 && holdThread != null) {
+      PostThreadMessage(holdThreadId, 0x12, IntPtr.Zero, IntPtr.Zero);
+      holdThread.Join(2000);
+      holdThread = null; holdThreadId = 0;
+      lock (heldKeys) heldKeys.Clear();
+      for (int k = 0; k < heldButton.Length; k++) heldButton[k] = false;
+    }
+    // Given back: an Esc pressed during the hold is answered (it no longer stops later drawing).
+    if (ms <= 0) Interlocked.Exchange(ref escAt, 0);
+    var d = new Dictionary<string, object>();
+    d["holding"] = Holding(); d["escaped"] = escaped; d["setAside"] = Interlocked.Read(ref setAside);
+    return d;
+  }
+
   public static int Draw(IntPtr h, int[] pts) { Fine(true); try { return DrawNow(h, pts); } finally { Fine(false); } }
   static int DrawNow(IntPtr h, int[] pts) {
     RequireForeground(h);
@@ -470,6 +574,9 @@ public static class KeoWin {
     try {
       foreach (var p in list) {
         if (p.X == PEN_UP) { if (down) { Send(new List<INPUT> { MouseAbs(last.X, last.Y, 0x0004) }); down = false; Thread.Sleep(20); } continue; }
+        if (Interlocked.Read(ref escAt) != 0) throw new Exception("user_escape:" + n);
+        // While Keo is drawing the hold never runs out (renewals wait behind this batch).
+        if (holdOn) { long until = NowMs() + 15000; if (Interlocked.Read(ref holdUntil) < until) Interlocked.Exchange(ref holdUntil, until); }
         if (!IsFg(h)) throw new Exception("foreground_lost:" + n);
         if (!down) {
           Send(new List<INPUT> { MouseAbs(p.X, p.Y, 0) }); Thread.Sleep(15);
@@ -1334,6 +1441,7 @@ while ($true) {
       'file_dialog_cancel' { [KeoWin]::FileDialogCancel($h); Reply $req.id $true @{ cancelled = $true } }
       'click_screen' { [KeoWin]::ClickScreen($h, [int]$req.args.x, [int]$req.args.y); Reply $req.id $true @{ clicked = $true } }
       'draw'      { Reply $req.id $true @{ points = [KeoWin]::Draw($h, [int[]]@($req.args.points)) } }
+      'hold'      { Reply $req.id $true ([KeoWin]::HoldInput([int]$req.args.ms, [bool]$req.args.fresh)) }
       'post_draw' {
         # The synthetic pen first (drawing apps take it); posted mouse messages if there is no pen device.
         $pts = [int[]]@($req.args.points)

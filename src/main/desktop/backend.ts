@@ -106,6 +106,12 @@ export interface DesktopBackend {
    * that ran past its wait is still being drawn): nothing else may touch the window until then.
    */
   inputIdle?(timeoutMs: number): Promise<void>;
+  /**
+   * Keo holds the mouse and keyboard for `ms` (renew it before it runs out; 0 gives them back): the
+   * user's own input is set aside so it cannot pull a stroke across a picture. Esc gives them back
+   * at once (`escaped`). `fresh` starts a new hold (forgets an earlier Esc).
+   */
+  holdInput?(ms: number, fresh?: boolean): Promise<{ holding: boolean; escaped: boolean; setAside: number }>;
   /** Reads the window's document text via UI Automation; null when unsupported. */
   readText(hwnd: string): Promise<string | null>;
   /** Bounded UI Automation tree of one window. */
@@ -325,6 +331,11 @@ export class Win32Backend implements DesktopBackend {
   async info(hwnd: string): Promise<RawWindow | null> {
     const r = await this.call<RawWindow | null>('info', { hwnd });
     return r ? normalize(r) : null;
+  }
+
+  async holdInput(ms: number, fresh = false): Promise<{ holding: boolean; escaped: boolean; setAside: number }> {
+    const r = await this.call<{ holding: boolean; escaped: boolean; setAside: number }>('hold', { ms: Math.max(0, Math.round(ms)), fresh }, 10000);
+    return { holding: !!r.holding, escaped: !!r.escaped, setAside: Number(r.setAside ?? 0) };
   }
 
   async inputIdle(timeoutMs: number): Promise<void> {
@@ -600,6 +611,7 @@ export function meaningfulNodes(nodes: UiaNodeRaw[]): number {
 function helperError(message: string): CapabilityError {
   const code = message.split(':')[0] ?? 'helper_error';
   if (NOT_DISPATCHED.has(code)) return new CapabilityError(code, describe(code), { dispatched: 'no' });
+  if (code === 'user_escape') return new CapabilityError('cancelled', 'The user pressed Esc to take the mouse and keyboard back, so Keo stopped.', { dispatched: 'yes' });
   if (code === 'partial_input') return new CapabilityError(code, 'Only part of the input was delivered.', { dispatched: 'yes' });
   if (code === 'foreground_lost') {
     const sent = Number(message.split(':')[1] ?? '0');

@@ -40,6 +40,7 @@ import { AgentService, deriveTitle, type PendingQuestion } from './agent/agentSe
 import { advancedCapabilities, resolveWhatsApp, whatsappCheck } from './capabilities/advanced';
 import { liveChatCapabilities } from './capabilities/liveChat';
 import { chatActionCapabilities } from './capabilities/chatActions';
+import { nextStepCapabilities } from './capabilities/nextStep';
 import { drawPictureCapabilities } from './capabilities/drawPicture';
 import { accessCapabilities } from './capabilities/access';
 import { appCapabilities } from './capabilities/apps';
@@ -1053,6 +1054,28 @@ export class Services {
                 }
               }
             : undefined,
+          rgbaOf: d.imageTools.rgba
+            ? (png) => {
+                const file = path.join(os.tmpdir(), `keo-check-${Date.now()}.png`);
+                fs.writeFileSync(file, png);
+                try {
+                  return d.imageTools.rgba!(file, 8192);
+                } finally {
+                  fs.rmSync(file, { force: true });
+                }
+              }
+            : undefined,
+          // Keo's check of its own painting, with the spots still wrong marked: Documents\Keo\Paintings.
+          saveCheck: d.imageTools.png
+            ? (img) => {
+                const dir = path.join(this.keoOutputRoot(d), 'Paintings');
+                fs.mkdirSync(dir, { recursive: true });
+                const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
+                const file = path.join(dir, `Keo painting check ${stamp}.png`);
+                fs.writeFileSync(file, d.imageTools.png!(img));
+                return file;
+              }
+            : undefined,
           paletteFile: d.imageTools.png
             ? (img) => {
                 const file = path.join(os.tmpdir(), `keo-palette-${Date.now()}.png`);
@@ -1286,6 +1309,7 @@ export class Services {
         },
       }),
       ...chatActionCapabilities({ backgrounds: this.backgrounds }),
+      ...nextStepCapabilities(),
     ]) {
       this.registry.register(cap);
     }

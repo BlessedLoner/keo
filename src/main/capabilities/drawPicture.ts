@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { lineArtPlan, type Gray } from '../desktop/lineArt';
-import { blendPlan, brushPlan, patchPlan, colourMap, paintOrder, paletteImage, strokeWidth, swatchBoxes, type Rgb } from '../desktop/colourPlan';
+import { blendPlan, brushPlan, patchPlan, colourMap, markSpots, paintMismatch, pencilPaths, troubleSpots, paintOrder, paletteImage, smoothPhoto, strokeWidth, swatchBoxes, type Rgb } from '../desktop/colourPlan';
 import { clipStrokes, tileGrid, type Rect } from '../desktop/canvasTiles';
 import type { UiaNodeRaw } from '../desktop/backend';
 import { allowCheck, bringToFront, FRESH_TARGET_NOTE, Target, targetLabel, type CapabilityDeps } from './builtins';
@@ -49,6 +49,22 @@ export interface ArtPicture {
   gray: Gray;
   rgba: { width: number; height: number; data: Uint8Array } | null;
 }
+
+/** Keo's look at its own finished painting: how much differed from its plan, what it repainted, what is left. */
+const PaintCheckSchema = z.object({
+  /** Share of the canvas (%) that was not the colour planned there, before and after the touch-up (-1: not seen). */
+  wrongBefore: z.number(),
+  wrongAfter: z.number(),
+  /** Pixels painted again. */
+  fixed: z.number(),
+  /** Places where it still differs (canvas pixels). */
+  spots: z.array(z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() })),
+  /** A copy of the painting with those places marked (Documents\\Keo\\Paintings). */
+  markup: z.string().optional(),
+  /** Why it could not check or repaint everything. */
+  note: z.string().optional(),
+});
+type PaintCheck = z.infer<typeof PaintCheckSchema>;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -115,6 +131,10 @@ export function drawPictureCapabilities(
       paletteFile?: (img: { width: number; height: number; data: Uint8Array }) => string;
       /** A screenshot (PNG) as brightness, to measure the brush. */
       grayOf?: (png: Buffer) => Gray | null;
+      /** A screenshot (PNG) in colour (RGBA), for Keo to check its own painting. */
+      rgbaOf?: (png: Buffer) => { width: number; height: number; data: Uint8Array } | null;
+      /** Saves Keo's check of its painting (the spots still wrong marked) for the user; its path. */
+      saveCheck?: (img: { width: number; height: number; data: Uint8Array }) => string;
     };
   },
 ): AnyCapability[] {
@@ -135,7 +155,7 @@ export function drawPictureCapabilities(
         reference: z.string().min(3).max(1000).optional().describe('A picture file on this PC to draw from (the user’s photo, sketch or reference)'),
       })
       .strict(),
-    output: z.object({ strokes: z.number(), points: z.number(), method: z.enum(['mouse', 'direct']), coloured: z.object({ colours: z.number(), areas: z.number(), short: z.boolean().optional(), brush: z.number().optional(), blended: z.number().optional() }).nullable(), slowBatches: z.number().optional(), note: z.string().nullable() }),
+    output: z.object({ strokes: z.number(), points: z.number(), method: z.enum(['mouse', 'direct']), coloured: z.object({ colours: z.number(), areas: z.number(), short: z.boolean().optional(), brush: z.number().optional(), blended: z.number().optional(), check: PaintCheckSchema.optional() }).nullable(), slowBatches: z.number().optional(), note: z.string().nullable() }),
     risk: 'high',
     autonomy: (i) => (DRAWING_APPS.test(i.target.processName.replace(/\.exe$/i, '')) ? { tier: 'important' } : { tier: 'always_ask', reason: 'Dragging in an app that is not a drawing app can move or select things.' }),
     approval: 'always',
@@ -158,6 +178,7 @@ export function drawPictureCapabilities(
         i.reference && i.colour && d.lineArt?.load
           ? `Keo paints it straight from ${i.reference}, true to the photo (nothing is sent anywhere, no picture from your allowance is used).`
           : i.reference ? `Keo redraws ${i.reference} as an artist’s drawing (uses one picture from your allowance; the picture is sent to the picture service), then traces it on the canvas with the mouse.` : 'Keo makes an artist’s drawing of it (uses one picture from your allowance), then traces it on the canvas with the mouse.',
+        'While Keo draws, your mouse and keyboard are paused so nothing can spoil the picture. Press Esc at any time to take them back (that stops the drawing).',
         ...(i.colour ? ['Then it colours it in: a small palette is pasted in the corner of the canvas (your clipboard is replaced), each area is filled, and the palette is removed.'] : []),
       ],
       dataExport: null,
@@ -182,112 +203,143 @@ export function drawPictureCapabilities(
         // Nothing was drawn: say why plainly (do not fall back to a crude drawing point by point).
         throw new CapabilityError('picture_failed', `Keo could not make the drawing to trace (${e instanceof Error ? e.message.slice(0, 160) : String(e)}). Nothing was drawn. Tell the user; don't draw it by hand instead.`, { dispatched: 'no' });
       }
-      await bringToFront(d, i.target, ctx.settings);
-      const w = await b.info(i.target.hwnd);
-      if (!w) throw new CapabilityError('target_gone', 'The window is gone.', { dispatched: 'no' });
-      if (i.area.x + i.area.w > w.width || i.area.y + i.area.h > w.height) throw new CapabilityError('outside_client_area', `The area does not fit in the window (${w.width}×${w.height}). Inspect the window again.`, { dispatched: 'no' });
-      // In colour, the canvas first: a fresh one is made bigger for detail (painted section by section).
-      let view: PaintView | null = null;
-      let viewNote = '';
-      if (i.colour) {
+      // Keo holds the mouse and keyboard while it draws: a nudge of the user's mouse can no longer
+      // pull a stroke across the picture. Esc gives them back at once (and stops the drawing).
+      const held = { escaped: false, setAside: 0 };
+      const holdFor = async (ms: number, fresh = false) => {
         try {
-          view = await setupView(i, w, ctx.signal, fromPhoto ? art.gray.width / art.gray.height : undefined);
-        } catch (e) {
-          if (e instanceof CapabilityError && (e.code === 'cancelled' || e.code === 'paint_zoomed')) throw e;
-          viewNote = ` (Keo could not use a bigger canvas: ${e instanceof Error ? e.message.slice(0, 120) : String(e)})`;
-          view = null;
+          const r = await b.holdInput!(ms, fresh);
+          held.escaped ||= r.escaped;
+          held.setAside = r.setAside;
+        } catch {
+          /* the helper is busy or gone: the hold runs out by itself */
         }
-      }
-      if (view?.note) viewNote = view.note;
-      const cw = view ? view.cw : i.area.w;
-      const ch = view ? view.ch : i.area.h;
-      // Colour pictures have black outlines and coloured areas: only near-black is a line.
-      // The photo again at the canvas's size: each canvas pixel gets the photo's averaged colour, not grain.
-      if (fromPhoto) art = d.lineArt.load!(i.reference!, Math.max(cw, ch)) ?? art;
-      const aspect = (cw - 2 * EDGE) / (ch - 2 * EDGE);
-      // From a photo: no outlines (a painting of a photo has none), the colour carries every detail.
-      const plan = fromPhoto
-        ? { strokes: [] as number[][], toPicture: fitWhole(art.gray.width, art.gray.height, aspect) }
-        : lineArtPlan(art.gray, { aspect, maxPoints: i.style === 'simple' ? 4000 : view && view.resized ? 24000 : 16000, ...(i.colour ? { threshold: 70, outlineSolids: true } : {}) });
-      const strokes = plan.strokes;
-      if (!strokes.length && !fromPhoto) throw new CapabilityError('empty_drawing', 'The drawing came out empty. Try again, maybe with a simpler subject.', { dispatched: 'no' });
-      const toScreen = (px: number, py: number): [number, number] => [w.x + i.area.x + EDGE + (px / 1000) * (i.area.w - 2 * EDGE - 1), w.y + i.area.y + EDGE + (py / 1000) * (i.area.h - 2 * EDGE - 1)];
-      // Strokes in batches of a few hundred points, so Stop works between them.
-      let points = 0;
-      let method: 'mouse' | 'direct' = 'mouse';
-      // How fast this computer draws (busy computers are much slower), to keep within the time limit.
-      let drawnPoints = 0;
-      let drawMs = 0;
-      // A batch that runs past its wait on a busy computer is still being drawn by the helper: wait for
-      // it to finish, then carry on instead of giving up the rest of the picture, a few times.
-      let slowBatches = 0;
-      /** Draws the strokes; with `keepGoing`, stops early (returning false) once it says no. */
-      const drawAll = async (list: Array<Array<[number, number]>>, keepGoing?: () => boolean): Promise<boolean> => {
-        for (let k = 0; k < list.length; ) {
-          if (ctx.signal.aborted) throw new CapabilityError('cancelled', 'Stopped while drawing.', { dispatched: 'yes' });
-          if (keepGoing && !keepGoing()) return false;
-          const batch: Array<Array<[number, number]>> = [];
-          let n = 0;
-          while (k < list.length && (n < 400 || !batch.length)) {
-            const st = list[k++]!;
-            batch.push(st);
-            n += st.length;
-          }
-          const t0 = Date.now();
-          let r: { points: number; method: 'mouse' | 'direct' };
-          try {
-            r = await b.draw!(i.target.hwnd, batch);
-          } catch (e) {
-            if (!(e instanceof CapabilityError && e.code === 'timeout') || ++slowBatches > 3) throw e;
-            // Wait for it to really finish: picking the next colour while it is still drawing would
-            // turn the rest of its strokes into colour-picker clicks (lost strokes, wrong colours).
-            await b.inputIdle?.(240_000);
-            r = { points: n, method };
-          }
-          drawMs += Date.now() - t0;
-          drawnPoints += n;
-          points += r.points;
-          method = r.method;
-        }
-        return true;
       };
-      const outlines = strokes.map((st) => {
-        const pts: Array<[number, number]> = [];
-        for (let j = 0; j + 1 < st.length; j += 2) pts.push(toScreen(st[j]!, st[j + 1]!));
-        return pts;
-      });
-      // The same lines in canvas pixels (for painting).
-      const onCanvasLines = strokes.map((st) => {
-        const pts: Array<[number, number]> = [];
-        for (let j = 0; j + 1 < st.length; j += 2) pts.push([EDGE + (st[j]! / 1000) * (cw - 2 * EDGE - 1), EDGE + (st[j + 1]! / 1000) * (ch - 2 * EDGE - 1)]);
-        return pts;
-      });
-      // Colour detail may run only while there is still time for the ink and the clean-up after it.
-      const outlinePoints = outlines.reduce((n, st) => n + st.length, 0);
-      const mayColour = (inkStillToDraw: boolean, reserveMs = 0) => timeForColour({ elapsedMs: Date.now() - started, drawnPoints, drawMs, outlinePoints: inkStillToDraw ? outlinePoints : 0, reserveMs });
-      if (!i.colour) {
-        await drawAll(outlines);
-        return { strokes: strokes.length, points, method, coloured: null, note: null };
+      let renewHold: NodeJS.Timeout | null = null;
+      if (b.holdInput) {
+        await holdFor(30_000, true);
+        renewHold = setInterval(() => void holdFor(30_000), 10_000);
       }
-      // In colour, like an artist: the outlines first (each in the darkest colour beside it, so a
-      // face gets brown lines, not black scratches), then the colour inside them (never over
-      // them), so nothing is drawn twice.
-      let coloured: { colours: number; areas: number; short?: boolean; brush?: number; blended?: number } | null = null;
-      let note: string | null = null;
-      const state = { inked: false };
-      const paintView: PaintView = view ?? { cw, ch, tiles: [{ x: 0, y: 0, w: cw, h: ch }], show: async () => [w.x + i.area.x, w.y + i.area.y], resized: false };
       try {
-        coloured = await paintColour(i, ctx.signal, plan.toPicture, art, paintView, drawAll, onCanvasLines, state, mayColour, () => bringToFront(d, i.target, ctx.settings), fromPhoto);
-      } catch (e) {
-        if (e instanceof CapabilityError && e.code === 'cancelled') throw e;
-        if (!state.inked && !paintView.resized) await drawAll(outlines);
-        note = `Colouring stopped before it finished (${e instanceof Error ? e.message.slice(0, 200) : String(e)}), so some areas may be left white${state.inked || !paintView.resized ? '; the outlines are all drawn' : ''}. Tell the user plainly; do not draw again or colour it by hand.`;
+        await bringToFront(d, i.target, ctx.settings);
+        const w = await b.info(i.target.hwnd);
+        if (!w) throw new CapabilityError('target_gone', 'The window is gone.', { dispatched: 'no' });
+        if (i.area.x + i.area.w > w.width || i.area.y + i.area.h > w.height) throw new CapabilityError('outside_client_area', `The area does not fit in the window (${w.width}×${w.height}). Inspect the window again.`, { dispatched: 'no' });
+        // In colour, the canvas first: a fresh one is made bigger for detail (painted section by section).
+        let view: PaintView | null = null;
+        let viewNote = '';
+        if (i.colour) {
+          try {
+            view = await setupView(i, w, ctx.signal, fromPhoto ? art.gray.width / art.gray.height : undefined);
+          } catch (e) {
+            if (e instanceof CapabilityError && (e.code === 'cancelled' || e.code === 'paint_zoomed')) throw e;
+            viewNote = ` (Keo could not use a bigger canvas: ${e instanceof Error ? e.message.slice(0, 120) : String(e)})`;
+            view = null;
+          }
+        }
+        if (view?.note) viewNote = view.note;
+        const cw = view ? view.cw : i.area.w;
+        const ch = view ? view.ch : i.area.h;
+        // Colour pictures have black outlines and coloured areas: only near-black is a line.
+        // The photo again at the canvas's size: each canvas pixel gets the photo's averaged colour, not grain.
+        if (fromPhoto) art = d.lineArt.load!(i.reference!, Math.max(cw, ch)) ?? art;
+        const aspect = (cw - 2 * EDGE) / (ch - 2 * EDGE);
+        // From a photo: no outlines (a painting of a photo has none), the colour carries every detail.
+        const plan = fromPhoto
+          ? { strokes: [] as number[][], toPicture: fitWhole(art.gray.width, art.gray.height, aspect) }
+          : lineArtPlan(art.gray, { aspect, maxPoints: i.style === 'simple' ? 4000 : view && view.resized ? 24000 : 16000, ...(i.colour ? { threshold: 70, outlineSolids: true } : {}) });
+        const strokes = plan.strokes;
+        if (!strokes.length && !fromPhoto) throw new CapabilityError('empty_drawing', 'The drawing came out empty. Try again, maybe with a simpler subject.', { dispatched: 'no' });
+        const toScreen = (px: number, py: number): [number, number] => [w.x + i.area.x + EDGE + (px / 1000) * (i.area.w - 2 * EDGE - 1), w.y + i.area.y + EDGE + (py / 1000) * (i.area.h - 2 * EDGE - 1)];
+        // Strokes in batches of a few hundred points, so Stop works between them.
+        let points = 0;
+        let method: 'mouse' | 'direct' = 'mouse';
+        // How fast this computer draws (busy computers are much slower), to keep within the time limit.
+        let drawnPoints = 0;
+        let drawMs = 0;
+        // A batch that runs past its wait on a busy computer is still being drawn by the helper: wait for
+        // it to finish, then carry on instead of giving up the rest of the picture, a few times.
+        let slowBatches = 0;
+        /** Draws the strokes; with `keepGoing`, stops early (returning false) once it says no. */
+        const drawAll = async (list: Array<Array<[number, number]>>, keepGoing?: () => boolean): Promise<boolean> => {
+          for (let k = 0; k < list.length; ) {
+            if (ctx.signal.aborted) throw new CapabilityError('cancelled', 'Stopped while drawing.', { dispatched: 'yes' });
+            if (held.escaped) throw new CapabilityError('cancelled', 'The user pressed Esc to take the mouse and keyboard back, so Keo stopped drawing.', { dispatched: 'yes' });
+            if (keepGoing && !keepGoing()) return false;
+            const batch: Array<Array<[number, number]>> = [];
+            let n = 0;
+            while (k < list.length && (n < 400 || !batch.length)) {
+              const st = list[k++]!;
+              batch.push(st);
+              n += st.length;
+            }
+            const t0 = Date.now();
+            let r: { points: number; method: 'mouse' | 'direct' };
+            try {
+              r = await b.draw!(i.target.hwnd, batch);
+            } catch (e) {
+              if (!(e instanceof CapabilityError && e.code === 'timeout') || ++slowBatches > 3) throw e;
+              // Wait for it to really finish: picking the next colour while it is still drawing would
+              // turn the rest of its strokes into colour-picker clicks (lost strokes, wrong colours).
+              await b.inputIdle?.(240_000);
+              r = { points: n, method };
+            }
+            drawMs += Date.now() - t0;
+            drawnPoints += n;
+            points += r.points;
+            method = r.method;
+          }
+          return true;
+        };
+        const outlines = strokes.map((st) => {
+          const pts: Array<[number, number]> = [];
+          for (let j = 0; j + 1 < st.length; j += 2) pts.push(toScreen(st[j]!, st[j + 1]!));
+          return pts;
+        });
+        // The same lines in canvas pixels (for painting).
+        const onCanvasLines = strokes.map((st) => {
+          const pts: Array<[number, number]> = [];
+          for (let j = 0; j + 1 < st.length; j += 2) pts.push([EDGE + (st[j]! / 1000) * (cw - 2 * EDGE - 1), EDGE + (st[j + 1]! / 1000) * (ch - 2 * EDGE - 1)]);
+          return pts;
+        });
+        // Colour detail may run only while there is still time for the ink and the clean-up after it.
+        const outlinePoints = outlines.reduce((n, st) => n + st.length, 0);
+        const mayColour = (inkStillToDraw: boolean, reserveMs = 0) => timeForColour({ elapsedMs: Date.now() - started, drawnPoints, drawMs, outlinePoints: inkStillToDraw ? outlinePoints : 0, reserveMs });
+        if (!i.colour) {
+          await drawAll(outlines);
+          return { strokes: strokes.length, points, method, coloured: null, note: null };
+        }
+        // In colour, like an artist: the outlines first (each in the darkest colour beside it, so a
+        // face gets brown lines, not black scratches), then the colour inside them (never over
+        // them), so nothing is drawn twice.
+        let coloured: { colours: number; areas: number; short?: boolean; brush?: number; blended?: number; check?: PaintCheck } | null = null;
+        let note: string | null = null;
+        const state = { inked: false };
+        const paintView: PaintView = view ?? { cw, ch, tiles: [{ x: 0, y: 0, w: cw, h: ch }], show: async () => [w.x + i.area.x, w.y + i.area.y], resized: false };
+        try {
+          coloured = await paintColour(i, ctx.signal, plan.toPicture, art, paintView, drawAll, onCanvasLines, state, mayColour, () => bringToFront(d, i.target, ctx.settings), fromPhoto);
+        } catch (e) {
+          if (e instanceof CapabilityError && e.code === 'cancelled') throw e;
+          if (!state.inked && !paintView.resized) await drawAll(outlines);
+          note = `Colouring stopped before it finished (${e instanceof Error ? e.message.slice(0, 200) : String(e)}), so some areas may be left white${state.inked || !paintView.resized ? '; the outlines are all drawn' : ''}. Tell the user plainly; do not draw again or colour it by hand.`;
+        }
+        const finished = coloured?.short
+          ? 'Finished: inked and coloured, but this computer was drawing slowly, so some colour detail was left out to finish in time. Tell the user that plainly. Do not draw it again or change it unless the user asks.'
+          : 'Finished: coloured and inked. Do not draw it again or change it unless the user asks.';
+        // What Keo saw when it checked its own painting, said plainly.
+        const ck = coloured?.check;
+        const checked = !ck
+          ? ''
+          : ck.wrongBefore < 0
+            ? ` ${ck.note ?? 'Keo could not check its painting.'}`
+            : ` Keo checked its painting against its plan: ${ck.wrongBefore}% of the canvas differed${ck.fixed ? `, and it repainted ${ck.fixed} pixels` : ''}; ${ck.spots.length ? `${ck.spots.length} spot(s) still differ (${ck.wrongAfter}%)${ck.markup ? `, marked in red on a copy (${ck.markup}), shown to the user` : ''}. Tell the user plainly where, and offer to repaint them` : 'now it matches'}.${ck.note ? ` ${ck.note}` : ''}`;
+        const sized = paintView.resized ? ` Keo made the canvas bigger (${cw}×${ch} pixels) for more detail; it may need scrolling (or zooming out) to see it all.` : '';
+        return { strokes: strokes.length, points, method, coloured, note: (note ?? finished) + checked + sized + viewNote, ...(slowBatches ? { slowBatches } : {}) };
+      } finally {
+        if (renewHold) clearInterval(renewHold);
+        if (b.holdInput) await holdFor(0);
+        if (held.setAside) console.warn("[draw] the user's own input set aside while drawing", held.setAside);
       }
-      const finished = coloured?.short
-        ? 'Finished: inked and coloured, but this computer was drawing slowly, so some colour detail was left out to finish in time. Tell the user that plainly. Do not draw it again or change it unless the user asks.'
-        : 'Finished: coloured and inked. Do not draw it again or change it unless the user asks.';
-      const sized = paintView.resized ? ` Keo made the canvas bigger (${cw}×${ch} pixels) for more detail; it may need scrolling (or zooming out) to see it all.` : '';
-      return { strokes: strokes.length, points, method, coloured, note: (note ?? finished) + sized + viewNote, ...(slowBatches ? { slowBatches } : {}) };
     },
     async verify(_i, o) {
       return { verified: null, detail: `${o.strokes} strokes traced${o.coloured ? `, ${o.coloured.areas} colour strokes in ${o.coloured.colours} colours` : ''}. Look at the canvas to check the picture.${o.note ? ` ${o.note}` : ''}` };
@@ -579,21 +631,25 @@ export function drawPictureCapabilities(
     refocus: () => Promise<unknown> = async () => undefined,
     /** Painting from a photo: soft blending between similar colours, and the palette's corner painted too. */
     blend = false,
-  ): Promise<{ colours: number; areas: number; short?: boolean; brush?: number; blended?: number }> {
+  ): Promise<{ colours: number; areas: number; short?: boolean; brush?: number; blended?: number; check?: PaintCheck }> {
     const b = d.desktop.backend;
     if (!art.rgba) throw new Error('the coloured picture could not be read');
     if (!b.setClipboardFiles || !d.lineArt?.paletteFile) throw new Error('pasting a palette is not available here');
     const { cw, ch } = view;
-    const rgba = art.rgba;
+    // From a photo, its grain is smoothed first (edges kept): the tones of a face become clean,
+    // even bands like a painter's instead of ragged patches ("melted"), with fewer strokes to paint.
+    const rgba = blend ? smoothPhoto(art.rgba) : art.rgba;
     // A big canvas gets more colours: smoother shading on skin and cloth. From a photo, many more:
     // with few colours a face turns into flat patches; with 128 it reads as clear as the photo.
     const NCOL = blend ? 128 : Math.max(cw, ch) > 600 ? 20 : 14;
+    // In-between colours for soft blending along the borders of similar tones.
+    const MIDS = 12;
     // The palette: the colours, the in-between colours for blending, then black. With many colours the
     // swatches are smaller and go in rows across the top.
     const SW = blend ? 8 : 12;
     const GAP = blend ? 2 : 5;
     const pitch = SW + GAP;
-    const slots = NCOL + (blend ? 6 : 0) + 1;
+    const slots = NCOL + (blend ? MIDS : 0) + 1;
     const perRow = blend ? Math.max(10, Math.floor((cw - 2 * EDGE - 140) / pitch)) : NCOL + 1;
     const stripW = Math.min(slots, perRow) * pitch;
     const stripH = Math.ceil(slots / perRow) * pitch;
@@ -674,7 +730,7 @@ export function drawPictureCapabilities(
     const paper: [number, number] = [Math.min(cw - 1 - EDGE, cornerW - 20), 30];
     // 1. The palette strip (the colours, then black for the ink), pasted into the top-left corner.
     // The in-between colours for soft blending go on a second row of the palette, with the black.
-    const soft = blend ? blendPlan(first.label, cw, ch, paints, { maxMids: 6, minLength: 8 }) : { mids: [] as Rgb[], lines: [] as Array<Array<Array<[number, number]>>> };
+    const soft = blend ? blendPlan(first.label, cw, ch, paints, { maxMids: MIDS, minLength: 8 }) : { mids: [] as Rgb[], lines: [] as Array<Array<Array<[number, number]>>> };
     const colours: Rgb[] = [...paints, ...soft.mids, [0, 0, 0]];
     const file = d.lineArt.paletteFile(paletteImage(colours, SW, GAP, perRow));
     // Once more after a moment if the clipboard was busy or slow the first time.
@@ -845,7 +901,20 @@ export function drawPictureCapabilities(
       blended++;
     }
     if (!lines) await drawLines();
-    // 6. The palette and the test lines go: a few broad strokes of paper white over that corner.
+    // 6. Keo steps back and looks at its painting, like an artist: every pixel that is not the colour
+    //    it planned there (a stray line, a missed patch, a streak, a mark on the white border) is
+    //    painted again with the fine pencil, and it looks once more. What is still wrong is marked
+    //    on a copy for the user. (Before the palette goes: the touch-up needs its colours.)
+    let check: PaintCheck | undefined;
+    if (blend && !signal.aborted) {
+      try {
+        check = await selfCheck();
+      } catch (e) {
+        if (e instanceof CapabilityError && e.code === 'cancelled') throw e;
+        check = { wrongBefore: -1, wrongAfter: -1, fixed: 0, spots: [], note: `Keo could not check its painting (${e instanceof Error ? e.message.slice(0, 120) : String(e)}).` };
+      }
+    }
+    // 7. The palette and the test lines go: a few broad strokes of paper white over that corner.
     await press(picker);
     await click(await inCorner(...paper), 250, 'the paper');
     await press(pencil);
@@ -876,7 +945,85 @@ export function drawPictureCapabilities(
       }
     }
     await setSize([HOME]);
-    return { colours: paints.length, areas, brush, ...(short ? { short } : {}), ...(soft.mids.length ? { blended } : {}) };
+    return { colours: paints.length, areas, brush, ...(short ? { short } : {}), ...(soft.mids.length ? { blended } : {}), ...(check ? { check } : {}) };
+
+    /** The canvas as it is now (RGBA, cw×ch), from screenshots of each section; null if it cannot be seen. */
+    async function canvasNow(): Promise<Uint8Array | null> {
+      if (!b.screenshot || !d.lineArt?.rgbaOf) return null;
+      const out = new Uint8Array(cw * ch * 4);
+      for (const t of view.tiles) {
+        const [ox, oy] = await view.show(t);
+        const png = await b.screenshot({ x: Math.round(ox + t.x), y: Math.round(oy + t.y), width: t.w, height: t.h }).catch(() => null);
+        const img = png ? d.lineArt.rgbaOf(png) : null;
+        if (!img || img.width !== t.w || img.height !== t.h) return null;
+        for (let y = 0; y < t.h; y++) out.set(img.data.subarray(y * t.w * 4, (y + 1) * t.w * 4), ((t.y + y) * cw + t.x) * 4);
+      }
+      return out;
+    }
+
+    async function selfCheck(): Promise<PaintCheck> {
+      const corner = { x: 0, y: 0, w: cornerW, h: cornerH };
+      const pct = (m: Uint8Array) => {
+        let n = 0;
+        for (const v of m) n += v;
+        return Math.round((n / (cw * ch)) * 1000) / 10;
+      };
+      const seen = await canvasNow();
+      if (!seen) return { wrongBefore: -1, wrongAfter: -1, fixed: 0, spots: [], note: 'Keo could not see the whole canvas to check it.' };
+      const wrong = paintMismatch(seen, label, paints, cw, ch, corner, 60, true);
+      const wrongBefore = pct(wrong);
+      // Much of it "wrong" means Keo is not seeing its painting (another window over it, the view moved): no guessing.
+      if (wrongBefore > 8) return { wrongBefore, wrongAfter: wrongBefore, fixed: 0, spots: [], note: 'Most of the canvas did not look like Keo’s painting (something may be covering it), so nothing was repainted.' };
+      let fixed = 0;
+      let note: string | undefined;
+      // The pixels to paint again in one colour (-1: paper white).
+      const todo = (c: number) => {
+        const m = new Uint8Array(cw * ch);
+        let n = 0;
+        for (let k = 0; k < m.length; k++)
+          if (wrong[k] && (c < 0 ? label[k]! < 0 : label[k] === c)) {
+            m[k] = 1;
+            n++;
+          }
+        return { m, n };
+      };
+      // Paper first (stray marks on the white border), then each colour in painting order.
+      for (const c of [-1, ...order]) {
+        const { m, n } = todo(c);
+        if (!n) continue;
+        if (!mayPaint()) {
+          note = 'Time ran short, so not every spot was repainted.';
+          break;
+        }
+        if (c < 0) {
+          await press(picker!);
+          await click(await inCorner(...paper), 250, 'the paper');
+          await press(pencil!);
+        } else await pick(c);
+        if (size !== pencilKeys) {
+          await setSize(pencilKeys);
+          size = pencilKeys;
+        }
+        if (!(await drawCanvas(pencilPaths(m, m, cw, ch), mayPaint))) {
+          note = 'Time ran short, so not every spot was repainted.';
+          break;
+        }
+        fixed += n;
+      }
+      const now = fixed ? await canvasNow() : seen;
+      const left = now ? paintMismatch(now, label, paints, cw, ch, corner, 60, true) : wrong;
+      const spots = troubleSpots(left, cw, ch).slice(0, 8);
+      let markup: string | undefined;
+      if (spots.length && now && d.lineArt?.saveCheck) {
+        try {
+          markup = d.lineArt.saveCheck(markSpots(now, cw, ch, spots));
+        } catch {
+          /* the copy is a courtesy: the painting itself is done */
+        }
+      }
+      return { wrongBefore, wrongAfter: pct(left), fixed, spots: spots.map(({ x, y, w, h }) => ({ x, y, w, h })), ...(markup ? { markup } : {}), ...(note ? { note } : {}) };
+    }
+
   }
 
   return [draw] as AnyCapability[];

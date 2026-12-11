@@ -290,12 +290,27 @@ export function colourMap(cw: number, ch: number, sample: (x: number, y: number)
   // From a photo no outlines are drawn: a dark eye, lash or letter is painted in its own colour
   // (taking the colour on its left would smear streaks across it).
   const isInk = (k: number) => ink && dark[k] === 1 && solid[k] === 0;
+  // From a photo, the smooth areas (skin, sky, a cheek in the sun) count for more when the palette
+  // is chosen: there every step between two tones shows as a hard edge (a face looks "melted"),
+  // while busy areas (leaves, grass) hide it. So a face gets finer steps of its tones.
+  const smoothWeight = (x: number, y: number): number => {
+    const c = px[y * cw + x]!;
+    let worst = 0;
+    for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3]] as const) {
+      const xx = x + dx;
+      const yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= cw || yy >= ch) continue;
+      const o = px[yy * cw + xx];
+      if (o) worst = Math.max(worst, Math.abs(o[0] - c[0]) + Math.abs(o[1] - c[1]) + Math.abs(o[2] - c[2]));
+    }
+    return worst < 24 ? 4 : worst < 60 ? 2 : 1;
+  };
   const seen: Array<Omit<Region, 'paint'>> = [];
   for (let y = 0; y < ch; y += 3)
     for (let x = 0; x < cw; x += 3) {
       const k = y * cw + x;
       const c = px[k];
-      if (c && !isPaper(c) && !isInk(k)) seen.push({ seed: [x, y], colour: c, area: 1 });
+      if (c && !isPaper(c) && !isInk(k)) seen.push({ seed: [x, y], colour: c, area: ink ? 1 : smoothWeight(x, y) });
     }
   if (!seen.length) return { colours: [], label };
   const colours = fixed ?? palette(seen, max).colours;
@@ -776,4 +791,141 @@ export function patchPlan(
     }
   }
   return usable.filter((c) => runs.has(c)).map((c) => ({ colour: c, at: at[c]!, strokes: runs.get(c)! }));
+}
+
+/**
+ * A photo with its grain smoothed and its edges kept (a bilateral filter, `passes` times): pixels
+ * average with nearby pixels of a similar colour only, so skin and sky become clean gradients while
+ * eyes, lips and letters stay sharp. RGBA in, a new RGBA out (alpha kept).
+ */
+export function smoothPhoto(img: { width: number; height: number; data: Uint8Array }, radius = 3, sigmaColour = 18, passes = 2): { width: number; height: number; data: Uint8Array } {
+  const { width: w, height: h } = img;
+  const space = new Float64Array(radius * 2 + 1);
+  for (let d = -radius; d <= radius; d++) space[d + radius] = Math.exp(-(d * d) / (2 * (radius / 2) ** 2));
+  const range = new Float64Array(3 * 255 * 255 + 1);
+  for (let k = 0; k < range.length; k++) range[k] = Math.exp(-k / (2 * sigmaColour * sigmaColour));
+  let src = img.data;
+  for (let pass = 0; pass < passes; pass++) {
+    const out = new Uint8Array(src.length);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const k = (y * w + x) * 4;
+        const [r0, g0, b0] = [src[k]!, src[k + 1]!, src[k + 2]!];
+        let [r, g, b, ws] = [0, 0, 0, 0];
+        for (let dy = -radius; dy <= radius; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -radius; dx <= radius; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const q = (yy * w + xx) * 4;
+            const dr = src[q]! - r0;
+            const dg = src[q + 1]! - g0;
+            const db = src[q + 2]! - b0;
+            const wt = space[dy + radius]! * space[dx + radius]! * range[dr * dr + dg * dg + db * db]!;
+            r += wt * src[q]!;
+            g += wt * src[q + 1]!;
+            b += wt * src[q + 2]!;
+            ws += wt;
+          }
+        }
+        out[k] = Math.round(r / ws);
+        out[k + 1] = Math.round(g / ws);
+        out[k + 2] = Math.round(b / ws);
+        out[k + 3] = src[k + 3]!;
+      }
+    src = out;
+  }
+  return { width: w, height: h, data: src };
+}
+
+/**
+ * Keo checking its own painting: the canvas pixels (`seen`, RGBA, cw×ch) that are not the colour
+ * planned there. A pixel counts as right if it is close (`tol`, summed RGB) to the colour planned for
+ * it or for a neighbour (an edge a pixel off is not an error; neither is a blended in-between colour).
+ * Paper in the plan (-1) and the `skip` box (the palette's corner) are not checked.
+ */
+export function paintMismatch(seen: Uint8Array, label: Int16Array, colours: Rgb[], cw: number, ch: number, skip?: { x: number; y: number; w: number; h: number }, tol = 60, paper = false): Uint8Array {
+  const wrong = new Uint8Array(cw * ch);
+  const WHITE: Rgb = [255, 255, 255];
+  // With `paper`, paper in the plan is checked too (a stray mark on the white border).
+  const of = (l: number): Rgb | null => (l >= 0 ? colours[l]! : paper ? WHITE : null);
+  const near = (k: number, c: Rgb) => Math.abs(seen[k * 4]! - c[0]) + Math.abs(seen[k * 4 + 1]! - c[1]) + Math.abs(seen[k * 4 + 2]! - c[2]) <= tol;
+  for (let y = 0; y < ch; y++)
+    for (let x = 0; x < cw; x++) {
+      const k = y * cw + x;
+      const l = label[k]!;
+      const a = of(l);
+      if (!a) continue;
+      if (skip && x >= skip.x && x < skip.x + skip.w && y >= skip.y && y < skip.y + skip.h) continue;
+      if (near(k, a)) continue;
+      let ok = false;
+      for (let dy = -1; dy <= 1 && !ok; dy++)
+        for (let dx = -1; dx <= 1 && !ok; dx++) {
+          const xx = x + dx;
+          const yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= cw || yy >= ch) continue;
+          const n = label[yy * cw + xx]!;
+          const b = of(n);
+          if (!b) continue;
+          // Its neighbour's colour, or the in-between colour of the two (soft blending).
+          if (near(k, b) || (n !== l && near(k, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]))) ok = true;
+        }
+      if (!ok) wrong[k] = 1;
+    }
+  return wrong;
+}
+
+/** Where the wrong pixels gather (cells of `cell` px with at least `min` of them, joined): boxes, most wrong first. */
+export function troubleSpots(wrong: Uint8Array, cw: number, ch: number, cell = 32, min = 24): Array<{ x: number; y: number; w: number; h: number; count: number }> {
+  const gw = Math.ceil(cw / cell);
+  const gh = Math.ceil(ch / cell);
+  const count = new Int32Array(gw * gh);
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) if (wrong[y * cw + x]) count[Math.floor(y / cell) * gw + Math.floor(x / cell)]!++;
+  const seen = new Uint8Array(gw * gh);
+  const spots: Array<{ x: number; y: number; w: number; h: number; count: number }> = [];
+  for (let g = 0; g < gw * gh; g++) {
+    if (seen[g] || count[g]! < min) continue;
+    let [x0, y0, x1, y1, n] = [gw, gh, -1, -1, 0];
+    const stack = [g];
+    seen[g] = 1;
+    while (stack.length) {
+      const c = stack.pop()!;
+      const [cx, cy] = [c % gw, Math.floor(c / gw)];
+      [x0, y0, x1, y1] = [Math.min(x0, cx), Math.min(y0, cy), Math.max(x1, cx), Math.max(y1, cy)];
+      n += count[c]!;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const [nx, ny] = [cx + dx, cy + dy];
+        if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+        const o = ny * gw + nx;
+        if (!seen[o] && count[o]! >= min) {
+          seen[o] = 1;
+          stack.push(o);
+        }
+      }
+    }
+    spots.push({ x: x0 * cell, y: y0 * cell, w: Math.min(cw, (x1 + 1) * cell) - x0 * cell, h: Math.min(ch, (y1 + 1) * cell) - y0 * cell, count: n });
+  }
+  return spots.sort((a, b) => b.count - a.count);
+}
+
+/** A copy of the canvas (RGBA) with a red frame around each spot, to show the user. */
+export function markSpots(rgba: Uint8Array, cw: number, ch: number, spots: Array<{ x: number; y: number; w: number; h: number }>): { width: number; height: number; data: Uint8Array } {
+  const data = Uint8Array.from(rgba);
+  const put = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= cw || y >= ch) return;
+    data.set([230, 30, 40, 255], (y * cw + x) * 4);
+  };
+  for (const s of spots)
+    for (let t = 0; t < 3; t++) {
+      for (let x = s.x - t; x <= s.x + s.w + t; x++) {
+        put(x, s.y - t);
+        put(x, s.y + s.h + t);
+      }
+      for (let y = s.y - t; y <= s.y + s.h + t; y++) {
+        put(s.x - t, y);
+        put(s.x + s.w + t, y);
+      }
+    }
+  return { width: cw, height: ch, data };
 }

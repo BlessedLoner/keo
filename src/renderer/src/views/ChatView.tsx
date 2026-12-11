@@ -615,7 +615,9 @@ function WorkSummary({ plan, tools, conversationId, working, turn, since }: { pl
     const task = taskOf(t);
     if (task?.steps[0]?.state === 'awaiting_authorization' || t.outcome === 'awaiting_authorization') return true;
     if (t.cards || t.briefing || (t.choices && t.choices.length > 0)) return true;
-    if ((t.visual || t.guide) && t.outcome === 'executed') return true;
+    if ((t.visual || t.guide || t.nextStep) && t.outcome === 'executed') return true;
+    // A painting Keo checked and found spots still wrong in: the marked copy is shown.
+    if (t.capabilityId === 'desktop.draw_picture' && task?.state === 'completed' && (task.steps[0]?.result as { coloured?: { check?: { markup?: string } } | null } | undefined)?.coloured?.check?.markup) return true;
     return t.capabilityId.startsWith('picture.') && task?.state === 'completed' && !!(task.steps[0]?.result as { path?: string } | undefined)?.path;
   };
   const inline = tools.filter(shown);
@@ -773,6 +775,7 @@ function ToolCard({ t, conversationId }: { t: ToolActivity; conversationId: stri
     } else if (task.state === 'cancelled') o = step?.state === 'denied' ? OUTCOME.denied : { label: 'Cancelled', cls: 'danger' };
   }
   if (t.cards) return <ProductCards data={t.cards} />;
+  if (t.nextStep && t.outcome === 'executed') return <NextStepBox data={t.nextStep} conversationId={conversationId} />;
   // A 3D explanation: a box like a picture Keo made; clicking it opens it large.
   if ((t.visual || t.guide) && t.outcome === 'executed') {
     const v = app.settings.data?.voice;
@@ -794,6 +797,8 @@ function ToolCard({ t, conversationId }: { t: ToolActivity; conversationId: stri
   // A picture or animation Keo made: shown right here, like a reply.
   const made = t.capabilityId.startsWith('picture.') && task?.state === 'completed' ? (step?.result as { path?: string } | undefined)?.path : undefined;
   if (made) return <PictureResult path={made} summary={t.summary} />;
+  // A painting Keo checked itself: the copy with the spots still wrong marked in red.
+  const checkedCopy = t.capabilityId === 'desktop.draw_picture' && task?.state === 'completed' ? (step?.result as { coloured?: { check?: { markup?: string } } | null } | undefined)?.coloured?.check?.markup : undefined;
   return (
     <div className={`tool-card ${t.outcome}`}>
       <Icon name={task?.state === 'running' ? 'pulse' : 'shield'} size={15} />
@@ -806,6 +811,7 @@ function ToolCard({ t, conversationId }: { t: ToolActivity; conversationId: stri
             <code>{said.technical}</code>
           </details>
         )}
+        {checkedCopy && <PictureResult path={checkedCopy} summary="Keo checked its painting: the places still different from the picture are marked in red" />}
         {t.choices && t.choices.length > 0 && (
           <div className="choices" role="group" aria-label="Choose one">
             {t.choices.map((c) => (
@@ -823,6 +829,33 @@ function ToolCard({ t, conversationId }: { t: ToolActivity; conversationId: stri
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * The next-step box at the end of a piece of work: what is done, and the one decision left to the
+ * user, with answer buttons (the first is Keo's recommendation). A button sends its words as the reply.
+ */
+function NextStepBox({ data, conversationId }: { data: NonNullable<ToolActivity['nextStep']>; conversationId: string }) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  const answer = (o: string) => {
+    setChosen(o);
+    void invoke('chat:send', { conversationId, text: o }).catch(() => setChosen(null));
+  };
+  return (
+    <section className="next-step" aria-label="Next step">
+      <p className="next-recap">{data.recap}</p>
+      {data.question && <p className="next-question">{data.question}</p>}
+      {data.question && data.options.length > 0 && (
+        <div className="next-options" role="group" aria-label={data.question}>
+          {data.options.map((o, k) => (
+            <button key={o} className={`btn sm ${k === 0 ? 'primary' : ''}`} disabled={!!chosen} aria-pressed={chosen === o} onClick={() => answer(o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 

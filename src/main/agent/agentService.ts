@@ -1303,9 +1303,10 @@ export class AgentService {
         // A 3D explanation: the scene goes to the chat; the model gets a short receipt, not its own scene back.
         const visual = cap.id === 'visual.explain' ? (out as { scene?: ToolActivity['visual'] }).scene : undefined;
         const guide = cap.id === 'visual.guide' ? (out as { guide?: ToolActivity['guide'] }).guide : undefined;
+        const nextStep = cap.id === 'keo.next_step' ? (out as { nextStep?: ToolActivity['nextStep'] }).nextStep : undefined;
         const toModel = visual ? { ...(out as Record<string, unknown>), scene: '(shown to the user)' } : guide ? { ...(out as Record<string, unknown>), guide: '(shown to the user)' } : forModel;
         return {
-          activity: { ...base, summary, outcome, detail: brief(toModel), ...(cards ? { cards } : {}), ...(briefing ? { briefing } : {}), ...(visual ? { visual } : {}), ...(guide ? { guide } : {}) },
+          activity: { ...base, summary, outcome, detail: brief(toModel), ...(cards ? { cards } : {}), ...(briefing ? { briefing } : {}), ...(visual ? { visual } : {}), ...(guide ? { guide } : {}), ...(nextStep ? { nextStep } : {}) },
           content: wrap(cap.outputTrust === 'external', { status: 'succeeded', result: toModel }),
           isError: false,
         };

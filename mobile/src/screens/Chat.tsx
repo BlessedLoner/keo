@@ -145,7 +145,7 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
           </View>
         )}
         {msgs.map((m) => (
-          <Bubble key={m.id} m={m} live={live?.messageId === m.id ? live.text : null} />
+          <Bubble key={m.id} m={m} live={live?.messageId === m.id ? live.text : null} onAnswer={id ? (words) => void controller.send(id, words, { attachments: [] }).catch((e) => Alert.alert('Not sent', e instanceof Error ? e.message : String(e))) : undefined} />
         ))}
       </ScrollView>
       {pics.length > 0 && (
@@ -192,7 +192,39 @@ function Thread({ id, onBack, onCreated }: { id: string | null; onBack: () => vo
   );
 }
 
-function Bubble({ m, live }: { m: PhoneMessage; live: string | null }) {
+/** The next-step box Keo put under a reply on the PC: what is done, and one question with answer buttons. */
+type NextStepMeta = { recap: string; question?: string; options: string[] };
+
+function NextStep({ data, onAnswer }: { data: NextStepMeta; onAnswer?: (words: string) => void }) {
+  const [chosen, setChosen] = useState<string | null>(null);
+  return (
+    <View style={styles.next}>
+      <Text style={type.small}>{data.recap}</Text>
+      {data.question ? <Text style={[type.body, { fontFamily: font.medium, marginTop: space.sm }]}>{data.question}</Text> : null}
+      {data.question && data.options.length > 0 && onAnswer ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginTop: space.sm }}>
+          {data.options.map((o, k) => (
+            <Pressable
+              key={o}
+              accessibilityRole="button"
+              accessibilityLabel={o}
+              disabled={!!chosen}
+              onPress={() => {
+                setChosen(o);
+                onAnswer(o);
+              }}
+              style={[styles.option, k === 0 && styles.optionMain, chosen && chosen !== o && { opacity: 0.4 }]}
+            >
+              <Text style={[type.small, { color: k === 0 ? '#0b0b0d' : color.text, fontFamily: font.medium }]}>{o}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; onAnswer?: (words: string) => void }) {
   if (m.role === 'user') {
     const pics = ((m.meta.attachments as Attachment[] | undefined) ?? []).filter((a) => a.kind === 'image');
     return (
@@ -225,6 +257,7 @@ function Bubble({ m, live }: { m: PhoneMessage; live: string | null }) {
   const text = live ?? m.content;
   const asked = (m.meta.askedPc as Array<{ request: string }> | undefined) ?? [];
   const error = typeof m.meta.error === 'string' ? m.meta.error : null;
+  const next = ((m.meta.tools as Array<{ nextStep?: NextStepMeta }> | undefined) ?? []).map((t) => t.nextStep).filter((n): n is NextStepMeta => !!n && typeof n.recap === 'string').pop();
   return (
     <View style={{ gap: space.xs }}>
       {m.status === 'streaming' && !text ? <Text style={type.small}>Keo is thinking…</Text> : <Rich text={text} />}
@@ -232,6 +265,7 @@ function Bubble({ m, live }: { m: PhoneMessage; live: string | null }) {
       {m.status === 'cancelled' && <Text style={[type.small, { color: color.text3 }]}>Stopped.</Text>}
       {m.status === 'interrupted' && <Text style={[type.small, { color: color.text3 }]}>The app closed before this finished.</Text>}
       {m.status === 'error' && <Text style={[type.small, { color: color.bad }]}>{error ?? 'Something went wrong.'}</Text>}
+      {next && <NextStep data={{ ...next, options: Array.isArray(next.options) ? next.options : [] }} onAnswer={onAnswer} />}
     </View>
   );
 }
@@ -249,5 +283,8 @@ const styles = StyleSheet.create({
   user: { alignSelf: 'flex-end', maxWidth: '100%', backgroundColor: color.glass3, borderRadius: radius.md, borderBottomRightRadius: 6, paddingHorizontal: space.md, paddingVertical: space.sm },
   composer: { flexDirection: 'row', alignItems: 'flex-end', gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hair },
   input: { flex: 1, minHeight: 44, maxHeight: 140, borderRadius: 22, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass, color: color.text, paddingHorizontal: space.lg, paddingTop: 11, paddingBottom: 11, fontFamily: font.regular, fontSize: 15 },
+  next: { borderWidth: 1, borderColor: color.hair2, borderRadius: radius.md, padding: space.md, marginTop: space.xs },
+  option: { borderWidth: 1, borderColor: color.hair2, borderRadius: 18, paddingVertical: 8, paddingHorizontal: 14 },
+  optionMain: { backgroundColor: '#e8e9ec', borderColor: '#e8e9ec' },
   send: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#e8e9ec', alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blendPlan, brushPlan, patchPlan, pencilPaths, colourLayers, colourMap, paintOrder, smoothLabels, strokeWidth, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
+import { smoothPhoto, paintMismatch, troubleSpots, markSpots, blendPlan, brushPlan, patchPlan, pencilPaths, colourLayers, colourMap, paintOrder, smoothLabels, strokeWidth, palette, paletteImage, rasterize, regions, swatchBoxes, type Rgb } from '../src/main/desktop/colourPlan';
 import { fitWhole, lineArtPrompt } from '../src/main/capabilities/drawPicture';
 
 /** A square outline (0–1000 units) on a 100×100 canvas, split in two by a middle line. */
@@ -390,5 +390,77 @@ describe('fine pencil touch-ups', () => {
       expect(hit[k]).toBe(1);
     }
     expect(strokes.length).toBeLessThan(specks / 10);
+  });
+});
+
+describe('smoothPhoto', () => {
+  it('evens out grain inside an area but keeps a sharp edge between two different colours', () => {
+    const w = 20;
+    const h = 10;
+    const data = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const k = (y * w + x) * 4;
+        // Left: skin with grain (±6); right: dark hair.
+        const v = x < 10 ? 200 + ((x + y) % 2 ? 6 : -6) : 30;
+        data.set([v, v, v, 255], k);
+      }
+    const out = smoothPhoto({ width: w, height: h, data }).data;
+    const at = (x: number, y: number) => out[(y * w + x) * 4]!;
+    expect(Math.abs(at(4, 5) - 200)).toBeLessThan(3);
+    expect(Math.abs(at(5, 5) - 200)).toBeLessThan(3);
+    expect(at(9, 5)).toBeGreaterThan(185);
+    expect(at(10, 5)).toBeLessThan(45);
+    expect(out[(5 * w + 4) * 4 + 3]).toBe(255);
+  });
+});
+
+describe('Keo checks its own painting', () => {
+  it('finds a stray streak and a missed patch, but not a border a pixel off or a blended tone', () => {
+    const cw = 64;
+    const ch = 48;
+    const colours: Rgb[] = [
+      [200, 150, 110],
+      [60, 40, 30],
+    ];
+    const label = new Int16Array(cw * ch);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) label[y * cw + x] = x < 32 ? 0 : 1;
+    const seen = new Uint8Array(cw * ch * 4);
+    for (let y = 0; y < ch; y++)
+      for (let x = 0; x < cw; x++) {
+        // Top half: the border painted a pixel to the right. Bottom half: a blended in-between line along it.
+        const c: Rgb = y < 24 ? (x < 33 ? colours[0]! : colours[1]!) : x < 32 ? colours[0]! : x === 32 ? [130, 95, 70] : colours[1]!;
+        seen.set([...c, 255], (y * cw + x) * 4);
+      }
+    // A light streak across the dark side, and a white (missed) patch on the light side.
+    for (let x = 40; x < 60; x++) seen.set([210, 210, 230, 255], (10 * cw + x) * 4);
+    for (let y = 30; y < 40; y++) for (let x = 5; x < 15; x++) seen.set([255, 255, 255, 255], (y * cw + x) * 4);
+    const wrong = paintMismatch(seen, label, colours, cw, ch);
+    let n = 0;
+    for (const v of wrong) n += v;
+    expect(n).toBe(20 + 100);
+    expect(wrong[10 * cw + 50]).toBe(1);
+    expect(wrong[20 * cw + 32]).toBe(0);
+    expect(wrong[30 * cw + 32]).toBe(0);
+    const spots = troubleSpots(wrong, cw, ch, 16, 10);
+    expect(spots.length).toBe(2);
+    expect(spots.some((s) => s.x <= 5 && s.x + s.w >= 15 && s.y <= 30 && s.y + s.h >= 40)).toBe(true);
+    const marked = markSpots(seen, cw, ch, spots).data;
+    expect([...marked.slice((spots[0]!.y * cw + spots[0]!.x) * 4, (spots[0]!.y * cw + spots[0]!.x) * 4 + 3)]).toEqual([230, 30, 40]);
+  });
+});
+
+describe('Keo checks the white border too', () => {
+  it('finds a stray mark on paper only when paper is checked, and never inside the palette corner', () => {
+    const cw = 40;
+    const ch = 30;
+    const label = new Int16Array(cw * ch).fill(-1);
+    const seen = new Uint8Array(cw * ch * 4).fill(255);
+    // A brown stray line on the paper, and the palette (dark swatches) in the corner.
+    for (let x = 10; x < 30; x++) seen.set([120, 70, 40, 255], (20 * cw + x) * 4);
+    for (let x = 0; x < 8; x++) seen.set([0, 0, 0, 255], (2 * cw + x) * 4);
+    const count = (m: Uint8Array) => m.reduce((a, v) => a + v, 0);
+    expect(count(paintMismatch(seen, label, [], cw, ch))).toBe(0);
+    expect(count(paintMismatch(seen, label, [], cw, ch, { x: 0, y: 0, w: 10, h: 6 }, 60, true))).toBe(20);
   });
 });

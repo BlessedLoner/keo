@@ -138,6 +138,8 @@ export interface ToolActivity {
   choices?: string[];
   /** The morning briefing card (briefing.today). */
   briefing?: Briefing;
+  /** The next-step box at the end of a piece of work (keo.next_step): a recap, and one question with answer buttons. */
+  nextStep?: { recap: string; question?: string; options: string[] };
 }
 
 /** What briefing.today gathered from the user's own sources. Text from email, events, file names and the web is untrusted. */

@@ -265,6 +265,10 @@ a { color: var(--accent); }
 .tool-card.denied, .tool-card.failed, .tool-card.rejected { border-color: rgba(255, 93, 108, 0.3); }
 .tool-card.uncertain { border-color: rgba(255, 191, 71, 0.5); }
 .tool-card .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.next-step { border: 1px solid var(--line, rgba(255, 255, 255, 0.12)); border-radius: 12px; padding: 12px 14px; margin: 8px 0; background: var(--panel-2, rgba(255, 255, 255, 0.03)); }
+.next-step .next-recap { margin: 0; opacity: 0.85; }
+.next-step .next-question { margin: 10px 0 0; font-weight: 600; }
+.next-step .next-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 
 .product-cards { display: flex; flex-direction: column; gap: 8px; }
 .product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
