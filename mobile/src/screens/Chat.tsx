@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Animated, Easing, FlatList, Linking, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, Image, type ScrollViewInstance } from 'react-native';
@@ -10,6 +11,7 @@ import { color, font, radius, space, type } from '../theme';
 import { Empty, KeoFace, Screen } from '../ui';
 import { AccountButton } from './Account';
 import { Rich } from './Rich';
+import { plainText } from '../lib/rich';
 import * as ImagePicker from 'expo-image-picker';
 import { newId } from '../lib/chatStore';
 import type { Attachment } from '../lib/chatController';
@@ -408,7 +410,26 @@ function NextStep({ data, onAnswer }: { data: NextStepMeta; onAnswer?: (words: s
   );
 }
 
+/** Copies text to the phone's clipboard, with a tap of feedback; says "Copied" for a moment. */
+function useCopy(): [boolean, (text: string) => void] {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+  return [
+    copied,
+    (text: string) => {
+      void Clipboard.setStringAsync(text).then(() => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+        setCopied(true);
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), 1600);
+      });
+    },
+  ];
+}
+
 function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; onAnswer?: (words: string) => void }) {
+  const [copied, copy] = useCopy();
   if (m.role === 'user') {
     const pics = ((m.meta.attachments as Attachment[] | undefined) ?? []).filter((a) => a.kind === 'image');
     return (
@@ -430,10 +451,12 @@ function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; o
           </View>
         )}
         {m.content ? (
-          <View style={styles.user}>
+          // Long-press your own message to copy it.
+          <Pressable accessibilityHint="Long-press to copy" onLongPress={() => copy(m.content)} delayLongPress={350} style={({ pressed }) => [styles.user, pressed && { opacity: 0.85 }]}>
             <Text style={type.body}>{m.content}</Text>
-          </View>
+          </Pressable>
         ) : null}
+        {copied && <Text style={[type.small, { fontSize: 12, color: color.text3 }]}>Copied</Text>}
       </View>
     );
   }
@@ -460,6 +483,12 @@ function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; o
           ))}
         </View>
       )}
+      {m.status !== 'streaming' && text.trim() ? (
+        <Pressable accessibilityRole="button" accessibilityLabel="Copy reply" onPress={() => copy(plainText(text))} hitSlop={10} style={({ pressed }) => [styles.copy, pressed && { backgroundColor: color.glass2 }]}>
+          <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={14} color={color.text3} />
+          <Text style={[type.small, { fontSize: 12, color: color.text3 }]}>{copied ? 'Copied' : 'Copy'}</Text>
+        </Pressable>
+      ) : null}
       {asked.length > 0 && <Text style={[type.small, { color: color.text3 }]}>Asked your PC: {asked.map((a) => `“${a.request}”`).join(', ')}</Text>}
       {m.status === 'cancelled' && <Text style={[type.small, { color: color.text3 }]}>Stopped.</Text>}
       {m.status === 'interrupted' && <Text style={[type.small, { color: color.text3 }]}>The app closed before this finished.</Text>}
@@ -478,6 +507,7 @@ function hostOf(url: string): string {
 }
 
 const styles = StyleSheet.create({
+  copy: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', paddingVertical: 3, paddingHorizontal: 8, borderRadius: 12 },
   source: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: 180, borderWidth: 1, borderColor: color.hair, borderRadius: 12, paddingVertical: 3, paddingHorizontal: 8 },
   round: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: color.hair2, alignItems: 'center', justifyContent: 'center' },
   search: { height: 42, borderRadius: radius.pill, borderWidth: 1, borderColor: color.hair, backgroundColor: color.glass, color: color.text, paddingHorizontal: space.lg, fontFamily: font.regular, fontSize: 15, marginBottom: space.sm },

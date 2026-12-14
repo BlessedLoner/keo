@@ -25,6 +25,15 @@ export function parseInline(s: string): Inline[] {
   return out.length ? out : [{ text: '' }];
 }
 
+/** A reply as plain text for copying: the words, lists and code, without the ** and # marks. */
+export function plainText(text: string): string {
+  const line = (spans: Inline[]) => spans.map((s) => s.text).join('');
+  return parseRich(text)
+    .map((b) => (b.kind === 'code' ? b.text : b.kind === 'list' ? b.items.map((it, i) => `${b.ordered ? `${i + 1}.` : '•'} ${line(it)}`).join('\n') : line(b.spans)))
+    .join('\n\n')
+    .trim();
+}
+
 export function parseRich(text: string): Block[] {
   const blocks: Block[] = [];
   const lines = text.replace(/\r\n/g, '\n').split('\n');

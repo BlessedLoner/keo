@@ -11,7 +11,7 @@ import { ChatEngine, SseReader, describePc, pickModel, readNextStep, systemPromp
 import { ChatController } from '../mobile/src/lib/chatController';
 import { MemoryChatStore } from '../mobile/src/lib/chatStore';
 import { PhoneSync } from '../mobile/src/lib/phoneSync';
-import { parseRich } from '../mobile/src/lib/rich';
+import { parseRich, plainText } from '../mobile/src/lib/rich';
 import { EMPTY_SNAPSHOT } from '../mobile/src/lib/remoteState';
 
 const GATEWAY = 'https://cloud.test/v1';
@@ -242,5 +242,12 @@ describe('Phone chats and PC chats', () => {
     expect(repo.create('Poster', null, 'phonechosen123').id).toBe('phonechosen123');
     expect(repo.create('Again', null, 'phonechosen123').id).not.toBe('phonechosen123');
     expect(repo.create('Odd', null, '../../x').id).not.toBe('../../x');
+  });
+});
+
+describe('Copying a reply on the phone', () => {
+  it('gives the words without the formatting marks, lists and code kept', () => {
+    const reply = '## Plan\n\nSend the **link** to *Kidbro*.\n\n- Open WhatsApp\n- Paste it\n\n```\nnpm run check\n```';
+    expect(plainText(reply)).toBe('Plan\n\nSend the link to Kidbro.\n\n• Open WhatsApp\n• Paste it\n\nnpm run check');
   });
 });
