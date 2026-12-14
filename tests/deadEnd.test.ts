@@ -14,3 +14,13 @@ describe('A reply that stops at "sign in first"', () => {
     expect(deadEndReply('I installed the update and restarted the app.', false)).toBe(false);
   });
 });
+
+describe('A question at the end of a build reply', () => {
+  it('a real question the work waits on is not held up; "it is ready, want more?" is', async () => {
+    const { waitsOnAnswer } = await import('../src/main/agent/agentService');
+    expect(waitsOnAnswer('Which payment provider should the shop use?')).toBe(true);
+    expect(waitsOnAnswer('Your racing game is ready! Want me to add engine sounds?')).toBe(false);
+    expect(waitsOnAnswer('I built the shop. Should I add a blog too?')).toBe(false);
+    expect(waitsOnAnswer('The shop is done.')).toBe(false);
+  });
+});

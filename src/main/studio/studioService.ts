@@ -1,5 +1,6 @@
 import { LUT_NAME, lutNameOf, parseCube } from '../../shared/studioLut';
 import { cutawayOps, type CutawayMoment, type CutawayPerson } from '../../shared/studioCutaways';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,7 @@ import { namesFor, type WordFix } from '../../shared/studioProofread';
 import { captionLines, dropLoops, pieces, readWav, spreadWords, voicedSpans, wavOf, type CaptionLine, type Word } from './captions';
 import { planCleanup, punchIns, type CleanupPlan } from './cleanup';
 import { SFX, sfxWav, type SfxKind } from './sfx';
+import { extractAac } from './audioTrack';
 import { keyBefore, Mp4Reader, Mp4Writer, type Mp4Track, type WriterAudio, type WriterVideo } from './mp4';
 import { readWebm, WebmWriter } from './webm';
 
@@ -391,22 +393,26 @@ export class StudioService {
       this.skipShow(id);
     }
   }
-  /** Inside a Keo tool call (its edits are Keo's). */
-  private keoDepth = 0;
+  /**
+   * Inside a Keo tool call (its edits are Keo's). Carried along that call's own async chain only, so an
+   * edit the user makes by hand while Keo works (another call) is never taken for Keo's and replayed.
+   */
+  private readonly keoScope = new AsyncLocalStorage<true>();
+  /** Whether the code running now is one of Keo's tool calls. */
+  byKeo(): boolean {
+    return this.keoScope.getStore() === true;
+  }
   private readonly shows = new Map<string, Promise<void>>();
   private readonly skipping = new Set<string>();
   /** Runs one of Keo's tool calls: while it is watched, its edits play step by step, and the call ends when the last step is shown. */
   async asKeo<T>(fn: () => Promise<T> | T, projectId?: string): Promise<T> {
-    this.keoDepth++;
-    try {
+    return this.keoScope.run(true, async () => {
       // Keo works where the user can see it: another project is brought on screen first.
       if (projectId && this.watching.size && !this.watching.has(projectId)) await this.bringOnScreen(projectId);
       const r = await fn();
       await Promise.all([...this.shows.values()]);
       return r;
-    } finally {
-      this.keoDepth--;
-    }
+    });
   }
   /** Asks Studio to open a project and waits (up to 3 s) until it is on screen. */
   private async bringOnScreen(projectId: string): Promise<void> {
@@ -759,7 +765,7 @@ export class StudioService {
   edit(id: string, ops: EditOp[]): { project: Project; changes: string[] } {
     const before = this.get(id);
     // Keo's edit while the user watches: shown step by step (with the same new ids as the result).
-    const live = this.keoDepth > 0 && this.watching.has(id) && this.liveEdits;
+    const live = this.byKeo() && this.watching.has(id) && this.liveEdits;
     if (!live) this.skipShow(id);
     const made: string[] = [];
     const fresh = () => crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10);
@@ -1002,6 +1008,20 @@ export class StudioService {
     }
   }
 
+  /** A video's sound on its own (.aac, made once and kept): for files too big to decode whole. */
+  audioFile(projectId: string, assetId: string): string | null {
+    const src = this.assetFile(projectId, assetId);
+    if (!src) return null;
+    const out = path.join(this.d.dir, 'made', `sound-${assetId}.aac`);
+    try {
+      if (fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(src).mtimeMs) return out;
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      return extractAac(src, out) ? out : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** AI clips still being made for a project (set by the app): Keo is told, so it never guesses. */
   aiPending: ((projectId: string) => string[]) | null = null;
 
@@ -1197,7 +1217,7 @@ export class StudioService {
     id: string,
     t: { words?: (wav: Buffer, signal: AbortSignal) => Promise<Word[]>; text?: (wav: Buffer, signal: AbortSignal) => Promise<string> },
     o: { force?: boolean; signal: AbortSignal; progress?: (done: number, total: number) => void },
-  ): Promise<{ project: Project; transcribed: number; words: number; exact: boolean; skipped: number; fixed: WordFix[] }> {
+  ): Promise<{ project: Project; transcribed: number; words: number; exact: boolean; skipped: number; fixed: WordFix[]; failed: string[] }> {
     let p = this.get(id);
     const fixed: WordFix[] = [];
     const exact = !!t.words;
@@ -1285,7 +1305,8 @@ export class StudioService {
     }
     if (failed.length === todo.length && todo.length) throw new StudioError(`Speech-to-text did not work: ${failed.slice(0, 2).join('; ')}`);
     if (todo.length) this.d.log.info('studio.transcribed', { files: todo.length - failed.length, words: count, exact, failed: failed.length, skipped });
-    return { project: p, transcribed: todo.length, words: count, exact, skipped, fixed };
+    // Files that failed are named, never counted as done.
+    return { project: p, transcribed: todo.length - failed.length, words: count, exact, skipped, fixed, failed };
   }
 
   /** A planned AI shot's frame: what it shows and how it will be filmed (kept with the picture). */
@@ -1322,7 +1343,7 @@ export class StudioService {
     id: string,
     t: { words?: (wav: Buffer, signal: AbortSignal) => Promise<Word[]>; text?: (wav: Buffer, signal: AbortSignal) => Promise<string> },
     o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal: AbortSignal; progress?: (done: number, total: number) => void },
-  ): Promise<{ project: Project; lines: CaptionLine[]; words: number; exact: boolean; skipped: number; fixed: WordFix[] }> {
+  ): Promise<{ project: Project; lines: CaptionLine[]; words: number; exact: boolean; skipped: number; fixed: WordFix[]; failed: string[] }> {
     if (projectDuration(this.get(id)) === 0) throw new StudioError('The timeline is empty: add a video with speech first.');
     const heard = await this.transcribe(id, t, { signal: o.signal, ...(o.progress ? { progress: o.progress } : {}) });
     const words = this.spokenWords(this.get(id));
@@ -1330,7 +1351,7 @@ export class StudioService {
     const lines = captionLines(words, { maxWords: o.maxWords ?? 3 });
     const r = this.edit(id, [{ op: 'add_captions', lines, replace: true, ...(o.style ? { style: o.style } : {}), ...(o.highlight !== undefined ? { highlight: o.highlight } : {}), ...(o.animIn ? { animIn: o.animIn } : {}), ...(o.transform ? { transform: o.transform } : {}) }]);
     this.d.log.info('studio.captions', { lines: lines.length, words: words.length });
-    return { project: r.project, lines, words: words.length, exact: words.every((w) => w.exact), skipped: heard.skipped, fixed: heard.fixed };
+    return { project: r.project, lines, words: words.length, exact: words.every((w) => w.exact), skipped: heard.skipped, fixed: heard.fixed, failed: heard.failed };
   }
 
   // ---------------------------------------------------------------- voice-over recordings
@@ -2083,7 +2104,7 @@ export class StudioService {
     });
     this.d.log.info('studio.shorts', { made: out.length });
     // Made by Keo while the user watches: the first short comes on screen.
-    if (this.keoDepth > 0 && this.watching.size && out[0]) {
+    if (this.byKeo() && this.watching.size && out[0]) {
       this.current = out[0].projectId;
       this.d.showProject?.(out[0].projectId);
     }
@@ -2474,7 +2495,8 @@ export class StudioService {
   async cleanup(id: string, o: { silences?: boolean; fillers?: boolean; retakes?: boolean; minSilence?: number; keep?: number; signal?: AbortSignal }): Promise<{ project: Project; plan: CleanupPlan; changes: string[] }> {
     const plan = await this.planCleanup(id, o);
     if (!plan.cuts.length) return { project: this.get(id), plan, changes: [] };
-    const r = this.edit(id, [{ op: 'cut_ranges', ranges: plan.cuts.map((c) => ({ from: c.from, to: c.to })) }]);
+    // Pauses and fillers come out of the speech; the music keeps playing under it, unbroken.
+    const r = this.edit(id, [{ op: 'cut_ranges', ranges: plan.cuts.map((c) => ({ from: c.from, to: c.to })), music: 'keep' }]);
     this.d.log.info('studio.cleaned', { cuts: plan.cuts.length, seconds: plan.seconds });
     return { project: r.project, plan, changes: r.changes };
   }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Asset } from '@shared/studio';
 import { mediaUrl } from './media';
+import { decodeSound } from './soundFile';
 
 /**
  * Timeline pictures: small frames along a video (a filmstrip) and the shape of a sound (a
@@ -87,8 +88,8 @@ function makeStrip(projectId: string, a: Asset): Promise<Filmstrip | null> {
 function makeWave(projectId: string, a: Asset): Promise<Float32Array | null> {
   const run = async () => {
     try {
-      const bytes = await (await fetch(mediaUrl(projectId, a.id))).arrayBuffer();
-      const buf = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(bytes);
+      const buf = await decodeSound(new OfflineAudioContext(1, 1, 8000), projectId, a.id);
+      if (!buf) return null;
       const per = Math.max(1, Math.round(buf.sampleRate / 50));
       const n = Math.ceil(buf.length / per);
       const out = new Float32Array(n);

@@ -1425,8 +1425,10 @@ export class Services {
     this.agent.buildFinish = (id) => {
       try {
         const st = this.builds.checkState(id);
-        if (!st.changedSinceCheck && st.last?.ok) return null;
+        // Done means a check after the last change that passed AND, for a game or app, really used it.
+        if (st.good && !st.changedSinceGood) return null;
         if (!st.last || st.changedSinceCheck) return { open: st.last ? 'files changed after its last check' : 'it was never checked', problems: [] };
+        if (st.last.ok) return { open: 'it loaded without errors, but it was never played or used on its home page — run build__check on the home page with actions that use it (start it, press keys or click, then measure what changed)', problems: [] };
         return { open: 'its last check found problems', problems: st.last.problems };
       } catch {
         return null; // a build that is gone (or unreadable) holds nothing up
@@ -3680,21 +3682,21 @@ export class Services {
   }
 
   /** The spoken words of a Studio project's media (their sound goes to studioTranscriber's service). */
-  async studioTranscribe(id: string, o: { force?: boolean; signal?: AbortSignal } = {}): Promise<{ words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[] }> {
+  async studioTranscribe(id: string, o: { force?: boolean; signal?: AbortSignal } = {}): Promise<{ words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[]; failed: string[] }> {
     const t = this.studioTranscriber();
     if (!t) throw new StudioError('Transcripts need speech-to-text: sign in to your Keo account, or add an OpenAI API key in Settings → Providers.');
     const r = await this.studio.transcribe(id, t, { ...(o.force ? { force: true } : {}), signal: o.signal ?? new AbortController().signal });
     if (r.transcribed) this.audit.record({ kind: 'studio.transcribed', decision: 'sent', detail: { destination: t.destination, files: r.transcribed, words: r.words } });
-    return { words: r.words, exact: r.exact, destination: t.destination, skipped: r.skipped, fixed: r.fixed };
+    return { words: r.words, exact: r.exact, destination: t.destination, skipped: r.skipped, fixed: r.fixed, failed: r.failed };
   }
 
   /** Auto-captions for a Studio project (the timeline's sound goes to studioTranscriber's service). */
-  async studioCaptions(id: string, o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal?: AbortSignal } = {}): Promise<{ lines: CaptionLine[]; words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[] }> {
+  async studioCaptions(id: string, o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal?: AbortSignal } = {}): Promise<{ lines: CaptionLine[]; words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[]; failed: string[] }> {
     const t = this.studioTranscriber();
     if (!t) throw new StudioError('Captions need speech-to-text: sign in to your Keo account, or add an OpenAI API key in Settings → Providers.');
     const r = await this.studio.captions(id, t, { ...o, signal: o.signal ?? new AbortController().signal });
     this.audit.record({ kind: 'studio.captions', decision: 'sent', detail: { destination: t.destination, words: r.words } });
-    return { lines: r.lines, words: r.words, exact: r.exact, destination: t.destination, skipped: r.skipped, fixed: r.fixed };
+    return { lines: r.lines, words: r.words, exact: r.exact, destination: t.destination, skipped: r.skipped, fixed: r.fixed, failed: r.failed };
   }
 
   /** The Studio project open in Keo (the user may be editing it by hand), so Keo can edit it by id. */

@@ -5,6 +5,7 @@ import { StudioService } from '../src/main/studio/studioService';
 import { actionOf, showSteps } from '../src/shared/studioLive';
 import { applyEdits, newProject, type Project } from '../src/shared/studio';
 import { tempDir } from './helpers';
+import { speechLike } from './fakeSpeechSound';
 
 /** Watching Keo edit: Keo's changes land one visible step at a time (no render window needed). */
 
@@ -110,5 +111,46 @@ describe('Watching Keo edit', () => {
       [4, false],
       [2, false],
     ]);
+  });
+});
+
+describe('The user editing while Keo works', () => {
+  it('an edit the user makes by hand during a long Keo task is theirs: saved and shown at once, never replayed as Keo’s', async () => {
+    const { s, p, changed, actions } = await setup();
+    s.watch(p.id, true);
+    let release!: () => void;
+    const keoTask = s.asKeo(async () => {
+      await new Promise<void>((r) => (release = r)); // Keo is busy (an AI shot, speech-to-text…)
+      expect(s.byKeo()).toBe(true);
+    });
+    // Meanwhile the user trims the clip in the timeline (a separate call).
+    const clip = s.get(p.id).tracks.find((t) => t.kind === 'video')!.clips[0]!;
+    expect(s.byKeo()).toBe(false);
+    s.edit(p.id, [{ op: 'trim', clip: clip.id, duration: 12 }]);
+    expect(changed.at(-1)!.tracks.find((t) => t.kind === 'video')!.clips[0]!.duration).toBe(12);
+    release();
+    await keoTask;
+    expect(actions).toEqual([]);
+  });
+});
+
+describe('Captions never say done when a file failed', () => {
+  it('names the file the speech service failed on, and counts only the ones that worked', async () => {
+    const { s, p } = await setup();
+    const dir = tempDir('keo-two-');
+    const second = path.join(dir, 'interview.mp4');
+    fs.writeFileSync(second, 'x');
+    const b = (await s.importFiles(p.id, [second])).added[0]!;
+    s.edit(p.id, [{ op: 'add_media', assetId: b.id, start: 30 }]);
+    s.assetSound = async () => ({ rate: 16000, samples: speechLike(6, [[1, 4]]) });
+    let call = 0;
+    const r = await s.transcribe(
+      p.id,
+      { words: async () => (++call === 1 ? [{ text: 'hello', start: 0.1, end: 0.5 }] : Promise.reject(new Error('speech service 500'))) },
+      { signal: new AbortController().signal },
+    );
+    expect(r.transcribed).toBe(1);
+    expect(r.failed).toHaveLength(1);
+    expect(r.failed[0]).toMatch(/^interview\.mp4: /);
   });
 });

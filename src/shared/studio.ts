@@ -1322,7 +1322,12 @@ export const EditOp = z.discriminatedUnion('op', [
   /** Cut a time range out of the whole timeline (every track), closing the gap. */
   z.object({ op: z.literal('cut_range'), from: Sec, to: Sec }).strict(),
   /** Cut several time ranges out of the whole timeline at once (times as they are before any of them is cut). */
-  z.object({ op: z.literal('cut_ranges'), ranges: z.array(z.object({ from: Sec, to: Sec }).strict()).min(1).max(5000) }).strict(),
+  z.object({
+    op: z.literal('cut_ranges'),
+    ranges: z.array(z.object({ from: Sec, to: Sec }).strict()).min(1).max(5000),
+    /** keep: music and background sound play on unbroken (only their end gets shorter) — for removing pauses and small bits. */
+    music: z.enum(['cut', 'keep']).optional(),
+  }).strict(),
   SetOp,
   SetAllOp,
   /** An adjustment layer (colour, effects, blur over everything under it) on the Adjustments track (made above the videos and graphics, under text). */
@@ -2103,7 +2108,7 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
         const ranges = mergeRanges(op.ranges).filter((r) => r.to - r.from >= 0.02);
         if (!ranges.length) throw new EditError('There is nothing to cut in those ranges.');
         // From the last to the first, so the earlier times stay where they were.
-        for (const r of [...ranges].reverse()) cut(r.from, r.to);
+        for (const r of [...ranges].reverse()) cut(r.from, r.to, op.music === 'keep');
         const total = ranges.reduce((t, r) => t + r.to - r.from, 0);
         changes.push(`Cut ${ranges.length} part${ranges.length === 1 ? '' : 's'} out (${round(total)}s in all).`);
         break;
@@ -2616,16 +2621,30 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
   if (!checked.success) throw new EditError(`That edit would make the project invalid: ${checked.error.issues[0]?.message ?? 'unknown problem'}.`);
   return { project: checked.data, changes };
 
-  /** Removes from..to from every track and closes the gap. */
-  function cut(from: number, to: number): void {
+  /**
+   * Removes from..to from every track and closes the gap. keepMusic: music and other background
+   * sound (not voice) plays on unbroken instead of jumping at every cut, and the speech cuts get a
+   * tiny fade so they do not click.
+   */
+  function cut(from: number, to: number, keepMusic = false): void {
     const len = to - from;
     p.markers = p.markers.filter((m) => m.t < from || m.t >= to).map((m) => (m.t >= to ? { ...m, t: round(m.t - len) } : m));
     const op = { from, to };
+    const edge = keepMusic ? 0.012 : 0;
+    // Music or ambience from a sound file (never a video's own sound, which must stay with its picture).
+    const isBackground = (c: Clip, track: string): boolean =>
+      c.type === 'audio' && !c.voice && p.assets.find((x) => x.id === c.assetId)?.kind === 'audio' && (c.duck !== null || /music|song|beat|background|ambien|bed/i.test(track));
     for (const t of p.tracks) {
       const out: Clip[] = [];
       for (const c of t.clips) {
         const end = clipEnd(c);
         if (end <= op.from) out.push(c);
+        else if (keepMusic && end > op.to && isBackground(c, t.name)) {
+          // Background sound: the same music, just ending sooner (or starting where the cut closed).
+          if (c.start >= op.from) c.start = round(Math.max(op.from, c.start - len));
+          else c.duration = round(Math.max(0.04, c.duration - len));
+          out.push(c);
+        }
         else if (c.start >= op.to) {
           c.start = round(c.start - len);
           out.push(c);
@@ -2637,7 +2656,7 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
             const a = structuredClone(c);
             if (c.type === 'media' && c.speedCurve && a.type === 'media') a.speedCurve = subCurve(c.speedCurve, 0, before / c.duration);
             a.duration = round(before);
-            if (isAV(a)) a.fadeOut = 0;
+            if (isAV(a)) a.fadeOut = edge;
             shiftInto(a, 0, a.duration);
             out.push(a);
           }
@@ -2649,7 +2668,7 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
             b.duration = round(after);
             if (isAV(b)) {
               b.in = round(b.in + (c.type === 'media' ? sourceSpan(c, skipped) : skipped));
-              b.fadeIn = 0;
+              b.fadeIn = edge;
               if (c.type === 'media' && c.speedCurve && b.type === 'media') b.speedCurve = subCurve(c.speedCurve, skipped / c.duration, 1);
             }
             shiftInto(b, skipped, b.duration);

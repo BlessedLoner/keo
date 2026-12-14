@@ -17,7 +17,7 @@ export interface BuildDeps {
   /** The preview and its checks (Keo's sandboxed windows); null in tests without Electron. */
   host: {
     open(id: string, page?: string): Promise<void>;
-    check(id: string, page?: string, o?: { waitMs?: number; width?: number; height?: number; actions?: CheckAction[]; settle?: boolean }): Promise<BuildCheck>;
+    check(id: string, page?: string, o?: { waitMs?: number; width?: number; height?: number; actions?: CheckAction[]; settle?: boolean; signal?: AbortSignal }): Promise<BuildCheck>;
     changed?(id: string): void;
     /** Studies a real website (screenshots and the design it really uses). */
     study?(url: string, signal?: AbortSignal): Promise<SiteStudy>;
@@ -243,8 +243,15 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     id: 'build.read',
     title: 'Read a build',
     description: 'List a build’s files (no path) with its settings, to-do list and where the work stands (the last check, open problems, recent changes), or read one file (path). Continuing a build (“continue editing the shop site”): read this first, then the files you will change, and pick up from the open problems.',
-    input: z.object({ build: BuildId, path: z.string().min(3).max(300).optional() }).strict(),
-    output: z.object({ build: Manifest.optional(), artDirection: z.string().optional(), files: z.array(z.object({ path: z.string(), bytes: z.number() })).optional(), state: z.unknown().optional(), next: z.string().optional(), path: z.string().optional(), content: z.string().optional(), truncated: z.boolean().optional() }),
+    input: z
+      .object({
+        build: BuildId,
+        path: z.string().min(3).max(300).optional(),
+        fromLine: z.number().int().min(1).optional().describe('Read a big file in parts: the first line to read (1 = the start).'),
+        find: z.string().min(2).max(120).optional().describe('Instead of reading: the lines of the file that contain this text (case ignored), with their line numbers — e.g. a function name or an error word.'),
+      })
+      .strict(),
+    output: z.object({ lines: z.object({ from: z.number(), to: z.number(), total: z.number() }).optional(), matches: z.array(z.string()).optional(), build: Manifest.optional(), artDirection: z.string().optional(), files: z.array(z.object({ path: z.string(), bytes: z.number() })).optional(), state: z.unknown().optional(), next: z.string().optional(), path: z.string().optional(), content: z.string().optional(), truncated: z.boolean().optional() }),
     approval: 'never',
     consequential: false,
     idempotent: true,
@@ -275,7 +282,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
         };
       }
       const text = run(() => d.projects.read(i.build, i.path!));
-      return { path: i.path, content: text.slice(0, 120_000), truncated: text.length > 120_000 };
+      return readPart(i.path!, text, i.fromLine, i.find);
     },
   });
 
@@ -361,7 +368,19 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     description:
       'Load a page of a build like a visitor would (in Keo’s sandbox, with its API), let it run, and report its errors, missing files, the text it shows, and what it looks like (Keo’s vision model looks at a screenshot). Then USE it with actions, in order: {do:"click", text:"Play"} (the words on a button or link; or selector, or x and y for a canvas), {do:"keys", keys:["KeyW"], holdSeconds:3} (keys as KeyboardEvent.code, held together), {do:"type", text:"…", selector:"#email"}, {do:"scroll", y:800}, {do:"wait", seconds:2}, {do:"measure", expression:"window.game.player.mph"} (a JavaScript expression read in the page: a score, a speed, a count of items, whether a message is shown). The report lists what each action did; text and the screenshot are from after the actions. A page that loads is not proof it works: play the game (start it, hold the controls, measure that things move and the score changes), submit the form, open the menu. For a problem the user saw after a while ("the car breaks after a minute"), play that long: hold the keys up to 60 s at a time and measure the values involved (speed, health, position) before and after. Fix what it finds and check again. Use mobile: true to check the phone layout.',
     input: z
-      .object({ build: BuildId, page: z.string().max(300).default(''), mobile: z.boolean().default(false), waitSeconds: z.number().min(1).max(15).default(3), actions: z.array(CheckAction).max(14).default([]), critique: z.boolean().default(false) })
+      .object({
+        build: BuildId,
+        page: z.string().max(300).default(''),
+        mobile: z.boolean().default(false),
+        waitSeconds: z.number().min(1).max(15).default(3),
+        // Up to about 3 minutes of play in one check (holds and waits added up): long enough for bugs that show after a while.
+        actions: z
+          .array(CheckAction)
+          .max(14)
+          .default([])
+          .refine((a) => actionSeconds(a) <= 180, 'Holds and waits add up to more than 180 seconds: split them over two checks.'),
+        critique: z.boolean().default(false),
+      })
       .strict(),
     output: z.object({
       page: z.string(),
@@ -379,7 +398,8 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     approval: 'never',
     consequential: false,
     idempotent: true,
-    timeoutMs: 120_000,
+    // The page, up to 3 minutes of play, the look and the art director's critique.
+    timeoutMs: 330_000,
     verificationPolicy: 'The page was loaded and observed.',
     unavailableReason: () => (d.host ? null : 'The preview is not available here.'),
     autonomy: () => ({ tier: 'routine' }),
@@ -389,7 +409,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
       if (!d.host) throw fail('unavailable', 'The preview is not available here.');
       const m = run(() => d.projects.manifest(i.build));
       const critique = i.critique && mayCritique(i.build);
-      const r = await d.host.check(i.build, i.page, { waitMs: i.waitSeconds * 1000, actions: i.actions, ...(i.mobile ? { width: 390, height: 844 } : {}), ...(critique ? { settle: true } : {}) });
+      const r = await d.host.check(i.build, i.page, { signal: ctx.signal, waitMs: i.waitSeconds * 1000, actions: i.actions, ...(i.mobile ? { width: 390, height: 844 } : {}), ...(critique ? { settle: true } : {}) });
       const steps = r.steps ?? [];
       // An action that found nothing to act on, or a value that could not be read, is a finding too.
       const stuck = steps.filter((s) => /: not (found|clicked)|→ error:|no answer from the page|the link did not open/.test(s));
@@ -402,7 +422,9 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
       const interactive = m.kind === 'game' || m.kind === 'app';
       const before = run(() => d.projects.checkState(i.build));
       // Only the home page (or the page asked for) counts; a pass that never used a game or app proves little.
-      run(() => d.projects.recordCheck(i.build, { ok, good: ok && (used || !interactive), problems: [...r.errors, ...r.missing.map((x) => `missing ${x}`), ...stuck] }));
+      // A game or app is proven only by using its home page (the start screen is where it is played).
+      const home = !i.page || /^\/?(index\.html?)?$/i.test(i.page.trim());
+      run(() => d.projects.recordCheck(i.build, { ok, good: ok && (!interactive || (used && home)), problems: [...r.errors, ...r.missing.map((x) => `missing ${x}`), ...stuck] }));
       const back = !ok && before.good && before.changedSinceGood ? ` It last passed a check at ${before.good.at.slice(0, 16).replace('T', ' ')}: if your fixes keep making it worse, build__undo with toLastGood: true puts it back to that state, then fix from there.` : '';
       return {
         page: r.page,
@@ -656,4 +678,35 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
   });
 
   return [start, write, append, edit, read, update, picture, check, learnSite, open, list, history, undo, city, model];
+}
+
+/** Seconds a check's actions take at least (key holds and waits added up). */
+export function actionSeconds(actions: Array<{ do: string; holdSeconds?: number; seconds?: number }>): number {
+  return actions.reduce((t, a) => t + (a.do === 'keys' ? (a.holdSeconds ?? 0) : a.do === 'wait' ? (a.seconds ?? 0) : 0), 0);
+}
+
+/** Characters of a file given in one read: well inside what a tool result may carry, so nothing is cut silently. */
+const READ_PART = 14_000;
+
+/** One part of a file by lines (big files are read in parts), or the lines that contain some text. */
+export function readPart(path: string, text: string, fromLine = 1, find?: string) {
+  const all = text.split('\n');
+  if (find) {
+    const want = find.toLowerCase();
+    const matches = all.flatMap((l, n) => (l.toLowerCase().includes(want) ? [`${n + 1}: ${l.trim().slice(0, 200)}`] : [])).slice(0, 60);
+    return { path, matches, lines: { from: 1, to: all.length, total: all.length }, next: matches.length ? 'Read around a match with fromLine.' : `No line contains “${find}”.` };
+  }
+  const from = Math.min(Math.max(1, fromLine), all.length);
+  let to = from - 1;
+  let size = 0;
+  while (to < all.length && (size + all[to]!.length + 1 <= READ_PART || to === from - 1)) size += all[to++]!.length + 1;
+  const content = all.slice(from - 1, to).join('\n').slice(0, READ_PART);
+  const truncated = to < all.length;
+  return {
+    path,
+    content,
+    lines: { from, to, total: all.length },
+    truncated,
+    ...(truncated ? { next: `This is lines ${from}–${to} of ${all.length}. Read on with fromLine: ${to + 1}, or use find to jump to a name.` } : {}),
+  };
 }

@@ -322,3 +322,21 @@ describe('Keo’s Studio autopilot tools', () => {
     expect(p.tracks.map((t) => t.name)).toEqual(['Video', 'B-roll', 'Text', 'Audio']);
   });
 });
+
+describe('Taking out pauses keeps the music whole', () => {
+  it('the music plays on unbroken (only its end is sooner) while the talking video is cut, with tiny fades at the cuts', () => {
+    const song: Asset = { id: 'as_song0001', kind: 'audio', path: 'C:\\m\\song.mp3', name: 'song.mp3', duration: 60, width: 0, height: 0, hasAudio: true };
+    let p = talking();
+    p = applyEdits({ ...p, assets: [...p.assets, song] }, [{ op: 'add_audio', assetId: song.id, start: 0, duration: 10, trackName: 'Music', duck: -12 }], { rand }).project;
+    const cut = applyEdits(p, [{ op: 'cut_ranges', ranges: [{ from: 3, to: 5 }], music: 'keep' }], { rand }).project;
+    const music = cut.tracks.find((t) => t.name === 'Music')!.clips;
+    expect(music).toHaveLength(1);
+    expect(music[0]).toMatchObject({ start: 0, duration: 8, in: 0 });
+    const video = cut.tracks.flatMap((t) => t.clips).filter((c): c is MediaClip => c.type === 'media');
+    expect(video.map((c) => [c.start, c.duration])).toEqual([[0, 3], [3, 5]]);
+    expect(video[0]!.fadeOut).toBeGreaterThan(0);
+    // Without "keep" (a part taken out on purpose), everything is cut, as before.
+    const all = applyEdits(p, [{ op: 'cut_ranges', ranges: [{ from: 3, to: 5 }] }], { rand }).project;
+    expect(all.tracks.find((t) => t.name === 'Music')!.clips).toHaveLength(2);
+  });
+});

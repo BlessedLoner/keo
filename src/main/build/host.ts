@@ -408,7 +408,7 @@ export class BuildHost {
    * Loads a page in a hidden window like a visitor would, lets it run a few seconds, and reports
    * its errors, missing files, text and a screenshot: how Keo checks its own work.
    */
-  async check(id: string, page = '', o: { waitMs?: number; width?: number; height?: number; shotWidth?: number; actions?: CheckAction[]; settle?: boolean } = {}): Promise<BuildCheck> {
+  async check(id: string, page = '', o: { waitMs?: number; width?: number; height?: number; shotWidth?: number; actions?: CheckAction[]; settle?: boolean; signal?: AbortSignal } = {}): Promise<BuildCheck> {
     this.d.projects().manifest(id);
     this.d.projects().refreshLibraries(id);
     this.preview();
@@ -432,7 +432,8 @@ export class BuildHost {
       // Using the page like a visitor: each action runs in the page, then it gets a moment to react.
       const steps: string[] = [];
       for (const a of o.actions ?? []) {
-        if (win.isDestroyed()) break;
+        // Stopped (or timed out): the hidden window must not keep playing.
+        if (win.isDestroyed() || o.signal?.aborted) break;
         const { script, settleMs } = actionScript(a);
         let did = 'done';
         if (script) {

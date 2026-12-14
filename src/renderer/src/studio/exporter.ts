@@ -5,6 +5,7 @@ import type { MotionClip } from '@shared/studio';
 import { CODEC_NAMES, CODECS, encoderConfig } from './codecs';
 import { bridged, clipEnd, findClip, clipSpeech, curveArea, curveAt, duckGain, gateGain, isAV, type Span, type SpeedPoint, projectDuration, QUALITY_BPP, CODEC_BITS, type ExportVideoCodec, timelineSpeech, volumeAt, type ExportQuality, type Key, type MediaClip, type Project, type VoiceFx, type Eq } from '@shared/studio';
 import { denoise } from '@shared/denoise';
+import { decodeSound } from './soundFile';
 import { boxTracker, frameShift, type Gray } from '@shared/studioTrack';
 import { buildPalette, GIF_END, gifFrame, gifHead, join, paletteMapper, wavStereo } from '@shared/gif';
 import { invoke } from '../lib/api';
@@ -57,15 +58,14 @@ export async function mixAudio(p: Project, o: { loudness?: boolean } = {}): Prom
   const decoded = new Map<string, AudioBuffer | null>();
   for (const part of parts) {
     if (!decoded.has(part.assetId)) {
-      try {
-        const bytes = await (await fetch(mediaUrl(p.id, part.assetId))).arrayBuffer();
-        decoded.set(part.assetId, await ctx.decodeAudioData(bytes));
-      } catch {
-        decoded.set(part.assetId, null);
-      }
+      decoded.set(part.assetId, await decodeSound(ctx, p.id, part.assetId));
     }
     const forward = decoded.get(part.assetId);
-    if (!forward) continue;
+    if (!forward) {
+      // Never a finished video with a clip gone quiet: say which file and stop.
+      const name = p.assets.find((x) => x.id === part.assetId)?.name ?? 'a clip';
+      throw new Error(`Keo could not read the sound of “${name}”, so the export stopped instead of making a video with that part silent. Try again; if it happens again, mute that clip or convert the file to MP4 (H.264/AAC).`);
+    }
     // Backwards: the sound reversed (once per file), played from the mirrored point.
     let buf = forward;
     if (part.reversed) {
@@ -435,9 +435,9 @@ export async function speechWav(p: Project, sampleRate: number): Promise<{ wavBa
 export async function assetWav(p: Project, assetId: string, sampleRate: number): Promise<{ wavBase64: string; seconds: number } | null> {
   const a = p.assets.find((x) => x.id === assetId);
   if (!a || !a.hasAudio || a.kind === 'image') return null;
-  const bytes = await (await fetch(mediaUrl(p.id, a.id))).arrayBuffer();
   // Decoding in a 16 kHz context resamples to 16 kHz; the channels are averaged.
-  const buf = await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(bytes);
+  const buf = await decodeSound(new OfflineAudioContext(1, 1, sampleRate), p.id, a.id);
+  if (!buf) throw new Error(`Keo could not read the sound of “${a.name}”.`);
   const mono = new Float32Array(buf.length);
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const d = buf.getChannelData(c);
@@ -813,8 +813,8 @@ export async function exportFile(p: Project, format: 'gif' | 'wav', progress: Pr
 
 /** A media file's whole sound with the background noise taken out, as a 48 kHz stereo WAV (base64). */
 export async function denoiseAsset(p: Project, assetId: string, strength: number): Promise<{ base64: string; seconds: number }> {
-  const bytes = await (await fetch(mediaUrl(p.id, assetId))).arrayBuffer();
-  const buf = await new OfflineAudioContext(2, 1, SAMPLE_RATE).decodeAudioData(bytes);
+  const buf = await decodeSound(new OfflineAudioContext(2, 1, SAMPLE_RATE), p.id, assetId);
+  if (!buf) throw new Error(`Keo could not read the sound of “${p.assets.find((x) => x.id === assetId)?.name ?? 'that file'}”.`);
   const left = denoise(buf.getChannelData(0), { strength });
   const right = buf.numberOfChannels > 1 ? denoise(buf.getChannelData(1), { strength }) : left;
   return { base64: base64(wavStereo(left, right, buf.sampleRate)), seconds: buf.duration };

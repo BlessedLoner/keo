@@ -213,7 +213,7 @@ export const BUILD_LIBRARIES = {
   drive: {
     label: "Keo's driving game kit (real cities from build__city and travel between them, passengers to pick up and drive, realistic night/dusk/day lighting, raycast car physics with drift and nitro, chase camera, traffic, police pursuits with heat levels, street races with rivals, garage with cars, upgrades, paint and gadgets, HUD with minimap, engine sound, saving)",
     usage:
-      'For any car or driving game. Brings three.js, Rapier and the fonts with it. FIRST read lib/drive/README.md with build__read: it is the whole API on one page (options, car spec units, a world of several cities with travel, passenger jobs, events, the game object). Do not read the kit\'s other files while building (that only wastes the user\'s allowance) — but when the user reports a problem that is not in your own files (the car, physics, police, HUD misbehave), DO read the kit file involved (lib/drive/vehicle.js for the car and its physics, game.js for the loop and crashes, ai.js for police and traffic) and measure it while playing (build__check) until you find the cause. The game is one call: <script type="module"> import { createDriveGame } from "/lib/drive/index.js"; const game = await createDriveGame({ city: "/assets/city.json", title: "…", cars: [{ id, name, style, price, color, spec: { power: 12000 (newtons), topSpeed: 80 (m/s), grip: 3.4, mass: 1400 (kg) }, model: "/assets/cars/x.glb" }], races: […], jobs: {…}, cities: […], onEvent(e, game) { … } }); </script>. The kit draws the menus, HUD, garage, controls and credit itself: do not rebuild them. Missions and story go in your own js files using the game object.',
+      'For any car or driving game. Brings three.js, Rapier and the fonts with it. FIRST read lib/drive/README.md with build__read: it is the whole API on one page (options, car spec units, a world of several cities with travel, passenger jobs, events, the game object). Do not read the kit\'s other files while building (that only wastes the user\'s allowance) — but when the user reports a problem that is not in your own files (the car, physics, police, HUD misbehave), DO read the kit file involved (lib/drive/vehicle.js for the car and its physics, game.js for the loop and crashes, ai.js for police and traffic; read big files in parts with fromLine, or jump with find) and measure it while playing (build__check) until you find the cause. To FIX a kit file, write your corrected copy of the whole file at overrides/lib/drive/<same name> with build__write (lib/ itself is Keo’s): it replaces the kit’s file from then on, then build__check to prove the fix. The game is one call: <script type="module"> import { createDriveGame } from "/lib/drive/index.js"; const game = await createDriveGame({ city: "/assets/city.json", title: "…", cars: [{ id, name, style, price, color, spec: { power: 12000 (newtons), topSpeed: 80 (m/s), grip: 3.4, mass: 1400 (kg) }, model: "/assets/cars/x.glb" }], races: […], jobs: {…}, cities: […], onEvent(e, game) { … } }); </script>. The kit draws the menus, HUD, garage, controls and credit itself: do not rebuild them. Missions and story go in your own js files using the game object.',
     files: [['keo-drive-kit', 'drive']],
     needs: ['three', 'rapier', 'fonts'],
   },
@@ -268,6 +268,31 @@ export function copyLibrary(id: BuildLibraryId, modules: string, projectDir: str
     if (!fs.existsSync(src)) throw new Error(`Keo's copy of ${BUILD_LIBRARIES[id].label.split(' (')[0]} is missing (${from}). Reinstall Keo.`);
     copyTree(src, dst);
   }
+  applyOverrides(projectDir, id);
+}
+
+/**
+ * The build's own fixed copies of kit files (`overrides/lib/<kit>/…`, written like any other file):
+ * laid over the fresh kit every time it is copied in, so a fix to the kit lives on with the build.
+ */
+export function applyOverrides(projectDir: string, kit?: string): string[] {
+  const root = path.join(projectDir, 'overrides', 'lib');
+  if (!fs.existsSync(root)) return [];
+  const done: string[] = [];
+  const walk = (rel: string) => {
+    const from = path.join(root, rel);
+    if (fs.statSync(from).isDirectory()) {
+      for (const name of fs.readdirSync(from)) walk(path.join(rel, name));
+      return;
+    }
+    if (kit && rel.split(/[\\/]/)[0] !== kit) return;
+    const to = path.join(projectDir, 'lib', rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+    done.push(rel.replace(/\\/g, '/'));
+  };
+  walk('');
+  return done;
 }
 
 function copyTree(src: string, dst: string): void {

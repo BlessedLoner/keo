@@ -922,7 +922,9 @@ export class AgentService {
             const st = this.buildFinish?.(id) ?? null;
             return st ? [{ id, ...st }] : [];
           });
-          const waitsOnUser = /\?\s*$/.test(result.text.trim());
+          // A real question the work waits on ("Which payment provider?") is not held up; a reply that
+          // calls it done and then offers more ("It's ready! Want me to add sound?") checks the build first.
+          const waitsOnUser = waitsOnAnswer(result.text);
           if (openBuilds.length && !issue && !waitsOnUser && buildNudges < BUILD_FINISH_NUDGES && used + 1 < roundLimit()) {
             buildNudges++;
             this.log.warn('agent.build_unchecked', { builds: openBuilds.map((b) => b.id), nudge: buildNudges }, correlationId);
@@ -1517,4 +1519,14 @@ export { CapabilityError };
 export function lookupBudget(text: string): { searches: number; pages: number } {
   const deep = /\b(deep|thorough(ly)?|in[- ]depth|detailed|comprehensive|exhaustive|full)\s+(research|dive|search|report|look|analysis|comparison)\b|\bresearch (everything|thoroughly|in depth|deeply)\b|\bdig deep\b/i.test(text);
   return deep ? { searches: 12, pages: 20 } : { searches: 4, pages: 6 };
+}
+
+/** The reply ends by asking the user something the work needs, not by calling it done and offering more. */
+export function waitsOnAnswer(text: string): boolean {
+  const t = text.trim();
+  if (!/\?\s*$/.test(t)) return false;
+  const last = t.split(/(?<=[.!])\s+/).at(-1) ?? t;
+  const offer = /\b(want me to|would you like( me)? to|shall i|should i (also )?(add|make|change|build)|do you want me|anything else)\b/i.test(last);
+  const claimsDone = /\b(is|are|it's|it’s)\s+(now\s+)?(ready|done|finished|complete|live|working)\b|\bi(?:'ve| have)?\s+(built|made|finished|created)\b/i.test(t);
+  return !offer && !claimsDone;
 }

@@ -56,11 +56,19 @@ window.__keo = {
     SQL = SQL || (await window.initSqlJs({ locateFile: (f) => '/_keo/' + f }));
     db = dbB64 ? new SQL.Database(b64.from(dbB64)) : new SQL.Database();
     let fresh = false;
+    let grew = false;
     if (!dbB64 && schema) { db.exec(schema); fresh = true; }
+    else if (schema) {
+      // A database made earlier: tables or columns added to schema.sql since then are made now
+      // (one statement at a time: those that already exist are simply skipped).
+      const before = db.export().length;
+      for (const st of schema.split(';')) { if (st.trim()) { try { db.exec(st); } catch (e) { /* already there */ } } }
+      grew = db.export().length !== before;
+    }
     env = { ...vars, DB, KEO_PREVIEW: 'true' };
     api = (await import('/api/index.js')).default;
     if (!api || typeof api.fetch !== 'function') throw new Error('api/index.js must export default { async fetch(request, env) { … } }');
-    return { fresh, db: fresh ? b64.to(db.export()) : null };
+    return { fresh, db: fresh || grew ? b64.to(db.export()) : null };
   },
   async handle(req) {
     dirty = false;

@@ -129,7 +129,9 @@ function registerAppProtocol(): void {
     const wasm = /^\/mediapipe\/(vision_wasm(?:_module|_nosimd)?_internal\.(?:js|wasm))$/.exec(url.pathname);
     if (wasm) return serveFile(path.join(app.getAppPath(), 'node_modules', '@mediapipe', 'tasks-vision', 'wasm', wasm[1]!), request.headers.get('range'));
     if (media || probing) {
-      const file = media ? (services?.studio.assetFile(media[1]!, media[2]!, preview) ?? null) : (services?.studio.probeTarget(probing![1]!) ?? null);
+      // ?audio=1: the video's sound on its own (big files whose whole video would not fit in memory).
+      const soundOnly = media && url.searchParams.get('audio') === '1';
+      const file = soundOnly ? (services?.studio.audioFile(media[1]!, media[2]!) ?? null) : media ? (services?.studio.assetFile(media[1]!, media[2]!, preview) ?? null) : (services?.studio.probeTarget(probing![1]!) ?? null);
       if (!file) return new Response('Not found', { status: 404 });
       return serveFile(file, request.headers.get('range'));
     }
