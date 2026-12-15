@@ -29,7 +29,8 @@ function launch(run, extra = {}) {
   const r = spawnSync(app ?? electron, app ? [] : [root], {
     env,
     // Screenshot runs capture many windows and take longer; Studio's checks make real videos (about two minutes).
-    timeout: process.env.KEO_LIVE_RESULTS_SEND ? 400_000 : process.env.KEO_SMOKE_SHOTS ? 360_000 : 240_000,
+    // KEO_SMOKE_TIMEOUT_MS gives a slow PC more time (the checks are the same).
+    timeout: Number(process.env.KEO_SMOKE_TIMEOUT_MS) || (process.env.KEO_LIVE_RESULTS_SEND ? 400_000 : process.env.KEO_SMOKE_SHOTS ? 360_000 : 240_000),
     encoding: 'utf8',
   });
   if (!fs.existsSync(out)) {
