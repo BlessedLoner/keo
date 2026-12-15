@@ -8,6 +8,9 @@ main = "src/index.ts"
 compatibility_date = "2026-10-01"
 workers_dev = true
 
+# Published sites: every <name>.heykeo.com comes to this Worker (cloud.heykeo.com stays its own custom domain).
+routes = [{ pattern = "*.heykeo.com/*", zone_name = "heykeo.com" }]
+
 [vars]
 SUPABASE_URL = "https://snacuyukgzizjqdwxexn.supabase.co"
 # The anon key is public by design (it only allows what the database's row-level security allows).
@@ -26,9 +29,6 @@ KEO_SUPPORT_EMAIL = "support@heykeo.com"
 # Published sites are served at <name>.heykeo.com (needs the *.heykeo.com DNS record and route below).
 SITES_DOMAIN = "heykeo.com"
 ALERT_FROM = "Keo Cloud <alerts@heykeo.com>"
-
-# Published sites: every <name>.heykeo.com comes to this Worker (cloud.heykeo.com stays its own custom domain).
-routes = [{ pattern = "*.heykeo.com/*", zone_name = "heykeo.com" }]
 
 # Every 10 minutes: email the owner any new alerts (needs the RESEND_API_KEY and ALERT_EMAIL secrets).
 [triggers]
