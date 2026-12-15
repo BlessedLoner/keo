@@ -2,7 +2,7 @@ import { estimateMotion, type MotionEstimate } from '@shared/editDnaMotion';
 import { prepareLuts } from './grade';
 import { prepareScenes } from './scene3d';
 import type { MotionClip } from '@shared/studio';
-import { CODEC_NAMES, CODECS, encoderConfig } from './codecs';
+import { CODEC_NAMES, encoderConfig, EXPORT_ORDER } from './codecs';
 import { bridged, clipEnd, findClip, clipSpeech, curveArea, curveAt, duckGain, gateGain, isAV, type Span, type SpeedPoint, projectDuration, QUALITY_BPP, CODEC_BITS, type ExportVideoCodec, timelineSpeech, volumeAt, type ExportQuality, type Key, type MediaClip, type Project, type VoiceFx, type Eq } from '@shared/studio';
 import { denoise } from '@shared/denoise';
 import { decodeSound } from './soundFile';
@@ -190,10 +190,15 @@ async function encodeAudio(buf: AudioBuffer, opusOnly = false): Promise<AudioOut
   return null;
 }
 
-/** Whether an encoder with this config really produces video here (some hardware encoders stall). */
+/**
+ * Whether an encoder with this config really produces video here (some hardware encoders stall), with
+ * every frame coming out in the order it went in: Keo's MP4 writer takes no reordered (B-)frames, so a
+ * richer profile is used only where the encoder keeps them in order.
+ */
 async function encoderWorks(config: VideoEncoderConfig, w: number, h: number): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     let done = false;
+    const times: number[] = [];
     const finish = (ok: boolean) => {
       if (done) return;
       done = true;
@@ -201,7 +206,7 @@ async function encoderWorks(config: VideoEncoderConfig, w: number, h: number): P
       if (enc.state !== 'closed') enc.close();
       resolve(ok);
     };
-    const enc = new VideoEncoder({ output: () => finish(true), error: () => finish(false) });
+    const enc = new VideoEncoder({ output: (chunk) => void times.push(chunk.timestamp), error: () => finish(false) });
     const timer = setTimeout(() => finish(false), 4000);
     try {
       enc.configure(config);
@@ -209,12 +214,17 @@ async function encoderWorks(config: VideoEncoderConfig, w: number, h: number): P
       const g = c.getContext('2d')!;
       g.fillStyle = '#336699';
       g.fillRect(0, 0, w, h);
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 8; i++) {
+        g.fillStyle = i % 2 ? '#336699' : '#996633';
+        g.fillRect(0, 0, w, h);
         const f = new VideoFrame(c, { timestamp: i * 33_333, duration: 33_333 });
         enc.encode(f, { keyFrame: i === 0 });
         f.close();
       }
-      void enc.flush().catch(() => finish(false));
+      void enc.flush().then(
+        () => finish(times.length > 0 && times.every((t, i) => i === 0 || t > times.at(i - 1)!)),
+        () => finish(false),
+      );
     } catch {
       finish(false);
     }
@@ -226,9 +236,11 @@ async function videoEncoderConfig(w: number, h: number, fps: number, bpp = 0.16,
   // (seen on Intel/Windows), the software one does not. H.265 usually has only a hardware encoder.
   const bitrate = Math.round(w * h * fps * bpp * CODEC_BITS[family]);
   const tried: string[] = [];
+  // Sharpest first: the best profile and the encoder's quality mode (realtime mode trades detail for
+  // speed); the simpler profiles and realtime mode stay as fallbacks for PCs that need them.
   for (const hardwareAcceleration of ['prefer-software', 'prefer-hardware'] as const) {
-    for (const codec of CODECS[family]) {
-      for (const latencyMode of ['realtime', 'quality'] as const) {
+    for (const codec of EXPORT_ORDER[family]) {
+      for (const latencyMode of ['quality', 'realtime'] as const) {
         const config = encoderConfig(family, codec, w, h, fps, bitrate, hardwareAcceleration, latencyMode);
         const ok = await VideoEncoder.isConfigSupported(config).catch(() => ({ supported: false }));
         if (!ok.supported) continue;

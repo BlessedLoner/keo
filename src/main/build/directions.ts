@@ -167,16 +167,23 @@ export const ART_DIRECTIONS: ArtDirection[] = [
   },
 ];
 
+import { seedOf, variantFor } from './directionVariants';
+
 const words = (s: string) => s.toLowerCase();
+/** A whole word or phrase in the brief ("car" is not in "care"; "shop" is in "shops"). */
+const has = (text: string, f: string) => new RegExp(`\\b${f.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(e?s)?\\b`).test(text);
 
 /**
  * Directions that suit a brief, best first, leaving out the ones recent builds used (so two sites in a
  * row never look alike). Always returns `n` with clearly different moods.
  */
-export function pickDirections(brief: string, kind: string, recent: string[] = [], n = 3): ArtDirection[] {
+export function pickDirections(brief: string, kind: string, recent: string[] = [], n = 3, seed = brief): ArtDirection[] {
   const text = words(`${brief} ${kind}`);
+  // Ties (a brief with few matching words) are broken by the brief itself, not by list order, so plain
+  // briefs do not cycle through the same first few looks.
+  const tie = (id: string) => (seedOf(`${seed}|${id}`) % 1000) / 100_000;
   const scored = ART_DIRECTIONS.filter((d) => !recent.includes(d.id))
-    .map((d, i) => ({ d, score: d.fits.reduce((s, f) => s + (text.includes(f) ? 3 : 0), 0) + (kind === 'game' && d.fits.includes('game') ? 2 : 0) - i * 0.01 }))
+    .map((d) => ({ d, score: d.fits.reduce((s, f) => s + (has(text, f) ? 3 : 0), 0) + (kind === 'game' && d.fits.includes('game') ? 2 : 0) + tie(d.id) }))
     .sort((a, b) => b.score - a.score);
   const out: ArtDirection[] = [];
   for (const { d } of scored) {
@@ -192,13 +199,19 @@ export function directionById(id: string): ArtDirection | undefined {
   return ART_DIRECTIONS.find((d) => d.id === id);
 }
 
-/** The full brief for the model, in a few lines. */
-export function directionBrief(d: ArtDirection): string {
+/**
+ * The full brief for the model, in a few lines. With the build's id, this build's own palette, type
+ * pairing and opening composition (stable for the build, different from other builds).
+ */
+export function directionBrief(d: ArtDirection, seed?: string): string {
+  const v = seed ? variantFor(d.id, seed) : null;
   return [
     `Art direction: ${d.name} — ${d.mood}`,
-    `Type: ${d.type}`,
-    `Colour: ${d.colour}`,
+    `Type: ${v?.type ?? d.type}`,
+    `Colour: ${v?.palette ?? d.colour}`,
     `Layout: ${d.layout}`,
+    ...(v ? [`Opening: ${v.hero}`] : []),
+    'Make it this brand’s own: take one colour, shape or motif from the brand itself (its product, place, name or logo) and let it lead; vary the section order and widths; never the template pattern of a centred hero, three equal cards and a footer.',
     `Motion: ${d.motion}`,
     `Signature moves (use them): ${d.signature.join('; ')}.`,
     `Avoid: ${d.avoid.join('; ')}.`,

@@ -12,6 +12,13 @@ export const CODECS: Record<ExportVideoCodec, string[]> = {
 };
 export const CODEC_NAMES: Record<ExportVideoCodec, string> = { h264: 'H.264', h265: 'H.265', vp9: 'VP9' };
 
+/** The order an export tries them: H.264 High (sharper at the same size), then Main, then the simpler ones. */
+export const EXPORT_ORDER: Record<ExportVideoCodec, string[]> = {
+  h264: ['avc1.640033', 'avc1.640028', 'avc1.4d0033', ...CODECS.h264.filter((c) => !['avc1.640033', 'avc1.4d0033'].includes(c))],
+  h265: CODECS.h265,
+  vp9: CODECS.vp9,
+};
+
 export function encoderConfig(family: ExportVideoCodec, codec: string, w: number, h: number, fps: number, bitrate: number, hardwareAcceleration: HardwareAcceleration, latencyMode: LatencyMode): VideoEncoderConfig {
   const base: VideoEncoderConfig = { codec, width: w, height: h, bitrate, framerate: fps, hardwareAcceleration, latencyMode };
   // The stream description (avcC / hvcC) is given apart from the frames, as MP4 wants it.

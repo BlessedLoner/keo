@@ -54,10 +54,10 @@ const HOW_TO_BUILD = [
   '0. One build per request: when the user continues ("continue", "are you done?", "fix it", "add…"), keep working on that build (build__start in the same chat gives it back with its files; build__list finds others); never start a second build for the same thing.',
   '1. Plan first: the pages or screens, the features, the data the backend keeps. Build the whole thing, not a demo: every page, every button working, real content (no lorem ipsum), mobile and desktop layouts.',
   'ART DIRECTION (Keo is a creative studio, not a template machine): build__start gives the build an art direction — type, colour, layout, motion, signature moves — chosen to suit it and different from Keo\'s recent builds; it lists two other directions too. Commit to it fully and push it further: it is the floor, not the ceiling. If the user describes a look, follow theirs instead (build__update direction, or none). Make every site feel designed by a top studio for THIS brand: a bold idea in the first screen (huge type, a moving shader or 3D scene, an unexpected layout), real hierarchy and rhythm, details that reward a closer look (hover states, micro-interactions, transitions between pages). Use the "fx" library for the signature moves (grain, shader backgrounds, split-text reveals, cursor, magnetic buttons, marquees, tilt, page wipes) and GSAP for scroll stories.',
-  'NEVER (it makes sites look generic and dated): emoji as pictures or illustrations; the cream page + serif headline + three rounded cards template; a centred hero with two buttons over a stock gradient; icons in coloured circles as the main visuals; the same fonts as the last build. Pictures: build__picture (art-directed photos, renders, illustrations in one consistent style), SVG art, CSS art or a three.js scene — real visuals, not placeholders.',
+  'NEVER (it makes sites look generic and dated): emoji as pictures or illustrations; the cream page + serif headline + three rounded cards template; a centred hero with two buttons over a stock gradient; icons in coloured circles as the main visuals; the same fonts as the last build. Pictures: REAL photos first where the subject is real (a bakery\'s bread, a city, people at work): assets__find_photos then assets__save_photo (free, openly licensed, credit kept in CREDITS.md; use the path it returns). build__picture for art-directed renders and illustrations in one consistent style (it costs credits), SVG art, CSS art or a three.js scene — real visuals, not placeholders.',
   '2. Files: index.html at the root (and other pages: about.html, shop.html…), css/, js/, assets/. Pages link files by root paths (/css/site.css, /js/app.js). Split the code into several focused files (css/base.css, css/sections.css, js/motion.js, js/form.js…), never one huge file.',
   '   SMALL CALLS (a reply has a length limit; a call that is too long is cut off and fails): one file per build__write call, under 8,000 characters. A longer file is written in parts: build__write its first part, then build__append the next parts, each under 8,000 characters, in order. Never put a whole site in one call.',
-  '3. Libraries come with Keo (never from the internet): list them in build__start or build__update and Keo copies them into /lib. Every site: "fonts" (the art direction\'s fonts), "icons" (Lucide icons; never emoji as icons) and "fx" (Keo\'s effects kit); "gsap" for scroll and motion. No CDN links, no Google Fonts links, no remote images: make pictures with build__picture, SVG, CSS or canvas.',
+  '3. Libraries come with Keo (never from the internet): list them in build__start or build__update and Keo copies them into /lib. Every site: "fonts" (the art direction\'s fonts), "icons" (Lucide icons; never emoji as icons) and "fx" (Keo\'s effects kit); "gsap" for scroll and motion. No CDN links, no Google Fonts links, no remote image URLs: save real photos into the build with assets__save_photo, or make pictures with build__picture, SVG, CSS or canvas.',
   '4. Backend (websites and apps that keep data, have accounts, forms, orders…): api/index.js written like a Cloudflare Worker — export default { async fetch(request, env) { … } } routing on new URL(request.url).pathname under /api/…, answering with Response.json(...). The database is env.DB, like Cloudflare D1: await env.DB.prepare("SELECT … WHERE id = ?").bind(id).all() → { results }, .first(), .run() → { meta: { last_row_id } }, env.DB.batch([...]). Tables in api/schema.sql (CREATE TABLE IF NOT EXISTS …), made automatically. Hash passwords with crypto.subtle (PBKDF2), keep sessions in a table with a random token in an HttpOnly cookie. Pages call it with fetch("/api/…"). Settings go in build__update vars (env.NAME); secrets (payment keys) never in files: put them on the to-do list.',
   '5. Check your work: build__check loads a page like a visitor, reports errors, missing files and what it looks like. Fix everything it finds (build__edit for small changes), check again until clean. Check every page, and the API by using the pages.',
   '6. To-do list: things only the user can do (buy a domain, create a Paystack or Stripe account and add its secret key, an email service, a Cloudflare account, legal pages’ details, real photos or texts) go in build__update todo with how to do each. Never pretend those are done.',
@@ -140,13 +140,13 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
           ...summary(d, m),
           continued: true,
           files: run(() => d.projects.files(m.id)),
-          ...(m.direction && directionById(m.direction) ? { artDirection: directionBrief(directionById(m.direction)!) } : {}),
+          ...(m.direction && directionById(m.direction) ? { artDirection: directionBrief(directionById(m.direction)!, m.id) } : {}),
           next: 'This chat already has this build: carry on with it (do not start another). Its files are listed: read what is there with build__read, write what is missing, fix what is broken, then build__check and build__open. Keep its art direction.',
         };
       }
       // An art direction that suits it and that Keo's last builds did not use (a drive game keeps the kit's own look).
       const recent = d.projects.list().slice(0, 4).map((b) => b.direction).filter((x): x is string => !!x);
-      const options = pickDirections(i.brief, i.kind, recent, 3);
+      const options = pickDirections(i.brief, i.kind, recent, 3, `${i.title}|${Date.now()}`);
       const usesKitLook = i.libraries.includes('drive');
       // A site the user loves, studied in this chat: it is the direction (unless they also named one).
       const studied = ctx.conversationId ? learned.get(ctx.conversationId) : undefined;
@@ -160,7 +160,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
       return {
         ...summary(d, m),
         continued: false,
-        ...(chosen ? { artDirection: directionBrief(chosen), otherDirections: options.filter((o) => o.id !== chosen.id).map((o) => `${o.id}: ${o.name} — ${o.mood}`) } : {}),
+        ...(chosen ? { artDirection: directionBrief(chosen, m.id), otherDirections: options.filter((o) => o.id !== chosen.id).map((o) => `${o.id}: ${o.name} — ${o.mood}`) } : {}),
         next: `${chosen ? `Design it in the art direction above (${chosen.name}) and tell the user in one line which direction you chose (they can ask for another). ` : ''}Write the files with build__write (one file per call, under 8,000 characters; long files in parts with build__append), then build__check each page and fix what it finds.`,
       };
     },
@@ -275,7 +275,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
         const dir = man.direction ? directionById(man.direction) : undefined;
         return {
           build: summary(d, man),
-          ...(dir ? { artDirection: directionBrief(dir) } : {}),
+          ...(dir ? { artDirection: directionBrief(dir, man.id) } : {}),
           files: run(() => d.projects.files(i.build)),
           state: { lastCheck: st.last ? { at: st.last.at.slice(0, 16).replace('T', ' '), passed: st.last.ok, problems: st.last.problems } : null, lastGood: st.good?.at.slice(0, 16).replace('T', ' ') ?? null, changedSinceCheck: st.changedSinceCheck, recentChanges: recent },
           next,
@@ -316,7 +316,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
       if (direction && direction !== 'none' && !directionById(direction)) throw fail('invalid_input', `There is no art direction “${direction}”. Choose one of: ${ART_DIRECTIONS.map((x) => x.id).join(', ')}.`);
       const m = run(() => d.projects.update(build, { ...patch, ...(direction ? { direction: direction === 'none' ? undefined : direction } : {}) }));
       const dir = m.direction ? directionById(m.direction) : undefined;
-      return { ...summary(d, m), ...(dir ? { artDirection: directionBrief(dir) } : {}) };
+      return { ...summary(d, m), ...(dir ? { artDirection: directionBrief(dir, m.id) } : {}) };
     },
   });
 
