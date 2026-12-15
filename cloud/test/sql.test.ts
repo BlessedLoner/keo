@@ -13,6 +13,8 @@ const DIR = join(__dirname, '..', 'supabase');
 const SUPABASE_SHIM = `
   create schema if not exists auth;
   create table auth.users (id uuid primary key, email text, created_at timestamptz not null default now());
+  create schema if not exists storage;
+  create table storage.buckets (id text primary key, name text not null, public boolean not null default false);
   create function auth.uid() returns uuid language sql stable as $$ select null::uuid $$;
   do $$ begin
     if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon; end if;

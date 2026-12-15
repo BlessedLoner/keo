@@ -47,6 +47,8 @@ export interface StudioToolDeps {
   userTexts: (conversationId: string) => string[];
   /** Where captions' sound goes (null: no speech-to-text available). */
   captionSource: () => { destination: string; exact: boolean } | null;
+  /** Lines of text in another language by the user's AI model (same count, same order). */
+  translate?: (lines: string[], language: string, signal: AbortSignal) => Promise<string[]>;
   transcribe: (projectId: string, o: { force: boolean; signal: AbortSignal }) => Promise<{ words: number; exact: boolean; skipped?: number; fixed?: Array<{ heard: string; meant: string }>; failed?: string[] }>;
   /** A premium walkthrough from app screenshots (3D glass screens, narration), in a new project. */
   showcase?: (o: { projectId?: string; title?: string; scenes?: ShowcaseScene[]; voice?: 'female' | 'male' | 'none'; look?: 'dark' | 'light'; captions?: boolean; remake?: boolean }, signal: AbortSignal) => Promise<{ projectId: string; duration: number; scenes: number; remade: boolean }>;
@@ -1236,6 +1238,46 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     },
   });
 
+  const translateCaptions = defineCapability({
+    ...simple({
+      id: 'studio.translate_captions',
+      title: 'Translate the captions',
+      description:
+        'Translate every caption (and, with titles true, every title and text on screen) into another language, keeping their timing and look — one edit, one undo. Use it for "captions in French", "make a Spanish version", "subtitles in Yoruba". Make the captions first (studio__captions) if there are none. For a version in a new language beside the original, save a version first (studio__versions save). Tell the user the language and how many lines changed.',
+      summary: 'Translate the captions',
+    }),
+    input: z
+      .object({
+        projectId: ProjectId.optional(),
+        language: z.string().trim().min(2).max(40).describe('The language to translate into, e.g. "French", "Yoruba", "Brazilian Portuguese"'),
+        titles: z.boolean().default(false).describe('Also translate titles and other text on screen'),
+      })
+      .strict(),
+    output: z.object({ language: z.string(), lines: z.number(), sample: z.array(z.object({ before: z.string(), after: z.string() })) }),
+    timeoutMs: 5 * 60_000,
+    unavailableReason: () => (d.translate ? null : 'Translating needs an AI model (sign in or add a provider).'),
+    auditView: (i) => ({ language: i.language, titles: i.titles }),
+    async execute(i, ctx) {
+      const p = run(() => s.resolve(i.projectId));
+      const clips = p.tracks
+        .filter((t) => (i.titles ? true : /caption|subtitle/i.test(t.name)))
+        .flatMap((t) => t.clips)
+        .filter((c): c is Extract<typeof c, { type: 'text' }> => c.type === 'text' && !!c.text.trim());
+      if (!clips.length) throw fail('studio', 'There are no captions to translate yet: make them first with studio__captions.');
+      const out: string[] = [];
+      for (let k = 0; k < clips.length; k += 80) {
+        const part = clips.slice(k, k + 80).map((c) => c.text);
+        const done = await d.translate!(part, i.language, ctx.signal);
+        if (done.length !== part.length) throw fail('studio', 'The translation came back with a different number of lines; nothing was changed. Try again.');
+        out.push(...done);
+      }
+      const ops = clips.flatMap((c, n) => (out[n]!.trim() && out[n]!.trim() !== c.text ? [{ op: 'set' as const, clip: c.id, text: out[n]!.trim().slice(0, 500) }] : []));
+      if (!ops.length) return { language: i.language, lines: 0, sample: [] };
+      for (let k = 0; k < ops.length; k += 200) run(() => s.edit(p.id, ops.slice(k, k + 200)));
+      return { language: i.language, lines: ops.length, sample: clips.slice(0, 4).map((c, n) => ({ before: c.text, after: out[n]! })) };
+    },
+  });
+
   const showcase = defineCapability({
     id: 'studio.showcase',
     version: '1.0.0',
@@ -1909,7 +1951,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
       id: 'studio.cutaways',
       title: 'Show the screenshots and clips as the user talks about them',
       description:
-        'For a talking video or podcast where the user also added screenshots, pictures or clips (of their app, their work, an AI video…): each one comes in as a glass card at the moment their words are about it — it pops, slides or rises in (or turns in 3D), floats while it is spoken about, and leaves the way it came; the talking video stays underneath, whole. Transcribe first (studio__transcript) and look at the pictures (studio__understand_media) so Keo knows what each shows. Either give moments yourself — asset, at (the timeline second the words about it start, from the transcript), seconds, style (pop|slide|rise|tilt|wipe|iris|corner|full: wipe and iris reveal it through a moving edge or a growing circle, full takes the stage for a big reveal, corner is a small picture-in-picture), side (left|right|center: a preference; Keo measures where the speaker is and puts each card in the free space beside, above or below them, clear of the captions), glass (default on), sound (a clip’s own sound, default off) — or give only assets (or nothing: every picture and clip except the talking one) and Keo places each where the words best match what it shows. Vary the styles; never two at once. All on a "Cutaways" track (made again each time, one undo). Afterwards look at a few frames (studio__look).',
+        'For a talking video or podcast where the user also added screenshots, pictures or clips (of their app, their work, an AI video…): each one comes in as a glass card at the moment their words are about it — it pops, slides or rises in (or turns in 3D), floats while it is spoken about, and leaves the way it came; the talking video stays underneath, whole. Transcribe first (studio__transcript) and look at the pictures (studio__understand_media) so Keo knows what each shows. Either give moments yourself — asset, at (the timeline second the words about it start, from the transcript), seconds, style (pop|slide|rise|tilt|wipe|iris|corner|full: wipe and iris reveal it through a moving edge or a growing circle, full takes the stage for a big reveal, corner is a small picture-in-picture), side (left|right|center: a preference; Keo measures where the speaker is and puts each card in the free space beside, above or below them, clear of the captions), glass (default on), sound (a clip’s own sound, default off) — or give only assets (or nothing: every picture and clip except the talking one) and Keo places each where the words best match what it shows. Vary the styles; never two at once. All on a "Cutaways" track (made again each time, one undo). Afterwards look at a few frames (studio__look). B-ROLL WITH NOTHING ADDED ("add b-roll" and the project has no pictures or clips for what is said): never stop to ask for files — read the transcript, pick 3–8 things the speaker names (a place, a product, a food, an activity), find a real photo for each with assets__find_photos, save the best into THIS project with assets__save_photo (projectId), then run this tool on them; say which photos were added and that their credits are kept.',
       summary: 'Show the screenshots and clips as you talk about them',
     }),
     input: z
@@ -2362,7 +2404,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
   });
 
   // Every Studio tool runs as Keo's: while the user watches, its edits play step by step on the timeline.
-  return [open, addMedia, edit, direction, undo, look, understand, checklist, ask, transcript, cleanUp, punch, sound, color, effect, captions, preset, studyTemplate, faceless, beat, scenes, reverse, cleanSound, previewCopies, track, stabilize, shorts, sounds, useSound, learnTemplate, templates, applyTemplate, style, motionEdit, moment, cutaways, brand, useBrand, dnaAnalyze, dnaFind, dnaApply, dnaCombine, characters, review, proofread, showcase, viral, series, writePost, postYouTube, versions, aiShot, shotAgain, swapCharacter, characterPictures, talkingCharacter, aiMusic, aiSound, reframe, readAloud, template, exportVideo].map((c) => ({
+  return [open, addMedia, edit, direction, undo, look, understand, checklist, ask, transcript, cleanUp, punch, sound, color, effect, captions, preset, studyTemplate, faceless, beat, scenes, reverse, cleanSound, previewCopies, track, stabilize, shorts, sounds, useSound, learnTemplate, templates, applyTemplate, style, motionEdit, moment, cutaways, brand, useBrand, dnaAnalyze, dnaFind, dnaApply, dnaCombine, characters, review, proofread, translateCaptions, showcase, viral, series, writePost, postYouTube, versions, aiShot, shotAgain, swapCharacter, characterPictures, talkingCharacter, aiMusic, aiSound, reframe, readAloud, template, exportVideo].map((c) => ({
     ...c,
     // A failure Keo did not expect still comes back in words Keo can tell the user (never a silent "internal").
     execute: async (i: never, ctx: never) => {

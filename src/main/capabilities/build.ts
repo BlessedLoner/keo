@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { studyableUrl, type SiteStudy } from '../build/study';
 import { CheckAction } from '../build/checkActions';
@@ -24,6 +26,10 @@ export interface BuildDeps {
   } | null;
   /** Keo's vision model looks at screenshots: what they show and what looks wrong; null when no model sees pictures. */
   look?: (png: Buffer | Buffer[], brief: string, signal: AbortSignal, mode?: 'check' | 'critique') => Promise<string>;
+  /** Puts a build's static files online at <name>.heykeo.com (Keo Cloud); unset when signed out. */
+  publish?: (site: { name?: string; title: string; files: Array<{ path: string; base64: string }> }, signal: AbortSignal) => Promise<{ name: string; url: string; files: number; bytes: number; updated: boolean }>;
+  /** Whether a file on the PC is in the folders Keo may read (the user's own pictures and logos). */
+  allowedFile?: (p: string) => boolean;
   /** Keo's vision model describes a studied website's design DNA from its screenshots. */
   describe?: (pngs: Buffer[], prompt: string, signal: AbortSignal) => Promise<string>;
   /** An AI picture for the site (Keo's picture maker): PNG bytes. */
@@ -54,7 +60,7 @@ const HOW_TO_BUILD = [
   '0. One build per request: when the user continues ("continue", "are you done?", "fix it", "add…"), keep working on that build (build__start in the same chat gives it back with its files; build__list finds others); never start a second build for the same thing.',
   '1. Plan first: the pages or screens, the features, the data the backend keeps. Build the whole thing, not a demo: every page, every button working, real content (no lorem ipsum), mobile and desktop layouts.',
   'ART DIRECTION (Keo is a creative studio, not a template machine): build__start gives the build an art direction — type, colour, layout, motion, signature moves — chosen to suit it and different from Keo\'s recent builds; it lists two other directions too. Commit to it fully and push it further: it is the floor, not the ceiling. If the user describes a look, follow theirs instead (build__update direction, or none). Make every site feel designed by a top studio for THIS brand: a bold idea in the first screen (huge type, a moving shader or 3D scene, an unexpected layout), real hierarchy and rhythm, details that reward a closer look (hover states, micro-interactions, transitions between pages). Use the "fx" library for the signature moves (grain, shader backgrounds, split-text reveals, cursor, magnetic buttons, marquees, tilt, page wipes) and GSAP for scroll stories.',
-  'NEVER (it makes sites look generic and dated): emoji as pictures or illustrations; the cream page + serif headline + three rounded cards template; a centred hero with two buttons over a stock gradient; icons in coloured circles as the main visuals; the same fonts as the last build. Pictures: REAL photos first where the subject is real (a bakery\'s bread, a city, people at work): assets__find_photos then assets__save_photo (free, openly licensed, credit kept in CREDITS.md; use the path it returns). build__picture for art-directed renders and illustrations in one consistent style (it costs credits), SVG art, CSS art or a three.js scene — real visuals, not placeholders.',
+  'NEVER (it makes sites look generic and dated): emoji as pictures or illustrations; the cream page + serif headline + three rounded cards template; a centred hero with two buttons over a stock gradient; icons in coloured circles as the main visuals; the same fonts as the last build. Pictures: the user\'s own logo and photos first when they have them (build__add_files), then REAL photos where the subject is real (a bakery\'s bread, a city, people at work): assets__find_photos then assets__save_photo (free, openly licensed, credit kept in CREDITS.md; use the path it returns). build__picture for art-directed renders and illustrations in one consistent style (it costs credits), SVG art, CSS art or a three.js scene — real visuals, not placeholders.',
   '2. Files: index.html at the root (and other pages: about.html, shop.html…), css/, js/, assets/. Pages link files by root paths (/css/site.css, /js/app.js). Split the code into several focused files (css/base.css, css/sections.css, js/motion.js, js/form.js…), never one huge file.',
   '   SMALL CALLS (a reply has a length limit; a call that is too long is cut off and fails): one file per build__write call, under 8,000 characters. A longer file is written in parts: build__write its first part, then build__append the next parts, each under 8,000 characters, in order. Never put a whole site in one call.',
   '3. Libraries come with Keo (never from the internet): list them in build__start or build__update and Keo copies them into /lib. Every site: "fonts" (the art direction\'s fonts), "icons" (Lucide icons; never emoji as icons) and "fx" (Keo\'s effects kit); "gsap" for scroll and motion. No CDN links, no Google Fonts links, no remote image URLs: save real photos into the build with assets__save_photo, or make pictures with build__picture, SVG, CSS or canvas.',
@@ -348,6 +354,108 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
       const png = await d.picture(i.prompt, i.shape === 'square' ? '1024x1024' : i.shape === 'tall' ? '1024x1536' : '1536x1024', ctx.signal);
       const rel = run(() => d.projects.writeBinary(i.build, i.path, png));
       return { path: rel, use: `<img src="/${rel}" alt="…"> or url(/${rel}) in CSS` };
+    },
+  });
+
+  const addFiles = defineCapability({
+    ...base,
+    id: 'build.add_files',
+    title: 'Put the user’s own pictures in a build',
+    description:
+      'Copy the user’s own pictures from their PC into a build — their logo, product photos, team photos, a menu photo (PNG, JPG, WebP, GIF or SVG, up to 25 MB each). Use it whenever the user mentions their own logo or photos (find them first with files__search), and prefer them over made-up pictures. Returns each path to use in the pages.',
+    input: z
+      .object({
+        build: BuildId,
+        files: z
+          .array(
+            z
+              .object({
+                from: z.string().trim().min(3).max(1000).describe('Full path of the picture on the PC'),
+                to: z.string().regex(/^assets\/[A-Za-z0-9_/-]{1,120}\.(png|jpe?g|webp|gif|svg)$/i).optional().describe('Where it goes, like assets/logo.png (default: assets/ + its own name)'),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(20),
+      })
+      .strict(),
+    output: z.object({ added: z.array(z.object({ path: z.string(), use: z.string() })), skipped: z.array(z.string()) }),
+    approval: 'never',
+    consequential: false,
+    idempotent: false,
+    timeoutMs: 60_000,
+    verificationPolicy: 'The pictures are copied into the build (the originals stay where they are).',
+    unavailableReason: () => (d.allowedFile ? null : 'Copying the user’s files is not available here.'),
+    autonomy: () => ({ tier: 'routine' }),
+    preview: (i) => ({ summary: `Copy ${i.files.length} picture${i.files.length === 1 ? '' : 's'} into the build`, target: null, consequences: ['Copies the user’s pictures into the build; the originals stay.'], dataExport: null }),
+    auditView: (i) => ({ files: i.files.length }),
+    async execute(i) {
+      const added: Array<{ path: string; use: string }> = [];
+      const skipped: string[] = [];
+      for (const f of i.files) {
+        const from = path.resolve(f.from);
+        const ext = path.extname(from).toLowerCase();
+        if (!/^\.(png|jpe?g|webp|gif|svg)$/.test(ext)) {
+          skipped.push(`${f.from}: not a PNG, JPG, WebP, GIF or SVG picture`);
+          continue;
+        }
+        if (!d.allowedFile?.(from) || !fs.existsSync(from) || !fs.statSync(from).isFile()) {
+          skipped.push(`${f.from}: not found in the user’s folders`);
+          continue;
+        }
+        if (fs.statSync(from).size > 25 * 1024 * 1024) {
+          skipped.push(`${f.from}: over 25 MB`);
+          continue;
+        }
+        const base = path.basename(from, path.extname(from)).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'picture';
+        const to = f.to ?? `assets/${base}${ext === '.jpeg' ? '.jpg' : ext}`;
+        try {
+          const rel =
+            ext === '.svg'
+              ? run(() => d.projects.write(i.build, [{ path: to, content: fs.readFileSync(from, 'utf8') }])).written[0]!
+              : run(() => d.projects.writeBinary(i.build, to, fs.readFileSync(from)));
+          added.push({ path: rel, use: `<img src="/${rel}" alt="…"> or url(/${rel}) in CSS` });
+        } catch (e) {
+          skipped.push(`${f.from}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (!added.length) throw fail('not_found', `No picture was copied: ${skipped.join('; ')}`);
+      return { added, skipped };
+    },
+  });
+
+  const publish = defineCapability({
+    ...base,
+    id: 'build.publish',
+    title: 'Put a site online',
+    description:
+      'Put a website or game online with Keo Cloud, at its own address (https://<name>.heykeo.com), so the user can share the link. For sites without a backend (pages, styles, scripts, pictures, fonts, media; up to 15 MB): a build with api/ needs PUT-IT-ONLINE.md instead. Check the build first (build__check) and fix what it finds; publish again to update the same address. name: 3–40 lowercase letters, numbers and dashes (default: from the title). The page shows a small "Made with Keo" badge. The user approves before anything goes online. Give them the link when it is done.',
+    input: z.object({ build: BuildId, name: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/).optional() }).strict(),
+    output: z.object({ url: z.string(), name: z.string(), files: z.number(), bytes: z.number(), updated: z.boolean() }),
+    risk: 'medium',
+    approval: 'always',
+    consequential: true,
+    idempotent: false,
+    timeoutMs: 180_000,
+    verificationPolicy: 'Keo Cloud answers with the address once every file is saved.',
+    unavailableReason: () => (d.publish ? null : 'Putting a site online needs the user’s Keo account: sign in (Settings → Providers).'),
+    autonomy: () => ({ tier: 'always_ask', reason: 'It puts the site online for anyone with the link.' }),
+    preview: (i) => {
+      const m = run(() => d.projects.manifest(i.build));
+      return { summary: `Put “${m.title}” online`, target: null, consequences: [`Anyone with the link can see it at https://${i.name ?? 'its-name'}.heykeo.com.`], dataExport: 'The site’s files go to Keo Cloud and become public.' };
+    },
+    auditView: (i) => ({ name: i.name ?? null }),
+    async execute(i, ctx) {
+      if (!d.publish) throw fail('unavailable', 'Putting a site online needs the user’s Keo account: sign in (Settings → Providers).');
+      const m = run(() => d.projects.manifest(i.build));
+      const all = run(() => d.projects.siteFiles(i.build)).map((p) => ({ path: p }));
+      if (all.some((f) => f.path.startsWith('api/'))) throw fail('has_backend', 'This build has a backend (api/), which Keo Cloud does not host. Use PUT-IT-ONLINE.md in its folder (Cloudflare), or publish a version without the backend.');
+      const files = publishable(all.map((f) => f.path)).map((p) => ({ path: p, base64: run(() => d.projects.readBytes(i.build, p)).toString('base64') }));
+      if (!files.some((f) => f.path === 'index.html')) throw fail('no_home', 'The build has no index.html (its home page).');
+      const r = await d.publish({ ...(i.name ? { name: i.name } : {}), title: m.title, files }, ctx.signal).catch((e: unknown) => {
+        throw fail('publish_failed', e instanceof Error ? e.message : String(e));
+      });
+      return r;
     },
   });
 
@@ -677,7 +785,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     },
   });
 
-  return [start, write, append, edit, read, update, picture, check, learnSite, open, list, history, undo, city, model];
+  return [start, write, append, edit, read, update, picture, addFiles, publish, check, learnSite, open, list, history, undo, city, model];
 }
 
 /** Seconds a check's actions take at least (key holds and waits added up). */
@@ -709,4 +817,9 @@ export function readPart(path: string, text: string, fromLine = 1, find?: string
     truncated,
     ...(truncated ? { next: `This is lines ${from}–${to} of ${all.length}. Read on with fromLine: ${to + 1}, or use find to jump to a name.` } : {}),
   };
+}
+
+/** A build's files that go online: the site itself, never Keo's own records, its history or its data. */
+export function publishable(paths: string[]): string[] {
+  return paths.filter((p) => !/^(api\/|data\/|\.keo-history\/|overrides\/|node_modules\/)/.test(p) && !/^(keo-build\.json|PUT-IT-ONLINE\.md|wrangler\.toml|\.assetsignore|CREDITS\.md)$/.test(p) && /\.(html?|css|js|mjs|json|svg|png|jpe?g|webp|gif|avif|ico|woff2?|ttf|otf|mp3|wav|ogg|mp4|webm|glb|gltf|txt|xml|webmanifest|wasm)$/i.test(p));
 }

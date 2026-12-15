@@ -445,6 +445,12 @@ export class KeoAccount {
     return j.text ?? '';
   }
 
+  /** Puts a site online at <name>.heykeo.com (static files only). */
+  async publishSite(site: { name?: string; title: string; files: Array<{ path: string; base64: string }> }, signal: AbortSignal): Promise<{ name: string; url: string; files: number; bytes: number; updated: boolean }> {
+    const r = await this.post('/sites', site, signal);
+    return (await r.json()) as { name: string; url: string; files: number; bytes: number; updated: boolean };
+  }
+
   /** Reads the plan, today's usage and the plan's models from Keo Cloud. */
   async refreshMe(): Promise<void> {
     try {

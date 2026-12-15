@@ -394,6 +394,37 @@ export class BuildProjects {
     return out.sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  /** Every file a live copy of the site needs, its libraries (lib/) included, fresh from Keo. */
+  siteFiles(id: string): string[] {
+    this.refreshLibraries(id);
+    const dir = this.dir(id);
+    const out: string[] = [];
+    const walk = (d: string) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, e.name);
+        const rel = path.relative(dir, full).replace(/\\/g, '/');
+        if (e.isDirectory()) {
+          if (rel === 'data' || rel === 'node_modules' || rel === HISTORY_DIR) continue;
+          walk(full);
+        } else if (!e.name.endsWith('.keo-tmp')) out.push(rel);
+      }
+    };
+    walk(dir);
+    return out.sort();
+  }
+
+  /** A file's bytes (pictures, fonts and the rest), inside the project only. */
+  readBytes(id: string, rel: string): Buffer {
+    const dir = this.dir(id);
+    const full = path.resolve(dir, rel);
+    if (!(full + path.sep).startsWith(dir + path.sep) || full === dir) throw new BuildError(`${rel} is not in the project.`);
+    try {
+      return fs.readFileSync(full);
+    } catch {
+      throw new BuildError(`${rel} does not exist.`);
+    }
+  }
+
   read(id: string, rel: string): string {
     const full = this.file(id, rel);
     try {

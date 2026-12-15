@@ -15,6 +15,7 @@ import { upgradePage } from './upgradePage';
 import { handleStudio } from './studio';
 import { handleDna } from './dna';
 import { handleWaitlist } from './waitlist';
+import { handleSites, serveSite } from './sites';
 import { handleRemote, type RemoteEnv } from './remote/relay';
 
 export interface Env {
@@ -34,6 +35,8 @@ export interface Env {
   ADMIN_EMAILS?: string;
   /** Shown on the Terms, Privacy and Refund pages (optional until the address exists). */
   KEO_SUPPORT_EMAIL?: string;
+  /** Published sites are served at <name>.<SITES_DOMAIN> (unset: publishing is off). */
+  SITES_DOMAIN?: string;
   /** Secret: a Resend API key (heykeo.com) for emailing alerts to the owner. */
   RESEND_API_KEY?: string;
   /** Secret: where alert emails go (the owner's address; comma-separated for several). */
@@ -628,6 +631,9 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
   const db = new Supabase(env, deps.fetch);
   const route = url.pathname.replace(/\/+$/, '');
   try {
+    // A published site's own address (<name>.heykeo.com): only its files, nothing of Keo Cloud.
+    const site = await serveSite(req, env, db, deps.fetch);
+    if (site) return site;
     if (route === '' || route === '/health') {
       if (url.searchParams.get('deep') !== '1') return json(200, { ok: true, service: 'keo-cloud' });
       // A setup check for the owner only (it shows Keo's spend and which models are used).
@@ -689,6 +695,10 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
     // The early-access list (from heykeo.com; no sign-in).
     const waitlist = await handleWaitlist(req, route, db, now);
     if (waitlist) return waitlist;
+
+    // Publishing a build as a site at <name>.heykeo.com.
+    const sites = await handleSites(req, route, env, { fetch: deps.fetch, db, account: () => account(req, db, now) });
+    if (sites) return sites;
 
     // Keo Remote: the phone and the PC, through the account's relay.
     const remote = await handleRemote(req, route, env as RemoteEnv, db);
