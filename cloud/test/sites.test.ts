@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { clearCache, Supabase, type Env } from '../src/gateway';
-import { handleSites, nameFor, serveSite, siteOf, withBadge } from '../src/sites';
+import { handleSites, nameFor, serveSite, setPassOn, siteOf, withBadge } from '../src/sites';
 
 const env: Env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'anon', SUPABASE_SERVICE_ROLE_KEY: 'service-secret', OPENROUTER_API_KEY: 'or', SITES_DOMAIN: 'heykeo.com' };
 const b64 = (s: string) => btoa(s);
@@ -119,5 +119,16 @@ describe('Published sites (<name>.heykeo.com)', () => {
     expect(nameFor('Bean & Bloom Café')).toBe('bean-and-bloom-caf');
     expect(nameFor('A')).toBe('site-a');
     expect(withBadge('<body>x</body>', 's', 'help@x.test')).toMatch(/x<a [^>]+>Made with Keo · Report<\/a><\/body>$/);
+  });
+
+  it('lets other addresses of the domain (www…) go on untouched, and answers Keo Cloud’s own address itself', async () => {
+    const w = world();
+    const passed: string[] = [];
+    setPassOn(async (req) => (passed.push(new URL(req.url).hostname), new Response('the website')));
+    const www = await w.visit('https://www.heykeo.com/');
+    expect(await www!.text()).toBe('the website');
+    expect(passed).toEqual(['www.heykeo.com']);
+    expect(await w.visit('https://cloud.heykeo.com/health')).toBeNull();
+    expect(await w.visit('https://keo-cloud.someone.workers.dev/health')).toBeNull();
   });
 });

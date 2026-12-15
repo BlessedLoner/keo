@@ -75,7 +75,14 @@ const page = (status: number, title: string, words: string) =>
 export async function serveSite(req: Request, env: Env, db: Supabase, fetch: Fetch): Promise<Response | null> {
   const url = new URL(req.url);
   const slug = siteOf(url.hostname, env.SITES_DOMAIN);
-  if (!slug) return null;
+  if (!slug) {
+    // Another address of the domain the *.<domain> route brought here (www, mail…): it goes on to where
+    // it normally goes, untouched. Keo Cloud's own address and workers.dev are answered by Keo Cloud.
+    const host = url.hostname.toLowerCase();
+    const domain = env.SITES_DOMAIN?.toLowerCase();
+    if (domain && host.endsWith(`.${domain}`) && host !== `cloud.${domain}`) return passOn(req);
+    return null;
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed', { status: 405 });
   const rows = await db.rest<SiteRow[]>(`published_sites?slug=eq.${slug}&select=slug,version,files,taken_down`).catch(() => [] as SiteRow[]);
   const site = rows[0];
@@ -186,4 +193,10 @@ async function removeVersion(env: Env, fetch: Fetch, slug: string, version: numb
       body: JSON.stringify({ prefixes: files.slice(i, i + 100).map((f) => `${slug}/${version}/${f}`) }),
     }).catch(() => undefined);
   }
+}
+
+/** The request as it came, to its usual place (the Worker's own fetch; replaceable in tests). */
+export let passOn = (req: Request): Promise<Response> => fetch(req);
+export function setPassOn(f: (req: Request) => Promise<Response>): void {
+  passOn = f;
 }
