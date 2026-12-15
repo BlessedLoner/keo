@@ -467,7 +467,8 @@ function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; o
   // Keo's next-step buttons: from the phone's reply itself, or the box Keo showed on the PC.
   const own = m.meta.nextStep as NextStepMeta | undefined;
   const next = own && Array.isArray(own.options) ? own : ((m.meta.tools as Array<{ nextStep?: NextStepMeta }> | undefined) ?? []).map((t) => t.nextStep).filter((n): n is NextStepMeta => !!n && typeof n.recap === 'string').pop();
-  const sources = ((m.meta.sources as Array<{ title: string; url: string }> | undefined) ?? []).filter((x) => typeof x?.url === 'string').slice(0, 5);
+  // One chip per website (five pages of one site are one source to the reader).
+  const sources = ((m.meta.sources as Array<{ title: string; url: string }> | undefined) ?? []).filter((x, i, all) => typeof x?.url === 'string' && all.findIndex((y) => typeof y?.url === 'string' && hostOf(y.url) === hostOf(x.url)) === i).slice(0, 5);
   return (
     <View style={{ gap: space.xs }}>
       {m.status === 'streaming' && !text ? <Thinking /> : <Rich text={text} />}

@@ -209,33 +209,41 @@ function TaskRow({ t, onCancel }: { t: RemoteTask; onCancel?: () => void }) {
 /** Files: send a photo, video or document to the PC; keep, save or share what the PC sent. */
 function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
   const { remote, client } = useKeo();
-  const [sending, setSending] = useState<{ name: string; done: number } | null>(null);
+  const [sending, setSending] = useState<{ name: string; done: number; n: number; of: number } | null>(null);
   const [kept, setKept] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const files = (remote.snapshot.files ?? []).slice(0, 12);
   const incoming = (f: RemoteFile) => f.fromDeviceId === pcId;
 
+  // Several files in one go (up to 10): each is sent in turn, one failure does not stop the rest.
   const send = async (pick: 'media' | 'document') => {
+    let picked: Array<{ uri: string; name: string; mime: string }> = [];
     try {
-      let file: { uri: string; name: string; mime: string } | null = null;
       if (pick === 'media') {
-        const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'], quality: 1 });
-        const a = r.canceled ? null : r.assets[0];
-        if (a) file = { uri: a.uri, name: a.fileName ?? (a.type === 'video' ? 'video.mp4' : 'photo.jpg'), mime: a.mimeType ?? (a.type === 'video' ? 'video/mp4' : 'image/jpeg') };
+        const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'], quality: 1, allowsMultipleSelection: true, selectionLimit: 10, orderedSelection: true });
+        picked = r.canceled ? [] : r.assets.map((a) => ({ uri: a.uri, name: a.fileName ?? (a.type === 'video' ? 'video.mp4' : 'photo.jpg'), mime: a.mimeType ?? (a.type === 'video' ? 'video/mp4' : 'image/jpeg') }));
       } else {
-        const r = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
-        const a = r.canceled ? null : r.assets[0];
-        if (a) file = { uri: a.uri, name: a.name, mime: a.mimeType ?? 'application/octet-stream' };
+        const r = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true });
+        picked = r.canceled ? [] : r.assets.map((a) => ({ uri: a.uri, name: a.name, mime: a.mimeType ?? 'application/octet-stream' }));
       }
-      if (!file) return;
-      setSending({ name: file.name, done: 0 });
-      const bytes = await bytesOfFile(file.uri);
-      await client.sendFile(pcId, { name: file.name, mime: file.mime, bytes }, (done) => setSending({ name: file!.name, done }));
     } catch (e) {
       Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(null);
+      return;
     }
+    picked = picked.slice(0, 10);
+    if (!picked.length) return;
+    const failed: string[] = [];
+    for (const [i, file] of picked.entries()) {
+      try {
+        setSending({ name: file.name, done: 0, n: i + 1, of: picked.length });
+        const bytes = await bytesOfFile(file.uri);
+        await client.sendFile(pcId, { name: file.name, mime: file.mime, bytes }, (done) => setSending({ name: file.name, done, n: i + 1, of: picked.length }));
+      } catch (e) {
+        failed.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    setSending(null);
+    if (failed.length) Alert.alert(failed.length === picked.length ? 'Not sent' : `${picked.length - failed.length} of ${picked.length} sent`, failed.join('\n'));
   };
 
   const keep = async (f: RemoteFile) => {
@@ -263,7 +271,7 @@ function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
           <Button kind="ghost" label="Document" disabled={!!sending} onPress={() => void send('document')} />
         </View>
       </View>
-      <Text style={[type.small, { marginTop: space.xs }]}>{sending ? `Sending “${sending.name}”… ${Math.round(sending.done * 100)}%` : `Goes to ${pcName}’s Downloads\\Keo folder. Up to 25 MB.`}</Text>
+      <Text style={[type.small, { marginTop: space.xs }]}>{sending ? `Sending ${sending.of > 1 ? `${sending.n} of ${sending.of}: ` : ''}“${sending.name}”… ${Math.round(sending.done * 100)}%` : `Pick one or several (up to 10). They go to ${pcName}’s Downloads\\Keo folder; up to 25 MB each.`}</Text>
       {files.map((f) => (
         <View key={f.transferId} style={styles.item}>
           <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={1}>

@@ -1460,6 +1460,7 @@ export class Services {
       this.board.context('Keo (your chat)', this.jobs.list().some((j) => j.state === 'running' || j.state === 'queued') || this.live.list().some((s) => s.status !== 'ended')) +
       this.schedule.statusContext() +
       this.activeWindowContext() +
+      this.phoneFilesContext() +
       (this.voiceMode?.isActive()
         ? '\n\n# Voice conversation\nThe user is talking to you by voice and hears your reply spoken aloud. Sound like a warm, upbeat friend who is great at their job: natural spoken English with contractions, flowing sentences, a little light humour when it fits (never at the user’s expense), and genuine enthusiasm when something works. Keep it short — one to three sentences — with no lists, Markdown, tables or code unless asked (those stay on screen). Act with tools as usual; Keo asks the user for approvals by voice.'
         : '');
@@ -1507,6 +1508,14 @@ export class Services {
         const conv = this.conversations.list().find((c) => c.title === 'From your phone') ?? this.conversations.create('From your phone');
         this.conversations.addMessage({ conversationId: conv.id, role: 'note', content: `${f.from} sent “${f.name}”. It is saved in ${f.path}.`, status: 'complete' });
         this.push('conversations:changed', { conversationId: conv.id });
+        // Every chat knows about it for a day ("the screenshots I sent from my phone"), and the user sees
+        // one notice per batch (several files in a row are one notice).
+        this.phoneFiles = [{ ...f, at: Date.now() }, ...this.phoneFiles.filter((x) => Date.now() - x.at < 24 * 3_600_000)].slice(0, 40);
+        if (this.phoneFileTimer) clearTimeout(this.phoneFileTimer);
+        this.phoneFileTimer = setTimeout(() => {
+          const batch = this.phoneFiles.filter((x) => Date.now() - x.at < 60_000);
+          if (batch.length) this.ui.notify(batch.length === 1 ? `${f.from} sent a file` : `${f.from} sent ${batch.length} files`, `${batch.length === 1 ? batch[0]!.name : batch.map((x) => x.name).slice(0, 3).join(', ')} — saved in Downloads\\Keo`, 'chat');
+        }, 2500);
       },
     });
     this.chatSync = new ChatSync({
@@ -1804,6 +1813,29 @@ export class Services {
     this.audit.record({ kind: 'user.stop_all', decision: 'stopped', detail: { cancelledTurns, cancelledTasks, revokedGrants, stoppedLiveChats } });
     this.log.info('presence.stop_all', { cancelledTurns, cancelledTasks, revokedGrants, stoppedLiveChats });
     return { cancelledTurns, cancelledTasks, revokedGrants };
+  }
+
+  /** Files the user sent from their phone in the last day (newest first). */
+  private phoneFiles: Array<{ name: string; path: string; from: string; at: number }> = [];
+  private phoneFileTimer: ReturnType<typeof setTimeout> | null = null;
+  private phoneFilesContext(): string {
+    const day = 24 * 3_600_000;
+    const recent = this.phoneFiles.filter((x) => Date.now() - x.at < day);
+    // After a restart the list is empty: what is in Downloads\Keo from the last day counts too.
+    try {
+      const dir = path.join(this.knownFolders().downloads, 'Keo');
+      for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+        const full = path.join(dir, name);
+        const st = fs.statSync(full);
+        if (st.isFile() && Date.now() - st.mtimeMs < day && !recent.some((x) => x.path === full)) recent.push({ name, path: full, from: 'the phone', at: st.mtimeMs });
+      }
+    } catch {
+      /* the folder cannot be read: the list from this session only */
+    }
+    recent.sort((a, b) => b.at - a.at);
+    recent.splice(15);
+    if (!recent.length) return '';
+    return `\n\n# Files the user sent from their phone (last 24 hours, newest first)\nWhen the user talks about something they sent, shared or transferred from their phone, it is one of these (all in Downloads\\Keo); use these exact paths, never search for them:\n${recent.map((x) => `- ${x.path} (${x.name}, from ${x.from}, ${new Date(x.at).toLocaleString()})`).join('\n')}`;
   }
 
   /** The conversation used by the command bar and voice commands. */

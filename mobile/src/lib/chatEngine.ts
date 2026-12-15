@@ -125,6 +125,7 @@ export function systemPrompt(pc: string | null, now: Date, voice = false, tools:
       ? ['The user is talking to you by voice and your reply will be spoken aloud: one to three short, natural sentences, like a person talking. No lists, headings, markdown or links. Short is not shallow: say the single most useful thing (the real answer, the first concrete step, or the key thing to watch out for) with real names and numbers. For anything long, give the gist and the first step, then offer to put the full steps in the chat.']
       : [
           'After a substantial answer with clear next moves, call suggest_next once with two or three options (what the user would say next).',
+          'Layout for a phone screen: short paragraphs; one detail per line for things like IDs, names and addresses; tables only for real comparisons (each row is shown as its own card). Any email or message the user will send goes in ONE ```draft block (for an email its first line is "Subject: …"), with [placeholders] for what you do not know — never loose paragraphs mixed with your own words.',
           ...(tools.style === 'short'
             ? ['The user prefers short replies: lead with the answer and the first step in a few lines; offer the full steps instead of writing them out.']
             : tools.style === 'detailed'
