@@ -111,6 +111,14 @@ export class LiveMode {
           if (this.v.active) this.stop();
         },
       });
+      // Turned off while it was connecting (the microphone failed, or the user said stop): the line
+      // that just opened is closed at once, so nothing keeps listening (or counting minutes) unseen.
+      if (!this.v.active) {
+        const late = this.session;
+        this.session = null;
+        void late?.stop().catch(() => undefined);
+        return;
+      }
       this.set({ state: 'listening' });
       this.armIdle();
       this.say('Live. Go ahead.');
@@ -271,7 +279,7 @@ export class LiveMode {
     }
     switch (c.kind) {
       case 'open': {
-        const r = await this.d.run('apps.open', { query: c.app }, { approved: false });
+        const r = await this.d.run('apps.open', { query: c.app, glance: false }, { approved: false });
         const res = r.result as { action?: string; window?: { processName?: string } | null } | null;
         // Already open with a document showing: a new blank page, so Keo never types into a file the
         // user did not name.
@@ -283,7 +291,7 @@ export class LiveMode {
           // then arrives as a plain "v").
           if (n.ok) await new Promise((res) => setTimeout(res, this.d.settleMs ?? 900));
         }
-        this.d.log.info('live.step', { kind: 'open', ok: r.ok, ms: Date.now() - t0 });
+        this.d.log.info('live.step', { kind: 'open', ok: r.ok, ms: Date.now() - t0, ...((r.result as { took?: Record<string, number> } | null)?.took ? { took: (r.result as { took: Record<string, number> }).took } : {}) });
         this.set({ last: r.ok ? `${item.text} — done${note}` : short(r.error ?? 'It did not open.', 140) });
         if (!r.ok) this.say(short(r.error ?? 'It did not open.'));
         return;

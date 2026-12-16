@@ -49,14 +49,26 @@ export class AppDiscovery {
     /** How long a search waits for Windows' list before going on with the built-in apps. */
     private readonly waitMs = 20_000,
     private readonly builtIns: Array<Omit<DiscoveredApp, 'publisher'>> = builtInApps(),
-  ) {}
+    /** Where the list is remembered between runs (Windows can take half a minute to give it). */
+    private readonly memoryFile: string | null = null,
+  ) {
+    if (!memoryFile) return;
+    try {
+      const apps = JSON.parse(fs.readFileSync(memoryFile, 'utf8')) as DiscoveredApp[];
+      // Remembered from last time: used at once, and read again from Windows in the background.
+      if (Array.isArray(apps) && apps.length >= 5 && apps.every((a) => typeof a?.name === 'string' && typeof a?.appId === 'string')) this.cache = { at: 0, apps };
+    } catch {
+      /* nothing remembered yet */
+    }
+  }
 
   /**
    * The list when Windows gives it within the wait; otherwise Windows' built-in apps for now, so
    * Paint or Notepad still open on a slow, busy computer (the full list keeps loading for next time).
    */
   private async listWithin(): Promise<DiscoveredApp[]> {
-    if (this.cache && this.now() - this.cache.at < 10 * 60_000) return this.cache.apps;
+    // A list Keo already has answers at once, even an old one (a fresh one is read in the background).
+    if (this.cache) return this.list();
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<null>((r) => {
       timer = setTimeout(() => r(null), this.waitMs);
@@ -69,6 +81,13 @@ export class AppDiscovery {
 
   async list(force = false): Promise<DiscoveredApp[]> {
     if (!force && this.cache && this.now() - this.cache.at < 10 * 60_000) return this.cache.apps;
+    // Older than 10 minutes: the list Keo has is used now, and Windows is asked again in the background
+    // (reading it can take 20 s on a busy computer, and installed apps rarely change).
+    if (!force && this.cache) {
+      this.loading ??= this.read().finally(() => (this.loading = null));
+      this.loading.catch(() => undefined);
+      return this.cache.apps;
+    }
     // One read at a time (a second request waits for the first instead of starting another).
     this.loading ??= this.read().finally(() => (this.loading = null));
     return this.loading;
@@ -96,7 +115,10 @@ export class AppDiscovery {
     for (const b of this.builtIns) if (!names.has(normApp(b.name))) apps.push({ ...b, publisher: 'Microsoft' });
     apps.sort((x, y) => x.name.localeCompare(y.name));
     // An empty or tiny list means Windows did not answer properly: not remembered, so the next request asks again.
-    if (raw.length >= 5) this.cache = { at: this.now(), apps };
+    if (raw.length >= 5) {
+      this.cache = { at: this.now(), apps };
+      if (this.memoryFile) void fs.promises.writeFile(this.memoryFile, JSON.stringify(apps)).catch(() => undefined);
+    }
     return apps;
   }
 
@@ -106,7 +128,17 @@ export class AppDiscovery {
     if (!n0) return [];
     const q = APP_ALIASES[n0] ?? n0;
     const words = q.split(' ');
-    const apps = await this.listWithin();
+    // Windows' own apps (Notepad, Paint…) open at once when Windows is slow to give its list the first
+    // time (it can take half a minute); the list keeps loading for next time.
+    let apps: DiscoveredApp[] | null = null;
+    const own = this.cache ? undefined : this.builtIns.find((b) => normApp(b.name) === q);
+    if (own) {
+      let timer: NodeJS.Timeout | undefined;
+      apps = await Promise.race([this.listWithin(), new Promise<null>((r) => (timer = setTimeout(() => r(null), 400)))]);
+      clearTimeout(timer);
+      if (!apps) return [{ app: { ...own, publisher: 'Microsoft' }, exact: true }];
+    }
+    apps ??= await this.listWithin();
     const scored = apps
       .map((app) => {
         const n = normApp(app.name);

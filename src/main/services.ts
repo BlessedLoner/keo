@@ -622,7 +622,9 @@ export class Services {
     };
     this.capDeps = capDeps;
     this.registry.inputLock = (owner, fn, signal) => this.desktop.exclusive(owner, fn, signal);
-    this.apps = new AppDiscovery(d.startApps);
+    this.apps = new AppDiscovery(d.startApps, undefined, undefined, undefined, path.join(d.profile.userData, 'apps-list.json'));
+    // Windows' app list is read soon after start (it can take half a minute), so "open …" never waits.
+    setTimeout(() => void this.apps.list().catch(() => undefined), 20_000).unref?.();
     this.workflows = new WorkflowStore(path.join(d.profile.userData, 'workflows.json'));
     this.people = new KnownPeople(path.join(d.profile.userData, 'known-people.json'));
     this.documentsDir = d.documentsDir ?? null;
@@ -1937,6 +1939,8 @@ export class Services {
 
   /** Words on the screen in front and the user's apps, so Live mode hears them right. */
   private async liveHints(): Promise<string[]> {
+    // Live is starting: Windows' list of apps is read now, so "open …" does not wait for it later.
+    void this.apps.list().catch(() => undefined);
     const s = this.settings.get();
     const words = new Set<string>(['Keo', 'WhatsApp', 'Chrome', 'Notepad', ...s.permissions.allowedApps.map((a) => a.label), ...s.permissions.launchableApps.map((a) => a.label)]);
     try {

@@ -954,17 +954,35 @@ function quickCapability(d: ComputerDeps) {
       if (i.do !== 'type') return { done: `${i.do.replace('_', '-')}ed ${label}`, app: w.processName, target: label, how, ms: Date.now() - t0 };
       // Read it back: the words must be in the box or document now.
       let checked: boolean | undefined;
+      let lastSeen: string | undefined;
       // The app shows the words a moment later (later still on a busy computer): look until about 3 s.
       const until = Date.now() + (d.focusSettleMs === 0 ? 0 : 3000);
       for (let n = 0; ; n++) {
         await new Promise((res) => setTimeout(res, d.focusSettleMs === 0 ? 0 : n === 0 ? 120 : 300));
         try {
           const after = screenMap(await backend.uiaSnapshot(w.hwnd, { maxNodes: 700, maxDepth: 45, budgetMs: 1500 })).find((x) => x.rid === it.rid || (x.role === it.role && x.name === it.name));
-          if (after?.value !== undefined) checked = norm(after.value).includes(norm(i.text!));
+          if (after?.value !== undefined) {
+            lastSeen = after.value;
+            checked = norm(after.value).includes(norm(i.text!));
+          }
         } catch {
           /* could not read it back */
         }
         if (checked !== false || Date.now() > until) break;
+      }
+      // The paste arrived as a plain "v" (the app missed the Ctrl): the v goes, and the words are typed
+      // with keys instead, then read back again.
+      if (checked === false && saved !== undefined && lastSeen !== undefined && lastSeen.replace(/\s+$/, '').endsWith('v') && !norm(lastSeen).includes(norm(i.text!))) {
+        await backend.keys(w.hwnd, [], 0x08); // Backspace
+        await backend.typeText(w.hwnd, i.text!);
+        await new Promise((res) => setTimeout(res, 600));
+        try {
+          const again = screenMap(await backend.uiaSnapshot(w.hwnd, { maxNodes: 700, maxDepth: 45, budgetMs: 1500 })).find((x) => x.rid === it.rid || (x.role === it.role && x.name === it.name));
+          if (again?.value !== undefined) checked = norm(again.value).includes(norm(i.text!));
+        } catch {
+          /* could not read it back */
+        }
+        if (checked) typedHow = `${typedHow} (typed with keys)`;
       }
       // Only now the user's clipboard goes back: an app that pastes late would otherwise get the old one.
       if (saved !== undefined) await d.clipboard.writeText(saved).catch(() => undefined);

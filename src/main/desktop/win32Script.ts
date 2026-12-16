@@ -789,7 +789,15 @@ public static class KeoWin {
   public static void Paste(IntPtr h) {
     RequireForeground(h);
     ReleaseModifiers();
-    Send(new List<INPUT> { Key(0x11, 0, 0), Key(0x56, 0, 0), Key(0x56, 0, 2), Key(0x11, 0, 2) });
+    // Ctrl is held a moment, like fingers do: a busy app (Windows 11 Notepad) checks whether Ctrl is
+    // down only when it gets to the V, and an instant release turns the paste into a typed "v".
+    Send(new List<INPUT> { Key(0x11, 0, 0) });
+    Thread.Sleep(40);
+    Send(new List<INPUT> { Key(0x56, 0, 0) });
+    Thread.Sleep(60);
+    Send(new List<INPUT> { Key(0x56, 0, 2) });
+    Thread.Sleep(120);
+    Send(new List<INPUT> { Key(0x11, 0, 2) });
   }
 
   public static void Keys(IntPtr h, int[] mods, int key) {

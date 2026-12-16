@@ -42,6 +42,8 @@ const clean = (s: string) =>
     .replace(/^(ok(ay)?|alright|now|then|and|so|please|keo)[,\s]+/gi, '')
     .replace(/[,\s]+(please|thanks|thank you)$/i, '')
     .replace(/[.!?]+$/, '')
+    // Speech-to-text marks a pause after the command word with a full stop: "Type. Hello world".
+    .replace(/^(type|write|open|click|double[- ]click|right[- ]click|press|scroll|add|put|enter)[.,]\s+/i, '$1 ')
     .trim();
 
 /** One spoken sentence as a step, or null when it needs Keo's full agent. */

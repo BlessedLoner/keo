@@ -44,7 +44,7 @@ describe('Live mode: Keo works while the user talks', () => {
     await t.talk('Click the red button, then type hello world in the box under the green section.');
     await t.talk('press enter');
     expect(t.ran.map((r) => [r.id, r.input])).toEqual([
-      ['apps.open', { query: 'Chrome' }],
+      ['apps.open', { query: 'Chrome', glance: false }],
       ['computer.quick', { do: 'click', target: 'the red button' }],
       ['computer.quick', { do: 'type', target: 'the box under the green section', text: 'hello world' }],
       ['computer.keys', { combo: 'enter' }],
@@ -95,5 +95,35 @@ describe('Live mode: Keo works while the user talks', () => {
     await t.live.start();
     await t.talk('stop live mode');
     expect(t.live.isActive()).toBe(false);
+  });
+});
+
+describe('Live mode turned off while it connects', () => {
+  it('closes the speech line that opens afterwards, so nothing keeps listening unseen', async () => {
+    let release: () => void = () => undefined;
+    let stopped = 0;
+    const live = new LiveMode({
+      speech: {
+        start: async () => {
+          await new Promise<void>((r) => (release = r));
+          return { provider: 'deepgram', send: () => undefined, stop: async () => (stopped++, 0) };
+        },
+      },
+      hints: async () => [],
+      run: async () => ({ ok: true, result: null, error: null }),
+      ask: async () => '',
+      say: () => undefined,
+      hush: () => undefined,
+      changed: () => undefined,
+      log: { info: () => undefined, warn: () => undefined },
+    });
+    const starting = live.start();
+    await new Promise((r) => setTimeout(r, 10));
+    live.stop(); // e.g. the microphone could not start
+    release();
+    await starting;
+    expect(stopped).toBe(1);
+    expect(live.view().active).toBe(false);
+    expect(live.view().state).toBe('off');
   });
 });

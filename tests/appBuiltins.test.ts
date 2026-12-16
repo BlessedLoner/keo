@@ -53,3 +53,32 @@ describe('finding apps when Windows answers slowly or not at all', () => {
     expect((await d.find('paint'))[0]?.app.appId).toBe('Microsoft.Paint_8wekyb3d8bbwe!App');
   });
 });
+
+describe('opening apps without waiting for Windows', () => {
+  it('Notepad opens at once while Windows is still listing the apps; the list is remembered for next time', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'keo-apps-')), 'apps-list.json');
+    let release: (v: Array<{ name: string; appId: string }>) => void = () => undefined;
+    const slow = new Promise<Array<{ name: string; appId: string }>>((r) => (release = r));
+    const d = new AppDiscovery(() => slow, Date.now, 20_000, withSystem32, file);
+    const t0 = Date.now();
+    expect((await d.find('notepad'))[0]?.app.name).toBe('Notepad');
+    expect(Date.now() - t0).toBeLessThan(2_000);
+    release([
+      { name: 'WhatsApp', appId: '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App' },
+      { name: 'Spotify', appId: 'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify' },
+      { name: 'Google Chrome', appId: 'Chrome' },
+      { name: 'Visual Studio Code', appId: 'Microsoft.VisualStudioCode' },
+      { name: 'Notepad', appId: 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App' },
+    ]);
+    await d.list();
+    await new Promise((r) => setTimeout(r, 100));
+    // Next run of Keo: the remembered list answers at once, even while Windows never answers.
+    const next = new AppDiscovery(() => new Promise(() => undefined), Date.now, 20_000, withSystem32, file);
+    const t1 = Date.now();
+    expect((await next.find('whatsapp'))[0]?.app.appId).toBe('5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App');
+    expect(Date.now() - t1).toBeLessThan(500);
+  });
+});

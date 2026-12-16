@@ -101,6 +101,7 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
       .object({
         query: z.string().trim().min(1).max(80).optional(),
         appId: z.string().trim().min(1).max(300).optional(),
+        glance: z.boolean().default(true).describe('Read what is on the opened window (a few seconds); false when the next step is already known'),
       })
       .strict()
       .refine((x) => !!x.query || !!x.appId, 'Give query or appId.'),
@@ -114,6 +115,8 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
       elements: z.array(z.string()).optional(),
       /** Know-how for this app: where things are and its shortcuts. */
       tips: z.array(z.string()).optional(),
+      /** Where the time went, in ms (find the app, look at open windows, start or switch, wait). */
+      took: z.record(z.string(), z.number()).optional(),
     }),
     risk: 'medium',
     approval: 'always',
@@ -134,6 +137,12 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
     }),
     auditView: (i) => ({ byId: !!i.appId, queryLength: i.query?.length ?? 0 }),
     async execute(i, ctx) {
+      const took: Record<string, number> = {};
+      let mark = Date.now();
+      const lap = (k: string) => {
+        took[k] = Date.now() - mark;
+        mark = Date.now();
+      };
       let app: DiscoveredApp | null;
       if (i.appId) {
         app = await d.apps.get(i.appId);
@@ -149,15 +158,19 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
         }
         app = pick[0]!.app;
       }
+      lap('find');
       // Already open: bring it to the front instead of starting another copy.
       const before = await openWindows(app, ctx.settings);
+      lap('windows');
       if (before.length) {
         const w = before[0]!;
         const r = await d.desktop.backend.focus(w.hwnd).catch(() => ({ foreground: false }));
-        if (r.foreground) return { name: app.name, appId: app.appId, kind: app.kind, action: 'switched' as const, window: { hwnd: w.hwnd, pid: w.pid, processName: w.processName, allowed: w.allowed }, ...(await seen(w.hwnd, ctx.settings, w.processName)) };
+        lap('focus');
+        if (r.foreground) return { name: app.name, appId: app.appId, kind: app.kind, action: 'switched' as const, window: { hwnd: w.hwnd, pid: w.pid, processName: w.processName, allowed: w.allowed }, ...(i.glance ? await seen(w.hwnd, ctx.settings, w.processName) : {}), took };
       }
       try {
         await d.launchApp(app.appId);
+        lap('launch');
       } catch (e) {
         throw new CapabilityError('launch_failed', `Windows could not start ${app.name}: ${(e as Error).message.slice(0, 120)}`, { dispatched: 'no' });
       }
@@ -167,7 +180,13 @@ export function appCapabilities(d: AppsDeps): AnyCapability[] {
       while (Date.now() < until) {
         if (ctx.signal.aborted) break;
         const w = (await openWindows(app, ctx.settings)).find((x) => !known.has(x.hwnd));
-        if (w) return { name: app.name, appId: app.appId, kind: app.kind, action: 'launched' as const, window: { hwnd: w.hwnd, pid: w.pid, processName: w.processName, allowed: w.allowed }, ...(await seen(w.hwnd, ctx.settings, w.processName)) };
+        // A new window does not always come to the front by itself (a busy computer): Keo brings it.
+        if (w) {
+          lap('window_appeared');
+          await d.desktop.backend.focus(w.hwnd).catch(() => undefined);
+          lap('focus');
+          return { name: app.name, appId: app.appId, kind: app.kind, action: 'launched' as const, window: { hwnd: w.hwnd, pid: w.pid, processName: w.processName, allowed: w.allowed }, ...(i.glance ? await seen(w.hwnd, ctx.settings, w.processName) : {}), took };
+        }
         await new Promise((r) => setTimeout(r, 500));
       }
       return { name: app.name, appId: app.appId, kind: app.kind, action: 'launched' as const, window: null };

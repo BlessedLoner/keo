@@ -437,8 +437,10 @@ describe('Full control', () => {
       value[into] += text;
       return origType(hwnd, text);
     };
+    let missCtrl = false; // a busy app that misses the Ctrl of Ctrl+V types a plain "v"
     h.desktop.paste = async () => {
-      const text = await h.clipboard.readText();
+      const text = missCtrl ? 'v' : await h.clipboard.readText();
+      missCtrl = false;
       typed.push(text);
       value[into] += text;
     };
@@ -459,6 +461,18 @@ describe('Full control', () => {
     const again = await run('computer.quick', { do: 'type', text: 'Milk' });
     if ('rejected' in again) throw new Error(again.rejected);
     expect(value.doc).toBe('To-do list\n1. Plan the day\nBuy bread\nMilk');
+    // The paste arrives as "v": Keo removes it and types the words with keys, then reads them back.
+    const origKeys2 = h.desktop.keys;
+    h.desktop.keys = async (hwnd, mods, key) => {
+      if (key === 0x08) value[into] = value[into]!.slice(0, -1);
+      return origKeys2(hwnd, mods, key);
+    };
+    missCtrl = true;
+    const v = await run('computer.quick', { do: 'type', text: 'Eggs' });
+    if ('rejected' in v) throw new Error(v.rejected);
+    if (v.step.state !== 'succeeded') throw new Error(`${v.step.state}: ${JSON.stringify(v.step.error)}`);
+    expect(value.doc).toBe('To-do list\n1. Plan the day\nBuy bread\nMilk\nEggs');
+    expect((v.step.result as { done: string }).done).toMatch(/typed with keys/);
     expect(await h.clipboard.readText()).toBe('user clipboard before'); // the user's clipboard comes back
   });
 

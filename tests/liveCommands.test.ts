@@ -36,3 +36,11 @@ describe('Live mode: spoken sentences straight into steps (no AI model)', () => 
     expect(effectOf('Next')).toBeNull();
   });
 });
+
+describe('pauses the speech service writes as full stops', () => {
+  it('"Type. Hello. World from Keo Live." is still a type step, with all the words', async () => {
+    const { parseLive } = await import('../src/main/voice/liveCommands');
+    expect(parseLive('Type. Hello. World from Keo Live.')).toEqual({ kind: 'type', text: 'Hello. World from Keo Live', target: null });
+    expect(parseLive('Open, Notepad.')).toEqual({ kind: 'open', app: 'Notepad' });
+  });
+});
