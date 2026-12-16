@@ -499,6 +499,8 @@ export const invokeSchemas = {
     })
     .strict(),
   'voice:speak': z.object({ text: z.string().trim().min(1).max(4000) }).strict(),
+  /** Developers only (not in the installed app): a recording streamed through Live mode's listening, to compare providers. */
+  'voice:liveBench': z.object({ pcm: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= 8 * 1024 * 1024, 'pcm size'), provider: z.enum(['deepgram', 'speechmatics']), language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default('en') }).strict(),
 
   'app:quit': empty,
   'presence:get': empty,
@@ -901,6 +903,7 @@ export interface InvokeOutputs {
   'vision:delete': { deleted: boolean };
   'voice:transcribe': { text: string };
   'voice:speak': { audio: Uint8Array; mimeType: string };
+  'voice:liveBench': { text: string; provider: string; firstWordsMs: number | null; lastWordsAfterEndMs: number | null; seconds: number; error?: string };
   'app:quit': { ok: true };
   'presence:get': Presence;
   'presence:report': { ok: true };

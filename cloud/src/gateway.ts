@@ -16,6 +16,7 @@ import { handleStudio } from './studio';
 import { handleDna } from './dna';
 import { handleWaitlist } from './waitlist';
 import { handleSites, serveSite } from './sites';
+import { acceptListen, chooseProvider, LISTEN_COST_PER_SECOND } from './listen';
 import { handleRemote, type RemoteEnv } from './remote/relay';
 
 export interface Env {
@@ -35,6 +36,11 @@ export interface Env {
   ADMIN_EMAILS?: string;
   /** Shown on the Terms, Privacy and Refund pages (optional until the address exists). */
   KEO_SUPPORT_EMAIL?: string;
+  /** Live speech providers (Live mode): Keo's own keys, never sent to the app. */
+  DEEPGRAM_API_KEY?: string;
+  SPEECHMATICS_API_KEY?: string;
+  /** Speechmatics' real-time address for the account's region, e.g. https://us2.rt.speechmatics.com/v2. */
+  SPEECHMATICS_RT_URL?: string;
   /** Published sites are served at <name>.<SITES_DOMAIN> (unset: publishing is off). */
   SITES_DOMAIN?: string;
   /** Secret: a Resend API key (heykeo.com) for emailing alerts to the owner. */
@@ -940,6 +946,31 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       done(a, h, { cost: cost || (pcm.length ? speechHold : 0), voiceSeconds: seconds });
       if (!pcm.length) return fail(502, 'The voice service returned no sound.', 'no_audio', 'api_error');
       return new Response(wav(pcm, 24000), { status: 200, headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } });
+    }
+
+    // Live listening (Live mode): a WebSocket; the app signs in with its first message (never in
+    // the URL or headers, so the token stays out of logs).
+    if (route === '/v1/listen') {
+      if ((req.headers.get('upgrade') ?? '').toLowerCase() !== 'websocket') return fail(426, 'Live listening needs a WebSocket.', 'upgrade_required', 'invalid_request_error');
+      if (!chooseProvider(null, env)) return fail(503, 'Live listening is not set up on Keo Cloud yet.', 'listen_off', 'api_error');
+      return acceptListen({
+        protocol: 'keo-listen',
+        keys: env,
+        fetch: deps.fetch,
+        ...(env.SPEECHMATICS_RT_URL ? { speechmaticsUrl: env.SPEECHMATICS_RT_URL } : {}),
+        authorize: async ({ token, provider: asked, language }) => {
+          const a = await account(new Request(req.url, { headers: { authorization: `Bearer ${token}` } }), db, now);
+          if (a instanceof Response) return { error: ((await a.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? 'Sign in to Keo to use Live mode.' };
+          const refused = featureRefused(a, 'voice_minutes');
+          if (refused) return { error: ((await refused.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? 'Live listening is not in this plan.' };
+          const provider = chooseProvider(asked, env);
+          if (!provider) return { error: 'That speech service is not set up on Keo Cloud.' };
+          // A small hold (two minutes of listening); the real cost replaces it when the session ends.
+          const h = await holdFor(a, 120 * LISTEN_COST_PER_SECOND[provider], 'listen');
+          if (h instanceof Response) return { error: ((await h.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? 'Your allowance is used up for now.' };
+          return { provider, language, onEnd: (seconds: number) => done(a, h, { cost: seconds * LISTEN_COST_PER_SECOND[provider], voiceSeconds: seconds }) };
+        },
+      });
     }
 
     // Listening: a recording (WAV, MP3, or AAC from Android phones; base64) turned into text.

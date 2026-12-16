@@ -136,6 +136,7 @@ import { freeKeoProfile } from './web/freeProfile';
 import { chooseRoute } from './agent/routing';
 import { ChatSync } from './sync/chatSync';
 import { KEO_CLOUD } from '../shared/cloud';
+import { LiveSpeech, type LiveSocket } from './voice/liveSpeech';
 import { aiVideoCost, filmCost, parseShotPlan, SHOT_MODELS, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlan, type ShotModelId } from '../shared/studioAiVideo';
 
 export interface ServiceDeps {
@@ -1838,6 +1839,16 @@ export class Services {
     const n = Number(/\d+/.exec(r.text)?.[0] ?? 0);
     return n > 0 ? n : null;
   }
+
+  /** Live mode's listening: the microphone streamed to Keo Cloud, words back as the person talks. */
+  readonly liveSpeech = new LiveSpeech({
+    gatewayUrl: KEO_CLOUD.gatewayUrl,
+    token: async () => {
+      await this.account.fresh().catch(() => undefined);
+      return this.account.token();
+    },
+    WebSocket: globalThis.WebSocket as unknown as new (url: string, protocols: string[]) => LiveSocket,
+  });
 
   /** Files the user sent from their phone in the last day (newest first). */
   private phoneFiles: Array<{ name: string; path: string; from: string; at: number }> = [];
