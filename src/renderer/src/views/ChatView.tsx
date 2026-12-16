@@ -12,6 +12,8 @@ import { errText, invoke, subscribe } from '../lib/api';
 import { clock, humanize, timeAgo } from '../lib/format';
 import { useInvoke } from '../lib/hooks';
 import { voice } from '../lib/voice';
+import { liveMic } from '../lib/liveMic';
+import type { LiveView } from '@shared/ipc';
 import { useApp, type TurnInfo } from '../state/AppState';
 import { explainReplyError, explainStepError } from '@shared/friendlyErrors';
 
@@ -1269,6 +1271,7 @@ function Composer({ conversationId, busy, onSend }: { conversationId: string; bu
 
   return (
     <div className="composer-wrap">
+      <LiveBanner />
       {dragOver && (
         <div className="drop-veil" aria-hidden="true">
           <div className="drop-card">
@@ -1367,6 +1370,7 @@ function Composer({ conversationId, busy, onSend }: { conversationId: string; bu
             }
           }}
         />
+        <LiveButton />
         <button
           className={`btn icon mic ${v.recording ? 'recording' : ''}`}
           aria-label={v.recording ? 'Stop recording' : 'Start voice input'}
@@ -1465,5 +1469,61 @@ function ReplyProblem({ m, onSettings }: { m: Message; onSettings: () => void })
         </details>
       )}
     </>
+  );
+}
+
+/** Live mode's state, kept current. */
+function useLive(): LiveView {
+  const [v, setV] = useState<LiveView>(liveMic.get());
+  useEffect(() => {
+    liveMic.init();
+    setV(liveMic.get());
+    return liveMic.subscribe(setV);
+  }, []);
+  return v;
+}
+
+/** The Live switch beside the microphone: Keo works while you talk (Ctrl+Shift+L). */
+function LiveButton() {
+  const v = useLive();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      className={`btn live-toggle ${v.active ? 'on' : ''}`}
+      aria-pressed={v.active}
+      aria-label={v.active ? 'Turn Live mode off' : 'Turn Live mode on'}
+      title={v.active ? 'Live is on — talk and Keo works as you speak. Click, press Esc or say “stop live” to end it.' : 'Live: talk and Keo works while you speak (Ctrl+Shift+L)'}
+      disabled={busy || v.state === 'starting'}
+      onClick={() => {
+        setBusy(true);
+        void liveMic.toggle().finally(() => setBusy(false));
+      }}
+    >
+      <span className="live-dot" />
+      Live
+    </button>
+  );
+}
+
+const LIVE_WORDS: Record<LiveView['state'], string> = { off: 'Off', starting: 'Starting…', listening: 'Listening', working: 'Working', waiting_yes: 'Say yes to do it', paused: 'Paused — say “carry on”' };
+
+/** While Live is on: what Keo hears, what it is doing, and what waits its turn. */
+function LiveBanner() {
+  const v = useLive();
+  if (!v.active && !v.error) return null;
+  return (
+    <div className={`live-banner ${v.active ? v.state : 'error'}`} role="status" aria-live="polite">
+      <span className="live-state">
+        <span className="live-dot" /> {v.active ? LIVE_WORDS[v.state] : 'Live is off'}
+      </span>
+      <span className="live-heard">{v.active ? v.heard || 'Say what to do — “open Chrome”, “click the red button”, “type hello in the search box”…' : v.error}</span>
+      {v.active && v.last ? <span className="live-last">{v.last}</span> : null}
+      {v.active && v.queue.length ? <span className="live-queue">{v.queue.length} waiting</span> : null}
+      {v.active ? (
+        <button className="btn small" onClick={() => void liveMic.toggle()}>
+          Stop
+        </button>
+      ) : null}
+    </div>
   );
 }

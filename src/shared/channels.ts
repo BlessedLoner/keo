@@ -296,6 +296,11 @@ export const INVOKE_CHANNELS = [
   'voice:transcribe',
   'voice:speak',
   'voice:liveBench',
+  'live:start',
+  'live:stop',
+  'live:audio',
+  'live:speaking',
+  'live:get',
   'app:quit',
   'presence:get',
   'presence:report',
@@ -400,6 +405,8 @@ export const pushChannels = [
   'studio:ask',
   'studio:aiShot',
   'studio:dna',
+  'live:state',
+  'live:say',
 ] as const;
 export type PushChannel = (typeof pushChannels)[number];
 

@@ -327,7 +327,7 @@ describe('Full control', () => {
     const first = await run('computer.keys', { combo: 'ctrl+a' });
     if ('rejected' in first) throw new Error(first.rejected);
     expect(first.step.state).toBe('succeeded');
-    await new Promise((r) => setTimeout(r, 700));
+    await new Promise((r) => setTimeout(r, 1900));
     h.desktop.idleMs = 50; // the user just moved the mouse
     const second = await run('computer.keys', { combo: 'ctrl+c' });
     if ('rejected' in second) throw new Error(second.rejected);
@@ -350,7 +350,7 @@ describe('Full control', () => {
     idle = 30; // the input came during that step, before it ended
     (await s.begin(signal, {}))();
     expect(s.isActive()).toBe(true);
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 1700));
     idle = 10; // now someone moved the mouse after the step
     await expect(s.begin(signal, {})).rejects.toMatchObject({ code: 'cancelled' });
     expect(s.isActive()).toBe(false);
@@ -387,6 +387,7 @@ describe('Full control', () => {
       typed.push(text);
       return origType(hwnd, text);
     };
+    h.desktop.paste = async () => void typed.push(await h.clipboard.readText()); // words go in pasted
     const save = await run('computer.quick', { do: 'click', target: 'Save' });
     if ('rejected' in save) throw new Error(save.rejected);
     expect(save.step.state).toBe('succeeded');
@@ -400,6 +401,65 @@ describe('Full control', () => {
     if ('rejected' in del) throw new Error(del.rejected);
     expect(del.step.state).toBe('failed');
     expect(clicked).toHaveLength(2);
+  });
+
+  it('computer__quick types like a person: replaces a box that has text, adds a new line at the end of a document, never glues words', async () => {
+    setup();
+    const keys: string[] = [];
+    const typed: string[] = [];
+    const n = (key: string, role: string, name: string, y: number, extra: Partial<UiaNodeRaw> = {}): UiaNodeRaw => ({ rid: `rid.${key}`, role, name, x: 20, y, w: 400, h: 30, depth: 1, parent: 0, patterns: ['value'], ...extra });
+    const value: Record<string, string> = { box: 'hello world', doc: 'To-do list\n1. Plan the day' };
+    const app: FakeUiaApp = {
+      window: { w: 1000, h: 800, x: 0, y: 0 },
+      extraWindows: [],
+      nodes: () => [
+        { rid: 'rid.root', role: 'window', name: 'Notes', x: 0, y: 0, w: 1000, h: 800, depth: 0, parent: -1 },
+        n('box', 'edit', 'Your message', 40, { value: value.box }),
+        n('doc', 'document', 'Text editor', 120, { h: 500, value: value.doc, focused: true }),
+      ],
+      act: (_rid, action) => action,
+    };
+    h.desktop.addApp({ hwnd: '7301', pid: 7373, processName: 'notepad', title: 'Notes', className: 'x', minimized: false, x: 0, y: 0, width: 1000, height: 800, foreground: true }, app);
+    h.desktop.foreground = '7301';
+    let into = 'doc';
+    const origClick = h.desktop.clickAt.bind(h.desktop);
+    h.desktop.clickAt = (hwnd, x, y, b, dbl) => ((into = y < 100 ? 'box' : 'doc'), origClick(hwnd, x, y, b, dbl));
+    const origKeys = h.desktop.keys.bind(h.desktop);
+    h.desktop.keys = async (hwnd, mods, key) => {
+      keys.push(`${mods.includes(0x11) ? 'ctrl+' : ''}${key.toString(16)}`);
+      if (mods.includes(0x11) && key === 0x41) value[into] = '';
+      if (key === 0x0d) value[into] += '\n';
+      return origKeys(hwnd, mods, key);
+    };
+    const origType = h.desktop.typeText.bind(h.desktop);
+    h.desktop.typeText = async (hwnd, text) => {
+      typed.push(text);
+      value[into] += text;
+      return origType(hwnd, text);
+    };
+    h.desktop.paste = async () => {
+      const text = await h.clipboard.readText();
+      typed.push(text);
+      value[into] += text;
+    };
+    await h.clipboard.writeText('user clipboard before');
+    const box = await run('computer.quick', { do: 'type', target: 'the message box', text: 'hello world' });
+    if ('rejected' in box) throw new Error(box.rejected);
+    expect((box.step.result as { done: string }).done).toMatch(/^replaced the text in/);
+    expect(value.box).toBe('hello world');
+    into = 'doc'; // the cursor is in the document (it has the focus)
+    const doc = await run('computer.quick', { do: 'type', text: 'Buy bread' });
+    if ('rejected' in doc) throw new Error(doc.rejected);
+    if (doc.step.state !== 'succeeded') throw new Error(`${doc.step.state}: ${JSON.stringify(doc.step.error)}`);
+    expect((doc.step.result as { done: string; checked?: boolean }).done).toMatch(/^added on a new line at the end of/);
+    expect(value.doc).toBe('To-do list\n1. Plan the day\nBuy bread');
+    expect(keys).toContain('ctrl+23');
+    // After the user's own Enter the page ends on an empty line: Keo types there, no blank line.
+    value.doc += '\n';
+    const again = await run('computer.quick', { do: 'type', text: 'Milk' });
+    if ('rejected' in again) throw new Error(again.rejected);
+    expect(value.doc).toBe('To-do list\n1. Plan the day\nBuy bread\nMilk');
+    expect(await h.clipboard.readText()).toBe('user clipboard before'); // the user's clipboard comes back
   });
 
   it('turning it off ends control at once; the banner window can only press Stop', () => {

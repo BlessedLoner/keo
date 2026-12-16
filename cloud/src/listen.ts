@@ -36,7 +36,7 @@ export function chooseProvider(asked: string | null, keys: ListenKeys): ListenPr
 }
 
 /** A provider's message as Keo's own (null: nothing to pass on). */
-export function readUpstream(provider: ListenProvider, raw: string): { type: 'partial' | 'final' | 'end' | 'error' | 'started' | 'finished'; text?: string } | null {
+export function readUpstream(provider: ListenProvider, raw: string): { type: 'partial' | 'final' | 'end' | 'error' | 'started' | 'finished'; text?: string; end?: boolean } | null {
   let m: Record<string, unknown>;
   try {
     m = JSON.parse(raw) as Record<string, unknown>;
@@ -47,7 +47,8 @@ export function readUpstream(provider: ListenProvider, raw: string): { type: 'pa
     if (m.type === 'Results') {
       const text = String(((m.channel as { alternatives?: Array<{ transcript?: string }> })?.alternatives?.[0]?.transcript ?? '')).trim();
       if (!text) return m.speech_final ? { type: 'end' } : null;
-      return m.is_final ? { type: 'final', text } : { type: 'partial', text };
+      // speech_final: the speaker paused (Deepgram's own end of a sentence), so the line is complete.
+      return m.is_final ? { type: 'final', text, ...(m.speech_final ? { end: true } : {}) } : { type: 'partial', text };
     }
     if (m.type === 'UtteranceEnd') return { type: 'end' };
     if (m.type === 'Error' || m.err_code) return { type: 'error', text: String(m.description ?? m.err_msg ?? 'The speech service stopped.') };
@@ -104,7 +105,7 @@ export function acceptListen(o: {
   const timer = setTimeout(() => !signedIn && refuse('Sign in first.'), 10_000);
   server.addEventListener('message', (e) => {
     if (signedIn || typeof e.data !== 'string') return;
-    let m: { type?: string; token?: unknown; provider?: unknown; language?: unknown };
+    let m: { type?: string; token?: unknown; provider?: unknown; language?: unknown; hints?: unknown };
     try {
       m = JSON.parse(e.data) as typeof m;
     } catch {
@@ -114,9 +115,10 @@ export function acceptListen(o: {
     signedIn = true;
     clearTimeout(timer);
     const language = typeof m.language === 'string' && /^[a-z]{2}(-[A-Z]{2})?$/.test(m.language) ? m.language : 'en';
+    const hints = keyTerms(m.hints);
     void o
       .authorize({ token: m.token, provider: typeof m.provider === 'string' ? m.provider : null, language })
-      .then((g) => ('error' in g ? refuse(g.error) : relay(server, { ...g, keys: o.keys, fetch: o.fetch, ...(o.speechmaticsUrl ? { speechmaticsUrl: o.speechmaticsUrl } : {}) })))
+      .then((g) => ('error' in g ? refuse(g.error) : relay(server, { ...g, hints, keys: o.keys, fetch: o.fetch, ...(o.speechmaticsUrl ? { speechmaticsUrl: o.speechmaticsUrl } : {}) })))
       .catch(() => refuse('Live listening could not start.'));
   });
   return new Response(null, { status: 101, webSocket: client, headers: { 'sec-websocket-protocol': o.protocol } } as ResponseInit);
@@ -125,7 +127,7 @@ export function acceptListen(o: {
 /** Connects to the provider and relays: audio up, words down. `onEnd` gets the seconds listened to, once. */
 async function relay(
   server: WS,
-  o: { provider: ListenProvider; language: string; keys: ListenKeys; fetch: (input: string, init?: RequestInit) => Promise<Response>; onEnd: (seconds: number) => void; speechmaticsUrl?: string },
+  o: { provider: ListenProvider; language: string; hints?: string[]; keys: ListenKeys; fetch: (input: string, init?: RequestInit) => Promise<Response>; onEnd: (seconds: number) => void; speechmaticsUrl?: string },
 ): Promise<void> {
   const lang = o.language;
   const toApp = (m: Record<string, unknown>) => {
@@ -137,7 +139,7 @@ async function relay(
   };
   const url =
     o.provider === 'deepgram'
-      ? `https://api.deepgram.com/v1/listen?model=nova-3&language=${encodeURIComponent(lang)}&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&punctuate=true&endpointing=300&utterance_end_ms=1000&vad_events=true`
+      ? `https://api.deepgram.com/v1/listen?model=nova-3&language=${encodeURIComponent(lang)}&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&punctuate=true&endpointing=300&utterance_end_ms=1000&vad_events=true${(o.hints ?? []).map((h) => `&keyterm=${encodeURIComponent(h)}`).join('')}`
       : (o.speechmaticsUrl ?? 'https://eu2.rt.speechmatics.com/v2');
   let auth = `Token ${o.keys.DEEPGRAM_API_KEY}`;
   let address = url;
@@ -211,7 +213,7 @@ async function relay(
       JSON.stringify({
         message: 'StartRecognition',
         audio_format: { type: 'raw', encoding: 'pcm_s16le', sample_rate: 16000 },
-        transcription_config: { language: lang.slice(0, 2), enable_partials: true, max_delay: 1.0, operating_point: 'enhanced', conversation_config: { end_of_utterance_silence_trigger: 0.6 } },
+        transcription_config: { language: lang.slice(0, 2), enable_partials: true, max_delay: 1.0, operating_point: 'enhanced', conversation_config: { end_of_utterance_silence_trigger: 0.6 }, ...(o.hints?.length ? { additional_vocab: o.hints.map((content) => ({ content })) } : {}) },
       }),
     );
   }
@@ -228,7 +230,7 @@ async function relay(
     if (m.type === 'finished') return finish();
     if (m.type === 'error') return finish(m.text);
     if (m.type === 'end') return toApp({ type: 'final', text: '', end: true });
-    toApp({ type: m.type, text: m.text });
+    toApp({ type: m.type, text: m.text, ...(m.end ? { end: true } : {}) });
   });
   upstream.addEventListener('close', (e) => {
     const c = e as { code?: number; reason?: string };
@@ -267,4 +269,20 @@ function sizeOf(d: unknown): number {
   if (ArrayBuffer.isView(d)) return d.byteLength;
   const n = (d as { size?: unknown; byteLength?: unknown })?.size ?? (d as { byteLength?: unknown })?.byteLength;
   return typeof n === 'number' && Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Words on the user's screen and their apps' names, given to the speech service so "Order", "WhatsApp"
+ * or a contact's name are heard right: plain words only, at most 50, each at most 40 letters.
+ */
+export function keyTerms(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out = new Set<string>();
+  for (const x of v) {
+    if (typeof x !== 'string') continue;
+    const t = x.replace(/[^\p{L}\p{N} '&.-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (t.length >= 2 && t.length <= 40) out.add(t);
+    if (out.size >= 50) break;
+  }
+  return [...out];
 }

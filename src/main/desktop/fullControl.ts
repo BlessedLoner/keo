@@ -76,8 +76,9 @@ export class ControlSession {
     if (wasActive && this.lastActionEnd && !opts.userApproved) {
       const idle = await this.d.idleMs().catch(() => Number.POSITIVE_INFINITY);
       const sinceKeo = Date.now() - Math.max(this.lastActionEnd, this.d.keoInputAt?.() ?? 0);
-      // Input newer than Keo's own last action came from the user.
-      if (idle + 400 < sinceKeo) {
+      // Input newer than Keo's own last action came from the user — but not in the moment right after it
+      // (a key's release or a window settling is registered a little after Keo's own input).
+      if (idle + 1500 < sinceKeo) {
         this.d.log.info('fullcontrol.took_over', { idleMs: Math.round(idle), sinceKeoMs: sinceKeo });
         this.end('user_took_over');
         // Everything else stops right after this action is recorded as not done (nothing was sent).

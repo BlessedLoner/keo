@@ -42,7 +42,7 @@ export interface LiveSession {
 export class LiveSpeech {
   constructor(private readonly d: LiveSpeechDeps) {}
 
-  async start(o: { provider?: 'deepgram' | 'speechmatics'; language?: string } & LiveHandlers): Promise<LiveSession> {
+  async start(o: { provider?: 'deepgram' | 'speechmatics'; language?: string; hints?: string[] } & LiveHandlers): Promise<LiveSession> {
     const token = await this.d.token();
     if (!token) throw new Error('Sign in to your Keo account to use Live mode.');
     const base = this.d.gatewayUrl.replace(/^http/, 'ws');
@@ -57,7 +57,7 @@ export class LiveSpeech {
 
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(() => reject(new Error('Keo Cloud did not answer for live listening.')), 15_000);
-      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, language: o.language ?? 'en', ...(o.provider ? { provider: o.provider } : {}) }));
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, language: o.language ?? 'en', ...(o.provider ? { provider: o.provider } : {}), ...(o.hints?.length ? { hints: o.hints.slice(0, 50) } : {}) }));
       ws.onerror = () => {
         clearTimeout(t);
         reject(new Error('Keo could not reach Keo Cloud for live listening.'));
@@ -104,16 +104,30 @@ export class LiveSpeech {
       }
     };
 
+    // The speech service hangs up after about 10 s without sound. When no audio has come for a while
+    // (the microphone paused, or the computer was busy), a tenth of a second of silence keeps it open.
+    let lastAudio = Date.now();
+    const keepOpen = setInterval(() => {
+      if (closedWith !== null) return clearInterval(keepOpen);
+      if (ready && ws.readyState === 1 && Date.now() - lastAudio > 3000) {
+        ws.send(new Uint8Array(3200));
+        lastAudio = Date.now();
+      }
+    }, 1000);
+    (keepOpen as { unref?: () => void }).unref?.();
+
     return {
       get provider() {
         return provider;
       },
       send(pcm: Uint8Array) {
         if (closedWith !== null) return;
+        lastAudio = Date.now();
         if (ready && ws.readyState === 1) ws.send(pcm);
         else pending.push(pcm);
       },
       stop() {
+        clearInterval(keepOpen);
         if (closedWith !== null) return Promise.resolve(closedWith);
         return new Promise<number>((resolve) => {
           const t = setTimeout(() => {

@@ -104,6 +104,8 @@ interface Usage {
   web_searches: number;
   images: number;
   voice_seconds: number;
+  /** Live mode's listening today (seconds; update 14). */
+  live_seconds?: number;
   /** What today's AI calls cost (US$, as OpenRouter charged). */
   cost_usd: number;
   /** This week's AI cost (US$, from Monday or the billing month's start, whichever is later). */
@@ -513,8 +515,8 @@ function usageOf(body: { usage?: { prompt_tokens?: number; completion_tokens?: n
   return { input: Number(u.prompt_tokens) || 0, output: Number(u.completion_tokens) || 0, cost: Number(u.cost) || 0 };
 }
 
-type Feature = 'web_search' | 'images' | 'voice_minutes';
-const FEATURE_NAME: Record<Feature, string> = { web_search: 'Web search', images: 'Making pictures', voice_minutes: 'Keo’s voice' };
+type Feature = 'web_search' | 'images' | 'voice_minutes' | 'live_minutes';
+const FEATURE_NAME: Record<Feature, string> = { web_search: 'Web search', images: 'Making pictures', voice_minutes: 'Keo’s voice', live_minutes: 'Live mode' };
 
 /** A plan's daily allowance for a feature (0 when the plan does not include it). */
 export function allowance(plan: Plan, f: Feature): number {
@@ -525,7 +527,7 @@ export function allowance(plan: Plan, f: Feature): number {
 /** Refuses a feature the plan does not include, or whose daily allowance is used up. */
 function featureRefused(a: Account, f: Feature): Response | null {
   const max = allowance(a.plan, f);
-  const used = f === 'web_search' ? a.usage.web_searches : f === 'images' ? a.usage.images : a.usage.voice_seconds / 60;
+  const used = f === 'web_search' ? a.usage.web_searches : f === 'images' ? a.usage.images : f === 'live_minutes' ? (a.usage.live_seconds ?? 0) / 60 : a.usage.voice_seconds / 60;
   if (max === 0) return fail(403, `${FEATURE_NAME[f]} is not in the ${a.plan.name} plan. Upgrade your Keo plan to use it.`, 'feature_not_in_plan', 'plan_limit');
   if (used >= max) return fail(429, `You’ve used today’s ${FEATURE_NAME[f].toLowerCase()} allowance in the ${a.plan.name} plan. It resets at midnight UTC — or upgrade for more.`, 'feature_limit', 'plan_limit');
   return null;
@@ -961,14 +963,23 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
         authorize: async ({ token, provider: asked, language }) => {
           const a = await account(new Request(req.url, { headers: { authorization: `Bearer ${token}` } }), db, now);
           if (a instanceof Response) return { error: ((await a.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? 'Sign in to Keo to use Live mode.' };
-          const refused = featureRefused(a, 'voice_minutes');
+          // Live mode's own minutes (update 14); before that update, Keo's voice minutes as before.
+          const liveOwn = allowance(a.plan, 'live_minutes') > 0;
+          const refused = featureRefused(a, liveOwn ? 'live_minutes' : 'voice_minutes');
           if (refused) return { error: ((await refused.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? 'Live listening is not in this plan.' };
           const provider = chooseProvider(asked, env);
           if (!provider) return { error: 'That speech service is not set up on Keo Cloud.' };
           // A small hold (two minutes of listening); the real cost replaces it when the session ends.
           const h = await holdFor(a, 120 * LISTEN_COST_PER_SECOND[provider], 'listen');
           if (h instanceof Response) return { error: ((await h.json().catch(() => ({}))) as { error?: { message?: string } }).error?.message ?? 'Your allowance is used up for now.' };
-          return { provider, language, onEnd: (seconds: number) => done(a, h, { cost: seconds * LISTEN_COST_PER_SECOND[provider], voiceSeconds: seconds }) };
+          return {
+            provider,
+            language,
+            onEnd: (seconds: number) => {
+              done(a, h, { cost: seconds * LISTEN_COST_PER_SECOND[provider], ...(liveOwn ? {} : { voiceSeconds: seconds }) });
+              if (liveOwn && seconds > 0) deps.waitUntil(db.rest('rpc/add_live_seconds', { method: 'POST', body: JSON.stringify({ p_user: a.user.id, p_day: a.day, p_seconds: Math.ceil(seconds) }) }).catch(() => undefined));
+            },
+          };
         },
       });
     }

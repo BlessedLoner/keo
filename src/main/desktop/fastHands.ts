@@ -25,6 +25,10 @@ export interface ScreenItem {
   /** Can be clicked or typed into (not only a landmark like a section or a heading). */
   control: boolean;
   editable: boolean;
+  /** The text in a box or document, as the app reports it. */
+  value?: string;
+  /** The control the keyboard is in now. */
+  focused?: boolean;
 }
 
 /** Roles a person clicks or types into. */
@@ -57,7 +61,7 @@ export function screenMap(snap: UiaSnapshotRaw, max = 220): ScreenItem[] {
     const key = `${role}|${name}|${x}|${y}|${n.w}|${n.h}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    items.push({ n: 0, rid: n.rid, role, name: name.slice(0, 80), x, y, w: n.w, h: n.h, place: placeOf(x + n.w / 2, y + n.h / 2, win), control, editable: role === 'edit' || role === 'document' || role === 'combobox' || !!n.patterns?.includes('value') });
+    items.push({ n: 0, rid: n.rid, role, name: name.slice(0, 80), x, y, w: n.w, h: n.h, place: placeOf(x + n.w / 2, y + n.h / 2, win), control, editable: role === 'edit' || role === 'document' || role === 'combobox' || !!n.patterns?.includes('value'), ...(n.value !== undefined ? { value: n.value } : {}), ...(n.focused ? { focused: true } : {}) });
     if (items.length >= max) break;
   }
   // Reading order: top to bottom, then left to right.

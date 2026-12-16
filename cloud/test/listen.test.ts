@@ -5,7 +5,7 @@ import { chooseProvider, readUpstream } from '../src/listen';
 describe('Live listening (Live mode)', () => {
   it('reads Deepgram’s and Speechmatics’ messages as Keo’s own: partial, final, end of speech, errors', () => {
     expect(readUpstream('deepgram', JSON.stringify({ type: 'Results', is_final: false, channel: { alternatives: [{ transcript: 'open chro' }] } }))).toEqual({ type: 'partial', text: 'open chro' });
-    expect(readUpstream('deepgram', JSON.stringify({ type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'Open Chrome.' }] } }))).toEqual({ type: 'final', text: 'Open Chrome.' });
+    expect(readUpstream('deepgram', JSON.stringify({ type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'Open Chrome.' }] } }))).toEqual({ type: 'final', text: 'Open Chrome.', end: true });
     expect(readUpstream('deepgram', JSON.stringify({ type: 'UtteranceEnd' }))).toEqual({ type: 'end' });
     expect(readUpstream('speechmatics', JSON.stringify({ message: 'RecognitionStarted' }))).toEqual({ type: 'started' });
     expect(readUpstream('speechmatics', JSON.stringify({ message: 'AddPartialTranscript', metadata: { transcript: 'click the' } }))).toEqual({ type: 'partial', text: 'click the' });
@@ -28,5 +28,13 @@ describe('Live listening (Live mode)', () => {
     expect((await handle(new Request('https://cloud.heykeo.com/v1/listen'), env, deps)).status).toBe(426);
     const off = await handle(new Request('https://cloud.heykeo.com/v1/listen', { headers: { upgrade: 'websocket', 'sec-websocket-protocol': 'keo-listen' } }), { ...env, DEEPGRAM_API_KEY: undefined }, deps);
     expect(off.status).toBe(503);
+  });
+});
+
+describe('Speech hints from the screen', () => {
+  it('keeps plain words, drops the rest, at most 50', async () => {
+    const { keyTerms } = await import('../src/listen');
+    expect(keyTerms(['Order', 'WhatsApp', '<script>', 'x', 'Bean & Bloom', 42])).toEqual(['Order', 'WhatsApp', 'script', 'Bean & Bloom']);
+    expect(keyTerms(Array.from({ length: 80 }, (_, i) => `word${i}`))).toHaveLength(50);
   });
 });

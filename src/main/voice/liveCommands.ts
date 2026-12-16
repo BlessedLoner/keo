@@ -1,0 +1,95 @@
+/**
+ * Live mode's ears: a spoken sentence turned straight into one step, with no AI model in between —
+ * "open Chrome", "click the red button", "type hello world in the box under the green section",
+ * "press enter", "scroll down", "go back", "save". Anything it does not recognise goes to Keo's full
+ * agent instead (null).
+ */
+export type LiveCommand =
+  | { kind: 'open'; app: string }
+  | { kind: 'click'; target: string; how: 'click' | 'double_click' | 'right_click' }
+  | { kind: 'type'; text: string; target: string | null; add?: boolean }
+  | { kind: 'keys'; combo: string; say: string }
+  | { kind: 'scroll'; direction: 'up' | 'down'; amount: number }
+  | { kind: 'control'; what: 'stop_live' | 'pause' | 'resume' | 'yes' | 'no' | 'undo_last' };
+
+/** Words that are a key or a shortcut rather than something on the screen ("press enter", "save"). */
+const KEYS: Array<[RegExp, string, string]> = [
+  [/^(press |hit )?(the )?enter( key)?$/, 'enter', 'Enter'],
+  [/^(press |hit )?(the )?(escape|esc)( key)?$/, 'escape', 'Escape'],
+  [/^(press |hit )?(the )?tab( key)?$/, 'tab', 'Tab'],
+  [/^(press |hit )?(the )?(backspace|delete that|delete the last (word|letter))$/, 'backspace', 'Backspace'],
+  [/^(press |hit )?(the )?space( ?bar)?$/, 'space', 'Space'],
+  [/^(go )?back$|^go to the previous page$/, 'alt+left', 'Back'],
+  [/^(go )?forward$/, 'alt+right', 'Forward'],
+  [/^(refresh|reload)( the page| it)?$/, 'f5', 'Refresh'],
+  [/^save( it| this| the file| that)?$/, 'ctrl+s', 'Save'],
+  [/^select all$/, 'ctrl+a', 'Select all'],
+  [/^copy( it| that| this)?$/, 'ctrl+c', 'Copy'],
+  [/^paste( it| that| here)?$/, 'ctrl+v', 'Paste'],
+  [/^cut( it| that| this)?$/, 'ctrl+x', 'Cut'],
+  [/^undo( that| it)?$/, 'ctrl+z', 'Undo'],
+  [/^redo( that| it)?$/, 'ctrl+y', 'Redo'],
+  [/^(new tab|open a new tab)$/, 'ctrl+t', 'New tab'],
+  [/^(close (the |this )?tab)$/, 'ctrl+w', 'Close tab'],
+  [/^(zoom in)$/, 'ctrl+=', 'Zoom in'],
+  [/^(zoom out)$/, 'ctrl+-', 'Zoom out'],
+  [/^(find|search) on (the |this )?page$/, 'ctrl+f', 'Find'],
+];
+
+const clean = (s: string) =>
+  s
+    .trim()
+    .replace(/^(ok(ay)?|alright|now|then|and|so|please|keo)[,\s]+/gi, '')
+    .replace(/[,\s]+(please|thanks|thank you)$/i, '')
+    .replace(/[.!?]+$/, '')
+    .trim();
+
+/** One spoken sentence as a step, or null when it needs Keo's full agent. */
+export function parseLive(spoken: string): LiveCommand | null {
+  let s = clean(spoken);
+  for (let i = 0; i < 3; i++) s = clean(s);
+  const t = s.toLowerCase();
+  if (!t) return null;
+
+  if (/^(stop|end|exit|leave|turn off|close) (the )?live( mode)?$|^(stop|that'?s all|we'?re done) listening$/.test(t)) return { kind: 'control', what: 'stop_live' };
+  if (/^(wait|hold on|pause|stop|hang on|one (second|moment))$/.test(t)) return { kind: 'control', what: 'pause' };
+  if (/^(continue|carry on|go on|keep going|resume)$/.test(t)) return { kind: 'control', what: 'resume' };
+  if (/^(yes|yeah|yep|yes please|do it|go ahead|confirm|send it|yes,? (send|post|delete|submit|pay)( it)?)$/.test(t)) return { kind: 'control', what: 'yes' };
+  if (/^(no|nope|don'?t|cancel( that)?|never ?mind)$/.test(t)) return { kind: 'control', what: 'no' };
+
+  for (const [re, combo, say] of KEYS) if (re.test(t)) return { kind: 'keys', combo, say };
+  const press = /^(press|hit|use) (the )?((ctrl|control|alt|shift|win|windows)( ?\+ ?| plus | )[a-z0-9]+|f\d{1,2}|enter|escape|tab|delete|home|end|page up|page down|up|down|left|right)( key)?$/.exec(t);
+  if (press) return { kind: 'keys', combo: press[3]!.replace(/control/, 'ctrl').replace(/windows/, 'win').replace(/ ?plus ?| ?\+ ?/g, '+').replace(/ (?=[a-z0-9]+$)/, '+').replace(/ /g, ''), say: press[3]! };
+
+  const scroll = /^scroll (up|down)( (a (little|bit)|a lot|more|to the (top|bottom)))?$/.exec(t);
+  if (scroll) return { kind: 'scroll', direction: scroll[1] as 'up' | 'down', amount: /a lot|top|bottom/.test(scroll[2] ?? '') ? 15 : /little|bit/.test(scroll[2] ?? '') ? 3 : 6 };
+
+  const open = /^(open|launch|start|run)( up)? (the )?(.+?)( app)?$/.exec(t);
+  if (open && !/\b(the|a) (file|folder|link|tab)\b/.test(open[4]!) && open[4]!.split(' ').length <= 4) return { kind: 'open', app: s.slice(s.toLowerCase().indexOf(open[4]!), s.toLowerCase().indexOf(open[4]!) + open[4]!.length) };
+
+  // "type hello world in the box under the green section", "write my name in the second paragraph"
+  const typeIn = /^(type|write|enter|put|add|append)( in)? (.+?) (in|into|inside|on|to) (the )?(.+)$/i.exec(s);
+  if (typeIn && /\b(box|field|bar|input|paragraph|section|line|area|search|form|space)\b/i.test(typeIn[6]!)) return { kind: 'type', text: typeIn[3]!.replace(/^["“']|["”']$/g, ''), target: `the ${typeIn[6]}`, ...(/^(add|append)$/i.test(typeIn[1]!) ? { add: true } : {}) };
+  const typeOnly = /^(type|write)( out)? (.+)$/i.exec(s);
+  if (typeOnly) return { kind: 'type', text: typeOnly[3]!.replace(/^["“']|["”']$/g, ''), target: null };
+
+  const click = /^(double[- ]click|right[- ]click|click|tap|press|select|hit|choose|pick)( on)? (.+)$/.exec(t);
+  if (click) {
+    const how = click[1]!.startsWith('double') ? 'double_click' : click[1]!.startsWith('right') ? 'right_click' : 'click';
+    const at = t.indexOf(click[3]!);
+    return { kind: 'click', target: s.slice(at, at + click[3]!.length), how };
+  }
+  return null;
+}
+
+/** A plain-words name for a button's effect, from its name, for the approval question. */
+export function effectOf(name: string): 'sends' | 'posts' | 'pays' | 'deletes' | 'submits' | 'installs' | null {
+  const n = name.toLowerCase();
+  if (/\b(send|reply|forward)\b/.test(n)) return 'sends';
+  if (/\b(post|publish|tweet|share now)\b/.test(n)) return 'posts';
+  if (/\b(pay|buy|purchase|order|checkout|check out|transfer|withdraw)\b/.test(n)) return 'pays';
+  if (/\b(delete|remove|erase|discard|empty|uninstall|close account|deactivate)\b/.test(n)) return 'deletes';
+  if (/\b(submit|apply|sign up|register|confirm)\b/.test(n)) return 'submits';
+  if (/\b(install|update now)\b/.test(n)) return 'installs';
+  return null;
+}

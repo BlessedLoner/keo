@@ -299,6 +299,8 @@ export class PresenceWindows {
     this.shortcut = reg(s.commandBar, s.commandBarEnabled, () => this.toggleCommandBar(), 'command', s.voiceEnabled ? s.voice : null);
     const taken = [s.voiceEnabled ? s.voice : null, s.commandBarEnabled ? s.commandBar : null].find((a) => a && a.toLowerCase() === s.pencil.toLowerCase()) ?? null;
     this.pencilShortcut = reg(s.pencil, s.pencilEnabled, () => void (this.pencil ? this.services.pencilCancel() : this.services.startPencil()), 'pencil', taken);
+    // Live mode: Keo works while the user talks.
+    reg('CommandOrControl+Shift+L', true, () => this.services.toggleLive(), 'live', [s.voiceEnabled ? s.voice : null, s.commandBarEnabled ? s.commandBar : null, s.pencilEnabled ? s.pencil : null].find((a) => a && a.toLowerCase().replace('commandorcontrol', 'control') === 'control+shift+l') ?? null);
     return this.shortcut;
   }
 

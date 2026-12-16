@@ -234,3 +234,14 @@ describe('AI top-ups on a real Postgres', () => {
     expect(policies).toEqual([{ policyname: 'read own top-up', cmd: 'SELECT' }]);
   });
 });
+
+describe('Live mode minutes (update 14)', () => {
+  it('each plan has its own live minutes, and listening adds up per day without touching voice minutes', async () => {
+    const live = async (plan: string) => Number((await one<{ m: string }>("select features->>'live_minutes' as m from public.plans where id = $1", [plan])).m);
+    expect([await live('free'), await live('pro'), await live('max')]).toEqual([5, 60, 120]);
+    await db.query('select public.add_live_seconds($1, $2, $3)', [BEN, '2026-12-16', 42]);
+    await db.query('select public.add_live_seconds($1, $2, $3)', [BEN, '2026-12-16', 18]);
+    const row = await one<{ live_seconds: number; voice_seconds: number }>('select live_seconds, voice_seconds from public.usage_daily where user_id = $1 and day = $2', [BEN, '2026-12-16']);
+    expect(row).toEqual({ live_seconds: 60, voice_seconds: 0 });
+  });
+});

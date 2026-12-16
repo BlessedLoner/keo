@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { clickPoint, colourItems, describeItems, resolveTarget, screenMap } from '../desktop/fastHands';
+import { clickPoint, colourItems, describeItems, resolveTarget, screenMap, type ScreenItem } from '../desktop/fastHands';
 import type { Settings } from '../../shared/settings';
 import type { PointElement, RawWindow } from '../desktop/backend';
 import { isProtectedProcess, type DesktopService } from '../desktop/desktopService';
@@ -777,6 +777,41 @@ export function computerCapabilities(d: ComputerDeps): AnyCapability[] {
   return [quick, click, type, keys, scroll, drag, fillForm, doSteps];
 }
 
+const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * Types like a person would, given what is already there: an empty box gets the text; a one-line box
+ * that already has text is replaced (unless "add"); a document gets the text on a new line at its end,
+ * never glued onto the words already there. Returns how, in words.
+ */
+async function typeSensibly(hwnd: string, it: ScreenItem, text: string, mode: 'auto' | 'replace' | 'add', put: (text: string) => Promise<void>): Promise<string> {
+  // eslint-disable-next-line @typescript-eslint/no-use-before-define
+  const b = typingBackend!;
+  const current = (it.value ?? '').replace(/\s+$/, '');
+  const document = it.role === 'document' || it.h > 60;
+  const ctrl = 0x11;
+  if (mode === 'replace' || (mode === 'auto' && !document && current)) {
+    await b.keys(hwnd, [ctrl], 0x41); // Ctrl+A
+    await b.keys(hwnd, [], 0x2e); // Delete
+    await put(text);
+    return current ? 'replaced the text in' : 'typed into';
+  }
+  if (!current) {
+    await put(text);
+    return 'typed into';
+  }
+  if (document) {
+    await b.keys(hwnd, [ctrl], 0x23); // Ctrl+End
+    if (!/[\r\n][ \t]*$/.test(it.value ?? '')) await b.keys(hwnd, [], 0x0d); // a new line, unless the page already ends on one
+    await put(text);
+    return 'added on a new line at the end of';
+  }
+  await b.keys(hwnd, [], 0x23); // End
+  await put(`${/\s$/.test(it.value ?? '') ? '' : ' '}${text}`);
+  return 'added after the text in';
+}
+let typingBackend: Pick<ComputerDeps['desktop']['backend'], 'keys' | 'typeText'> | null = null;
+
 /**
  * The fast way to do one simple step from plain words — click "the red button", type into "the box
  * under the green section" — on the app in front: the controls are read straight from the app (no
@@ -785,6 +820,7 @@ export function computerCapabilities(d: ComputerDeps): AnyCapability[] {
  */
 function quickCapability(d: ComputerDeps) {
   const backend = d.desktop.backend;
+  typingBackend = backend;
   return defineCapability({
     version: '1.0.0',
     approval: 'always' as const,
@@ -802,21 +838,24 @@ function quickCapability(d: ComputerDeps) {
     input: z
       .object({
         do: z.enum(['click', 'double_click', 'right_click', 'type']),
-        target: z.string().trim().min(1).max(200).describe('What to act on, in plain words, as the user said it'),
+        target: z.string().trim().min(1).max(200).optional().describe('What to act on, in plain words, as the user said it (for type, leave it out to type where the cursor is)'),
         text: z.string().max(5000).optional().describe('For type: the text to type'),
         replace: z.boolean().default(false).describe('For type: replace what is in the box'),
+        mode: z.enum(['auto', 'replace', 'add']).default('auto').describe('For type: auto = a box that has text is replaced, a document gets the text on a new line at the end; replace; add = after what is there'),
         effect: Effect,
       })
       .strict(),
-    output: z.object({ done: z.string(), app: z.string(), target: z.string(), how: z.string(), ms: z.number(), choices: z.array(z.string()).optional() }),
+    output: z.object({ done: z.string(), app: z.string(), target: z.string(), how: z.string(), ms: z.number(), choices: z.array(z.string()).optional(), checked: z.boolean().optional() }),
     risk: 'high',
-    verificationPolicy: 'The target is matched on the app’s own controls before acting; the result says which control was used.',
+    verificationPolicy: 'The target is matched on the app’s own controls before acting; typed text is read back from the box or document.',
     autonomy: (i) => effectTier(i.effect, i.do === 'type' ? 'typing' : 'click'),
-    preview: (i) => ({ summary: `${i.do === 'type' ? `Type into ${i.target}` : `${i.do === 'double_click' ? 'Double-click' : i.do === 'right_click' ? 'Right-click' : 'Click'} ${i.target}`}${i.effect !== 'none' ? ` (${EFFECT_WORDS[i.effect]})` : ''}`, target: i.target, consequences: [i.effect === 'none' ? 'One step in the app in front.' : `This ${EFFECT_WORDS[i.effect]}.`], dataExport: null }),
+    preview: (i) => ({ summary: `${i.do === 'type' ? `Type into ${i.target ?? 'where the cursor is'}` : `${i.do === 'double_click' ? 'Double-click' : i.do === 'right_click' ? 'Right-click' : 'Click'} ${i.target}`}${i.effect !== 'none' ? ` (${EFFECT_WORDS[i.effect]})` : ''}`, target: i.target ?? null, consequences: [i.effect === 'none' ? 'One step in the app in front.' : `This ${EFFECT_WORDS[i.effect]}.`], dataExport: null }),
     auditView: (i) => ({ do: i.do, effect: i.effect }),
     async execute(i, ctx) {
       const t0 = Date.now();
       if (i.do === 'type' && i.text === undefined) throw new CapabilityError('invalid_input', 'Say what to type (text).', { dispatched: 'no' });
+      if (i.do !== 'type' && !i.target) throw new CapabilityError('invalid_input', 'Say what to click (target).', { dispatched: 'no' });
+      const target = i.target ?? '';
       const a = await backend.userActivity();
       const w = a.foreground ? await backend.info(a.foreground) : null;
       if (!w) throw new CapabilityError('target_gone', 'There is no app window in front.', { dispatched: 'no' });
@@ -825,7 +864,7 @@ function quickCapability(d: ComputerDeps) {
       const snap = await backend.uiaSnapshot(w.hwnd, { maxNodes: 700, maxDepth: 45, budgetMs: 1800 });
       const items = screenMap(snap);
       // Colours only when the words use them (one small picture of the window).
-      if (d.decodePng && /\b(red|orange|yellow|green|teal|blue|purple|pink|brown|gr[ae]y|white|black|colou?r)/i.test(i.target)) {
+      if (d.decodePng && /\b(red|orange|yellow|green|teal|blue|purple|pink|brown|gr[ae]y|white|black|colou?r)/i.test(target)) {
         try {
           const area = { x: snap.window.x, y: snap.window.y, w: snap.window.w, h: snap.window.h };
           const pic = backend.screenshot ? d.decodePng(await backend.screenshot({ x: area.x, y: area.y, width: area.w, height: area.h })) : null;
@@ -834,11 +873,17 @@ function quickCapability(d: ComputerDeps) {
           /* colours stay unknown; names and places still work */
         }
       }
-      let r = resolveTarget(items, i.target, { forTyping: i.do === 'type' });
+      // Typing with no target: where the cursor is (the box or document the keyboard is in).
+      let r: ReturnType<typeof resolveTarget>;
+      if (!i.target) {
+        const at = items.find((x) => x.focused && x.editable) ?? items.filter((x) => x.role === 'document' || (x.editable && x.h > 60)).sort((a2, b2) => b2.w * b2.h - a2.w * a2.h)[0];
+        if (!at) throw new CapabilityError('not_found', `Keo cannot tell where to type in ${w.processName}: no box or document has the cursor. Say which box (target), or click into it first.`, { dispatched: 'no' });
+        r = { item: at, how: at.focused ? 'where the cursor is' : 'the document' };
+      } else r = resolveTarget(items, target, { forTyping: i.do === 'type' });
       let how = r && 'item' in r ? r.how : '';
       if ((!r || 'choices' in r) && d.pickTarget) {
         const pool = r && 'choices' in r ? r.choices : items;
-        const n = await d.pickTarget(i.target, describeItems(pool), ctx.signal).catch(() => null);
+        const n = await d.pickTarget(target, describeItems(pool), ctx.signal).catch(() => null);
         const hit = n ? pool.find((it) => it.n === n) : undefined;
         if (hit) {
           r = { item: hit, how: 'picked from the list by the fast model' };
@@ -847,7 +892,7 @@ function quickCapability(d: ComputerDeps) {
       }
       // A paragraph of a document (Word, Notepad): there are no separate controls for paragraphs, so
       // Keo clicks into the document and moves there with the keyboard.
-      const para = /\b(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last)\s+paragraph\b/i.exec(i.target);
+      const para = /\b(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last)\s+paragraph\b/i.exec(target);
       if ((!r || !('item' in r)) && para) {
         const doc = items.find((it) => it.role === 'document' || (it.role === 'edit' && it.h > 120));
         if (doc) {
@@ -868,31 +913,63 @@ function quickCapability(d: ComputerDeps) {
           return { done: i.do === 'type' ? `typed at the end of the ${para[1]} paragraph` : `put the cursor in the ${para[1]} paragraph`, app: w.processName, target: `${para[1]} paragraph of the document`, how: 'keyboard (Ctrl+Home, Ctrl+Down)', ms: Date.now() - t0 };
         }
       }
-      if (!r) throw new CapabilityError('not_found', `Nothing in ${w.processName} matches “${i.target}”. What is there: ${describeItems(items, 25).split('\n').join('; ')}. Use screen__look if it is something without a name (a picture, a canvas).`, { dispatched: 'no' });
+      if (!r) throw new CapabilityError('not_found', `Nothing in ${w.processName} matches “${target}”. What is there: ${describeItems(items, 25).split('\n').join('; ')}. Use screen__look if it is something without a name (a picture, a canvas).`, { dispatched: 'no' });
       if ('choices' in r) {
-        return { done: 'nothing yet: several things fit', app: w.processName, target: i.target, how: 'ask which one', ms: Date.now() - t0, choices: r.choices.map((c) => `${c.role} “${c.name}”${c.colour ? ` (${c.colour})` : ''}, ${c.place}`) };
+        return { done: 'nothing yet: several things fit', app: w.processName, target, how: 'ask which one', ms: Date.now() - t0, choices: r.choices.map((c) => `${c.role} “${c.name}”${c.colour ? ` (${c.colour})` : ''}, ${c.place}`) };
       }
       const it = r.item;
       if (i.effect === 'none' && i.do !== 'type' && RISKY_NAME.test(it.name)) {
         throw new CapabilityError('needs_approval', `“${it.name}” in ${w.processName} looks like it sends, pays, deletes or submits. Nothing was clicked. If that is what the user wants, call computer__quick again with the right effect so they can approve it.`, { dispatched: 'no' });
       }
       const p = clickPoint(it);
+      if (!backend.clickAt) throw new CapabilityError('unsupported', 'Full control is not available on this computer.', { dispatched: 'no' });
+      const label = `${it.role} “${it.name || it.colour || it.place}”`;
+      let typedHow = '';
+      let saved: string | undefined;
       const done = await d.begin(ctx, { point: p });
       try {
-        if (!backend.clickAt) throw new CapabilityError('unsupported', 'Full control is not available on this computer.', { dispatched: 'no' });
-        await backend.clickAt(w.hwnd, p.x, p.y, i.do === 'right_click' ? 'right' : 'left', i.do === 'double_click');
+        // Typing where the cursor already is keeps it there; otherwise click into the box first.
+        const keepCursor = i.do === 'type' && !i.target && it.focused;
+        if (!keepCursor) await backend.clickAt(w.hwnd, p.x, p.y, i.do === 'right_click' ? 'right' : 'left', i.do === 'double_click');
         if (i.do === 'type') {
-          if (i.replace) {
-            await backend.keys(w.hwnd, [0x11], 0x41);
-            await backend.keys(w.hwnd, [], 0x2e);
-          }
-          await backend.typeText(w.hwnd, i.text!);
+          // The words go in by pasting, in one go: some apps (Windows 11 Notepad on a fresh page) drop
+          // letters typed in a fast burst. The user's clipboard is put back once the app shows the words.
+          const put = async (words: string): Promise<void> => {
+            if (words.length < 2) {
+              await backend.typeText(w.hwnd, words);
+              return;
+            }
+            saved ??= await d.clipboard.readText().catch(() => '');
+            await d.clipboard.writeText(words);
+            await backend.paste(w.hwnd);
+          };
+          typedHow = await typeSensibly(w.hwnd, it, i.text!, i.replace ? 'replace' : i.mode, put);
         }
+      } catch (e) {
+        if (saved !== undefined) await d.clipboard.writeText(saved).catch(() => undefined);
+        throw e;
       } finally {
         done();
       }
-      const label = `${it.role} “${it.name || it.colour || it.place}”`;
-      return { done: i.do === 'type' ? `typed into ${label}` : `${i.do.replace('_', '-')}ed ${label}`.replace('clicked', 'clicked').replace('double-clicked', 'double-clicked'), app: w.processName, target: label, how, ms: Date.now() - t0 };
+      if (i.do !== 'type') return { done: `${i.do.replace('_', '-')}ed ${label}`, app: w.processName, target: label, how, ms: Date.now() - t0 };
+      // Read it back: the words must be in the box or document now.
+      let checked: boolean | undefined;
+      // The app shows the words a moment later (later still on a busy computer): look until about 3 s.
+      const until = Date.now() + (d.focusSettleMs === 0 ? 0 : 3000);
+      for (let n = 0; ; n++) {
+        await new Promise((res) => setTimeout(res, d.focusSettleMs === 0 ? 0 : n === 0 ? 120 : 300));
+        try {
+          const after = screenMap(await backend.uiaSnapshot(w.hwnd, { maxNodes: 700, maxDepth: 45, budgetMs: 1500 })).find((x) => x.rid === it.rid || (x.role === it.role && x.name === it.name));
+          if (after?.value !== undefined) checked = norm(after.value).includes(norm(i.text!));
+        } catch {
+          /* could not read it back */
+        }
+        if (checked !== false || Date.now() > until) break;
+      }
+      // Only now the user's clipboard goes back: an app that pastes late would otherwise get the old one.
+      if (saved !== undefined) await d.clipboard.writeText(saved).catch(() => undefined);
+      if (checked === false) throw new CapabilityError('not_verified', `Keo typed into ${label} in ${w.processName}, but reading it back did not show “${i.text!.slice(0, 60)}”. Look at the screen before going on.`, { dispatched: 'yes' });
+      return { done: `${typedHow} ${label}`, app: w.processName, target: label, how, ms: Date.now() - t0, ...(checked !== undefined ? { checked } : {}) };
     },
   });
 }

@@ -499,6 +499,14 @@ export const invokeSchemas = {
     })
     .strict(),
   'voice:speak': z.object({ text: z.string().trim().min(1).max(4000) }).strict(),
+  /** Live mode: Keo works while the user talks. */
+  'live:start': z.object({ language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default('en') }).strict(),
+  'live:stop': empty,
+  'live:get': empty,
+  /** 100 ms of microphone audio (16 kHz, 16-bit mono PCM). */
+  'live:audio': z.object({ pcm: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= 64 * 1024, 'pcm size') }).strict(),
+  /** Keo's voice started or stopped playing (so the user can talk over it). */
+  'live:speaking': z.object({ on: z.boolean() }).strict(),
   /** Developers only (not in the installed app): a recording streamed through Live mode's listening, to compare providers. */
   'voice:liveBench': z.object({ pcm: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= 8 * 1024 * 1024, 'pcm size'), provider: z.enum(['deepgram', 'speechmatics']), language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default('en') }).strict(),
 
@@ -903,6 +911,11 @@ export interface InvokeOutputs {
   'vision:delete': { deleted: boolean };
   'voice:transcribe': { text: string };
   'voice:speak': { audio: Uint8Array; mimeType: string };
+  'live:start': LiveView;
+  'live:stop': LiveView;
+  'live:get': LiveView;
+  'live:audio': { ok: true };
+  'live:speaking': { ok: true };
   'voice:liveBench': { text: string; provider: string; firstWordsMs: number | null; lastWordsAfterEndMs: number | null; seconds: number; error?: string };
   'app:quit': { ok: true };
   'presence:get': Presence;
@@ -1063,4 +1076,14 @@ export interface StudioIssue {
   detail: string;
   fix: string;
   canFix: boolean;
+}
+
+/** Live mode, as the app shows it. */
+export interface LiveView {
+  active: boolean;
+  state: 'off' | 'starting' | 'listening' | 'working' | 'waiting_yes' | 'paused';
+  heard: string;
+  last: string | null;
+  queue: string[];
+  error: string | null;
 }

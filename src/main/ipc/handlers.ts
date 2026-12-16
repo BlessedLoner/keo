@@ -1305,6 +1305,23 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
 
     'voice:transcribe': async ({ audio, mimeType }) => ({ text: await s.voice.transcribe(audio, mimeType, abortAfter(120000)) }),
     'voice:speak': async ({ text }) => s.voice.speak(text, abortAfter(120000)),
+    'live:start': async ({ language }) => {
+      await s.liveMode.start(language);
+      return s.liveMode.view();
+    },
+    'live:stop': () => {
+      s.liveMode.stop();
+      return s.liveMode.view();
+    },
+    'live:get': () => s.liveMode.view(),
+    'live:audio': ({ pcm }) => {
+      s.liveMode.audio(pcm);
+      return { ok: true as const };
+    },
+    'live:speaking': ({ on }) => {
+      s.liveMode.speakingNow(on);
+      return { ok: true as const };
+    },
     'voice:liveBench': async ({ pcm, provider, language }) => {
       if (host.appInfo().packaged) throw new Error('Not available in the installed app.');
       return s.liveSpeech.transcribe(pcm, { provider, language });
