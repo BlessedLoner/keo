@@ -358,6 +358,50 @@ describe('Full control', () => {
     expect(stops).toEqual(['user_took_over']);
   });
 
+  it('computer__quick: one step from the user’s own words, straight from the app’s controls (no screenshot)', async () => {
+    setup();
+    const clicked: string[] = [];
+    const typed: string[] = [];
+    const n = (key: string, role: string, name: string, x: number, y: number, extra: Partial<UiaNodeRaw> = {}): UiaNodeRaw => ({ rid: `rid.${key}`, role, name, x, y, w: 200, h: 30, depth: 1, parent: 0, patterns: ['invoke'], ...extra });
+    const app: FakeUiaApp = {
+      window: { w: 1000, h: 800, x: 0, y: 0 },
+      extraWindows: [],
+      nodes: () => [
+        { rid: 'rid.root', role: 'window', name: 'Shop', x: 0, y: 0, w: 1000, h: 800, depth: 0, parent: -1 },
+        n('offers', 'group', 'Offers', 20, 100, { w: 600, h: 100, patterns: [] }),
+        n('name', 'edit', 'Your name', 20, 220, { patterns: ['value'] }),
+        n('save', 'button', 'Save', 780, 10),
+        n('delete', 'button', 'Delete account', 20, 400),
+      ],
+      act: (_rid, action) => action,
+    };
+    h.desktop.addApp({ hwnd: '7201', pid: 7272, processName: 'shop', title: 'Shop', className: 'x', minimized: false, x: 0, y: 0, width: 1000, height: 800, foreground: true }, app);
+    h.desktop.foreground = '7201';
+    const original = h.desktop.clickAt.bind(h.desktop);
+    h.desktop.clickAt = (hwnd, x, y, button, double) => {
+      clicked.push(`${x},${y}`);
+      return original(hwnd, x, y, button, double);
+    };
+    const origType = h.desktop.typeText.bind(h.desktop);
+    h.desktop.typeText = async (hwnd, text) => {
+      typed.push(text);
+      return origType(hwnd, text);
+    };
+    const save = await run('computer.quick', { do: 'click', target: 'Save' });
+    if ('rejected' in save) throw new Error(save.rejected);
+    expect(save.step.state).toBe('succeeded');
+    expect(clicked).toEqual(['880,25']);
+    const box = await run('computer.quick', { do: 'type', target: 'the box under the Offers section', text: 'Ada' });
+    if ('rejected' in box) throw new Error(box.rejected);
+    expect((box.step.result as { target: string }).target).toBe('edit “Your name”');
+    expect(typed).toEqual(['Ada']);
+    // A risky button is never clicked without saying so (the user then approves it).
+    const del = await run('computer.quick', { do: 'click', target: 'Delete account' });
+    if ('rejected' in del) throw new Error(del.rejected);
+    expect(del.step.state).toBe('failed');
+    expect(clicked).toHaveLength(2);
+  });
+
   it('turning it off ends control at once; the banner window can only press Stop', () => {
     const s = new ControlSession({ ui: () => null, idleMs: async () => 0, stopAll: () => undefined, log: { info: () => undefined }, settleMs: 0 });
     void s.enter();

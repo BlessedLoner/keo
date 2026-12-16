@@ -60,6 +60,9 @@ export const electronImageTools: ImageTools = {
     }
     return { width: size.width, height: size.height, data };
   },
+  rgbaFromPng(png, maxSide) {
+    return toRgba(nativeImage.createFromBuffer(png), maxSide);
+  },
   rgba(file, maxSide) {
     const img = nativeImage.createFromPath(file);
     if (img.isEmpty()) return null;
@@ -88,3 +91,21 @@ export const electronImageTools: ImageTools = {
     return nativeImage.createFromBitmap(bgra, { width: p.width, height: p.height }).toPNG();
   },
 };
+
+/** A picture as RGBA pixels, at most maxSide on its longest side (null: empty). */
+function toRgba(img: Electron.NativeImage, maxSide: number): { width: number; height: number; data: Uint8Array } | null {
+  if (img.isEmpty()) return null;
+  const { width, height } = img.getSize();
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  const out = scale < 1 ? img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'good' }) : img;
+  const size = out.getSize();
+  const bmp = out.toBitmap(); // BGRA
+  const data = new Uint8Array(size.width * size.height * 4);
+  for (let k = 0; k < size.width * size.height; k++) {
+    data[k * 4] = bmp[k * 4 + 2]!;
+    data[k * 4 + 1] = bmp[k * 4 + 1]!;
+    data[k * 4 + 2] = bmp[k * 4]!;
+    data[k * 4 + 3] = bmp[k * 4 + 3]!;
+  }
+  return { width: size.width, height: size.height, data };
+}

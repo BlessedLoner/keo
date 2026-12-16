@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { clickPoint, colourItems, describeItems, resolveTarget, screenMap } from '../desktop/fastHands';
 import type { Settings } from '../../shared/settings';
 import type { PointElement, RawWindow } from '../desktop/backend';
 import { isProtectedProcess, type DesktopService } from '../desktop/desktopService';
@@ -36,6 +37,10 @@ export interface ComputerDeps {
   ownPid: number;
   /** Pause after bringing a window to the front (tests use 0). */
   focusSettleMs?: number;
+  /** A PNG as RGBA pixels (for the colours on screen); unset: colours are not read. */
+  decodePng?: (png: Buffer) => { width: number; height: number; data: Uint8Array } | null;
+  /** A small, fast model picks the item the words mean from the numbered list (null: none fits). */
+  pickTarget?: (words: string, list: string, signal: AbortSignal) => Promise<number | null>;
 }
 
 export const EFFECTS = ['none', 'sends', 'posts', 'pays', 'deletes', 'submits', 'installs'] as const;
@@ -220,6 +225,7 @@ function effectTier(effect: Effect, what: string) {
 const elementLabel = (e: PointElement) => (e.name || e.type ? `${e.type ? `${e.type} ` : ''}“${(e.name ?? '').slice(0, 80)}”` : 'nothing Keo can name');
 
 export function computerCapabilities(d: ComputerDeps): AnyCapability[] {
+  const quick = quickCapability(d);
   const backend = d.desktop.backend;
   const need = <K extends 'windowAt' | 'clickAt' | 'elementAt' | 'focusedElement'>(k: K): NonNullable<(typeof backend)[K]> => {
     const f = backend[k];
@@ -768,5 +774,125 @@ export function computerCapabilities(d: ComputerDeps): AnyCapability[] {
     },
   });
 
-  return [click, type, keys, scroll, drag, fillForm, doSteps];
+  return [quick, click, type, keys, scroll, drag, fillForm, doSteps];
+}
+
+/**
+ * The fast way to do one simple step from plain words — click "the red button", type into "the box
+ * under the green section" — on the app in front: the controls are read straight from the app (no
+ * screenshot unless colours matter), the words are matched to one of them in milliseconds, and only
+ * what the words cannot settle goes to a small model as text.
+ */
+function quickCapability(d: ComputerDeps) {
+  const backend = d.desktop.backend;
+  return defineCapability({
+    version: '1.0.0',
+    approval: 'always' as const,
+    permissions: ['desktop.control' as const],
+    consequential: true,
+    idempotent: false,
+    timeoutMs: 30000,
+    maxAttempts: 1,
+    modelVisible: true,
+    unavailableReason: fullControlOff,
+    id: 'computer.quick',
+    title: 'Do one quick step on the screen',
+    description:
+      'Full control, FAST (about a second, no screenshot to read): one simple step in the app in front, described in the user’s own words — click, double-click or right-click something ("the red button", "Save", "the second tab", "the link at the top right"), or type text into a box ("the box under the green section", "the search box", "the second paragraph"). Use it first for simple steps the user names; use screen__look and computer__click only when it says it could not find the target. If it lists choices, ask the user which one (or pick by what they said). Set effect when the click sends, posts, pays, deletes, submits or installs.',
+    input: z
+      .object({
+        do: z.enum(['click', 'double_click', 'right_click', 'type']),
+        target: z.string().trim().min(1).max(200).describe('What to act on, in plain words, as the user said it'),
+        text: z.string().max(5000).optional().describe('For type: the text to type'),
+        replace: z.boolean().default(false).describe('For type: replace what is in the box'),
+        effect: Effect,
+      })
+      .strict(),
+    output: z.object({ done: z.string(), app: z.string(), target: z.string(), how: z.string(), ms: z.number(), choices: z.array(z.string()).optional() }),
+    risk: 'high',
+    verificationPolicy: 'The target is matched on the app’s own controls before acting; the result says which control was used.',
+    autonomy: (i) => effectTier(i.effect, i.do === 'type' ? 'typing' : 'click'),
+    preview: (i) => ({ summary: `${i.do === 'type' ? `Type into ${i.target}` : `${i.do === 'double_click' ? 'Double-click' : i.do === 'right_click' ? 'Right-click' : 'Click'} ${i.target}`}${i.effect !== 'none' ? ` (${EFFECT_WORDS[i.effect]})` : ''}`, target: i.target, consequences: [i.effect === 'none' ? 'One step in the app in front.' : `This ${EFFECT_WORDS[i.effect]}.`], dataExport: null }),
+    auditView: (i) => ({ do: i.do, effect: i.effect }),
+    async execute(i, ctx) {
+      const t0 = Date.now();
+      if (i.do === 'type' && i.text === undefined) throw new CapabilityError('invalid_input', 'Say what to type (text).', { dispatched: 'no' });
+      const a = await backend.userActivity();
+      const w = a.foreground ? await backend.info(a.foreground) : null;
+      if (!w) throw new CapabilityError('target_gone', 'There is no app window in front.', { dispatched: 'no' });
+      if (w.pid === d.ownPid) throw new CapabilityError('target_not_allowed', 'Keo’s own window is in front; open the app the user means first (apps__open).', { dispatched: 'no' });
+      if (isProtectedProcess(w.processName)) throw new CapabilityError('target_not_allowed', `${w.processName} is a password manager or a security prompt: the user does that part.`, { dispatched: 'no' });
+      const snap = await backend.uiaSnapshot(w.hwnd, { maxNodes: 700, maxDepth: 45, budgetMs: 1800 });
+      const items = screenMap(snap);
+      // Colours only when the words use them (one small picture of the window).
+      if (d.decodePng && /\b(red|orange|yellow|green|teal|blue|purple|pink|brown|gr[ae]y|white|black|colou?r)/i.test(i.target)) {
+        try {
+          const area = { x: snap.window.x, y: snap.window.y, w: snap.window.w, h: snap.window.h };
+          const pic = backend.screenshot ? d.decodePng(await backend.screenshot({ x: area.x, y: area.y, width: area.w, height: area.h })) : null;
+          if (pic) colourItems(items, pic, area);
+        } catch {
+          /* colours stay unknown; names and places still work */
+        }
+      }
+      let r = resolveTarget(items, i.target, { forTyping: i.do === 'type' });
+      let how = r && 'item' in r ? r.how : '';
+      if ((!r || 'choices' in r) && d.pickTarget) {
+        const pool = r && 'choices' in r ? r.choices : items;
+        const n = await d.pickTarget(i.target, describeItems(pool), ctx.signal).catch(() => null);
+        const hit = n ? pool.find((it) => it.n === n) : undefined;
+        if (hit) {
+          r = { item: hit, how: 'picked from the list by the fast model' };
+          how = r.how;
+        }
+      }
+      // A paragraph of a document (Word, Notepad): there are no separate controls for paragraphs, so
+      // Keo clicks into the document and moves there with the keyboard.
+      const para = /\b(first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last)\s+paragraph\b/i.exec(i.target);
+      if ((!r || !('item' in r)) && para) {
+        const doc = items.find((it) => it.role === 'document' || (it.role === 'edit' && it.h > 120));
+        if (doc) {
+          const k = ({ first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 } as Record<string, number>)[para[1]!.toLowerCase()]!;
+          const done = await d.begin(ctx, { point: clickPoint(doc) });
+          try {
+            await backend.clickAt?.(w.hwnd, doc.x + 12, doc.y + 12, 'left', false);
+            if (k === -1) await backend.keys(w.hwnd, [0x11], 0x23);
+            else {
+              await backend.keys(w.hwnd, [0x11], 0x24);
+              for (let j = 1; j < k; j++) await backend.keys(w.hwnd, [0x11], 0x28);
+            }
+            await backend.keys(w.hwnd, [], 0x23);
+            if (i.do === 'type') await backend.typeText(w.hwnd, `${k === -1 ? '' : ' '}${i.text}`);
+          } finally {
+            done();
+          }
+          return { done: i.do === 'type' ? `typed at the end of the ${para[1]} paragraph` : `put the cursor in the ${para[1]} paragraph`, app: w.processName, target: `${para[1]} paragraph of the document`, how: 'keyboard (Ctrl+Home, Ctrl+Down)', ms: Date.now() - t0 };
+        }
+      }
+      if (!r) throw new CapabilityError('not_found', `Nothing in ${w.processName} matches “${i.target}”. What is there: ${describeItems(items, 25).split('\n').join('; ')}. Use screen__look if it is something without a name (a picture, a canvas).`, { dispatched: 'no' });
+      if ('choices' in r) {
+        return { done: 'nothing yet: several things fit', app: w.processName, target: i.target, how: 'ask which one', ms: Date.now() - t0, choices: r.choices.map((c) => `${c.role} “${c.name}”${c.colour ? ` (${c.colour})` : ''}, ${c.place}`) };
+      }
+      const it = r.item;
+      if (i.effect === 'none' && i.do !== 'type' && RISKY_NAME.test(it.name)) {
+        throw new CapabilityError('needs_approval', `“${it.name}” in ${w.processName} looks like it sends, pays, deletes or submits. Nothing was clicked. If that is what the user wants, call computer__quick again with the right effect so they can approve it.`, { dispatched: 'no' });
+      }
+      const p = clickPoint(it);
+      const done = await d.begin(ctx, { point: p });
+      try {
+        if (!backend.clickAt) throw new CapabilityError('unsupported', 'Full control is not available on this computer.', { dispatched: 'no' });
+        await backend.clickAt(w.hwnd, p.x, p.y, i.do === 'right_click' ? 'right' : 'left', i.do === 'double_click');
+        if (i.do === 'type') {
+          if (i.replace) {
+            await backend.keys(w.hwnd, [0x11], 0x41);
+            await backend.keys(w.hwnd, [], 0x2e);
+          }
+          await backend.typeText(w.hwnd, i.text!);
+        }
+      } finally {
+        done();
+      }
+      const label = `${it.role} “${it.name || it.colour || it.place}”`;
+      return { done: i.do === 'type' ? `typed into ${label}` : `${i.do.replace('_', '-')}ed ${label}`.replace('clicked', 'clicked').replace('double-clicked', 'double-clicked'), app: w.processName, target: label, how, ms: Date.now() - t0 };
+    },
+  });
 }

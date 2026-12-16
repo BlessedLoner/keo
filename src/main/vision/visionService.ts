@@ -30,6 +30,8 @@ export interface ImageTools {
   gray?(file: string, maxSide: number): { width: number; height: number; data: Uint8Array } | null;
   /** A picture file's colours (RGBA, row by row), at most maxSide pixels on its longest side. */
   rgba?(file: string, maxSide: number): { width: number; height: number; data: Uint8Array } | null;
+  /** PNG bytes as RGBA pixels, at most maxSide pixels on its longest side (null: not a picture). */
+  rgbaFromPng?(png: Buffer, maxSide: number): { width: number; height: number; data: Uint8Array } | null;
   /** RGBA pixels as a PNG file's bytes. */
   png?(p: { width: number; height: number; data: Uint8Array }): Buffer;
 }
