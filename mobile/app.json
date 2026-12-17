@@ -11,6 +11,9 @@
       "bundleIdentifier": "com.heykeo.keo",
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Keo uses the microphone when you talk to it."
       }
     },
     "android": {
@@ -21,6 +24,7 @@
       "predictiveBackGestureEnabled": false,
       "package": "com.heykeo.keo",
       "permissions": [
+        "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
@@ -55,7 +59,13 @@
         }
       ],
       "expo-sqlite",
-      "expo-audio",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Keo uses the microphone when you talk to it.",
+          "recordAudioAndroid": true
+        }
+      ],
       "expo-asset",
       "expo-sharing",
       "expo-video",
@@ -64,7 +74,7 @@
         {
           "photosPermission": "Keo uses your photos when you pick one to create from.",
           "cameraPermission": "Keo uses the camera when you take a picture to send it.",
-          "microphonePermission": false
+          "microphonePermission": "Keo uses the microphone when you talk to it."
         }
       ],
       [

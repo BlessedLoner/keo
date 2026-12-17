@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { RemoteApproval } from '../../../src/shared/remoteProtocol';
 import { pendingApprovals, primaryPc } from '../lib/remoteState';
 import { useKeo } from '../keo';
@@ -165,6 +165,29 @@ export function NeedsYou() {
   );
 }
 
+/** The page the action is on (a helper's filled-in form), as the PC sees it now. Tap to see it bigger. */
+function PagePicture({ uri }: { uri: string }) {
+  const [ratio, setRatio] = useState(16 / 10);
+  const [big, setBig] = useState(false);
+  return (
+    <>
+      <Pressable accessibilityRole="imagebutton" accessibilityLabel="The page on your PC. Tap to see it bigger." onPress={() => setBig(true)} style={{ gap: 4 }}>
+        <Image source={{ uri }} style={[styles.picture, { aspectRatio: ratio }]} resizeMode="contain" onLoad={(e) => e.nativeEvent.source.width > 0 && setRatio(e.nativeEvent.source.width / e.nativeEvent.source.height)} />
+        <Text style={[type.small, { color: color.text3 }]}>The page on your PC, as it will be sent. Tap to see it bigger.</Text>
+      </Pressable>
+      {big && (
+        <Modal animationType="fade" transparent onRequestClose={() => setBig(false)}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Close the picture" style={styles.bigBackdrop} onPress={() => setBig(false)}>
+            <ScrollView maximumZoomScale={4} minimumZoomScale={1} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }}>
+              <Image source={{ uri }} style={{ width: '100%', aspectRatio: ratio }} resizeMode="contain" />
+            </ScrollView>
+          </Pressable>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 function Review({ a, pinSet, onClose, decide }: { a: RemoteApproval; pinSet: boolean; onClose: () => void; decide: (d: 'approve' | 'deny', pin?: string) => Promise<void> }) {
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState<'approve' | 'deny' | null>(null);
@@ -192,6 +215,7 @@ function Review({ a, pinSet, onClose, decide }: { a: RemoteApproval; pinSet: boo
             <Text style={type.title}>{a.action}</Text>
             {a.target && <Text style={type.small}>To: {a.target}</Text>}
             {a.reason && <Text style={[type.small, { color: color.warn }]}>{a.reason}</Text>}
+            {a.picture ? <PagePicture uri={a.picture} /> : null}
             {a.details ? (
               <View style={styles.details}>
                 <Text style={[type.small, { color: color.text, fontFamily: font.regular }]}>{a.details}</Text>
@@ -233,6 +257,8 @@ const styles = StyleSheet.create({
   item: { paddingVertical: space.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hair, gap: 2, marginTop: space.sm },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
   sheet: { maxHeight: '88%', backgroundColor: '#0d0d10', borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, borderColor: color.hair2, padding: space.xl },
+  picture: { width: '100%', borderRadius: radius.sm, borderWidth: StyleSheet.hairlineWidth, borderColor: color.hair2, backgroundColor: '#fff' },
+  bigBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', padding: space.sm },
   details: { backgroundColor: color.glass2, borderRadius: radius.sm, padding: space.md, marginVertical: space.xs },
   pin: { height: 52, borderRadius: radius.md, borderWidth: 1, borderColor: color.hair2, color: color.text, paddingHorizontal: space.lg, fontFamily: font.semibold, fontSize: 20, letterSpacing: 6, marginTop: space.sm },
 });

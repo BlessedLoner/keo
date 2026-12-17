@@ -109,6 +109,14 @@ describe('Keo Agents (helpers)', () => {
     expect(w.agents.laneOf(ctx(null))).toBeNull();
   });
 
+  it('gives the phone a small picture of a helper’s page, and none for Keo’s own chats', async () => {
+    const w = fakeWorld();
+    w.agents.start('Apply for the job', 'Apply: Acme', 'chat-1');
+    expect(await w.agents.phonePicture('conv-1')).toBe(`data:image/jpeg;base64,${Buffer.from('jpg').toString('base64')}`);
+    expect(await w.agents.phonePicture('chat-1')).toBeNull();
+    expect(await w.agents.phonePicture(null)).toBeNull();
+  });
+
   it('waits while the user has taken over, and carries on when they hand back', async () => {
     const w = fakeWorld();
     const j = w.agents.start('Apply for the job', 'Apply: Acme', 'chat-1');

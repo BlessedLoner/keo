@@ -13,7 +13,7 @@ import {
 import { File, Paths } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Animated, Easing, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { EndOfSpeech, spokenText } from '../lib/voice';
 import { useKeo } from '../keo';
@@ -50,6 +50,8 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
   const [said, setSaid] = useState('');
   const [answer, setAnswer] = useState('');
   const [error, setError] = useState<string | null>(null);
+  /** The microphone was refused for good: only the phone's settings can allow it now. */
+  const [needSettings, setNeedSettings] = useState(false);
   const conv = useRef(conversationId);
   const detector = useRef<EndOfSpeech | null>(null);
   const player = useRef<AudioPlayer | null>(null);
@@ -89,7 +91,11 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
     player.current?.remove();
     player.current = null;
     const perm = await requestRecordingPermissionsAsync();
-    if (!perm.granted) return setError('Keo needs the microphone to hear you. Allow it in your phone’s settings.');
+    if (!perm.granted) {
+      setNeedSettings(!perm.canAskAgain);
+      return setError(perm.canAskAgain ? 'Keo needs the microphone to hear you. Tap the button and choose Allow.' : 'The microphone is off for Keo. Open settings → Permissions → Microphone → Allow.');
+    }
+    setNeedSettings(false);
     await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
     await recorder.prepareToRecordAsync();
     recorder.record();
@@ -214,6 +220,11 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
             </Text>
           ) : null}
           {error ? <Text style={[type.small, { color: color.bad, textAlign: 'center' }]}>{error}</Text> : null}
+          {needSettings ? (
+            <Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()} style={styles.settingsBtn}>
+              <Text style={[type.small, { color: color.text }]}>Open settings</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <Pressable
@@ -237,6 +248,7 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
 }
 
 const styles = StyleSheet.create({
+  settingsBtn: { alignSelf: 'center', marginTop: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 999, borderWidth: 1, borderColor: color.hair2 },
   wrap: { flex: 1, backgroundColor: color.bg, paddingHorizontal: space.xl },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.lg },

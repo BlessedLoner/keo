@@ -5,6 +5,7 @@ import type { AgentEvent, Conversation, Message, Task } from '../../shared/domai
 import {
   FILE_CHUNK_BYTES,
   FILE_MAX_BYTES,
+  PICTURE_MAX_CHARS,
   REMOTE_PROTOCOL,
   type RemoteDevice,
   type RemoteFile,
@@ -61,6 +62,8 @@ export interface RemoteLinkDeps {
     activeConversations(): string[];
   };
   conversations: { get(id: string): Conversation | null; create(title: string, projectId?: string | null, withId?: string): Conversation };
+  /** A small picture of the page a waiting step acts on (a JPEG data URL), when there is one. */
+  picture?(task: Task): Promise<string | null>;
   tasks: {
     list(): Task[];
     get(id: string): Task | null;
@@ -397,6 +400,18 @@ export class RemoteLink {
     }
   }
 
+  /** Sends one approval to the phone, with a picture of the page when there is one (sent once: the cloud
+   *  keeps the first ask of a step and input). */
+  private askPhone(task: Task, stepId: string, inputHash: string, approval: Extract<DesktopMessage, { type: 'approval.request' }>['approval']): void {
+    const go = (picture: string | null) => {
+      if (this.onPhone.get(stepId) !== inputHash) return; // decided meanwhile
+      this.send({ type: 'approval.request', approval: picture && picture.length <= PICTURE_MAX_CHARS ? { ...approval, picture } : approval });
+    };
+    if (!this.d.picture) return go(null);
+    const timer = new Promise<null>((res) => setTimeout(() => res(null), 10_000).unref?.());
+    void Promise.race([this.d.picture(task).catch(() => null), timer]).then(go);
+  }
+
   /** The task engine changed: approvals go to the phone, actions are reported, closed approvals withdrawn. */
   tasksChanged(): void {
     if (!this.enabled) return;
@@ -407,9 +422,7 @@ export class RemoteLink {
         waiting.set(s.id, true);
         if (this.onPhone.get(s.id) === s.inputHash) continue;
         this.onPhone.set(s.id, s.inputHash);
-        this.send({
-          type: 'approval.request',
-          approval: {
+        this.askPhone(task, s.id, s.inputHash, {
             approvalId: s.id,
             taskId: task.id,
             stepId: s.id,
@@ -419,7 +432,6 @@ export class RemoteLink {
             details: describeInput(s.input),
             consequences: (s.preview?.consequences ?? []).slice(0, 8).map((c) => c.slice(0, 300)),
             reason: s.preview?.alwaysAskReason?.slice(0, 300) ?? null,
-          },
         });
       }
       this.reportAction(task);

@@ -17,6 +17,9 @@ export const APPROVAL_TTL_MS = 10 * 60 * 1000;
 /** Most devices (PCs + phones) one account may have. */
 export const MAX_DEVICES = 10;
 
+/** Largest approval picture (a JPEG data URL), in characters: about 180 KB. */
+export const PICTURE_MAX_CHARS = 250_000;
+
 /** Files between the phone and the PC: sent in pieces of this size, at most this big, kept this long. */
 export const FILE_CHUNK_BYTES = 512 * 1024;
 export const FILE_MAX_BYTES = 25 * 1024 * 1024;
@@ -114,6 +117,9 @@ export interface RemoteApproval {
   consequences: string[];
   /** Why it always asks (payments, deleting…), when it does. */
   reason: string | null;
+  /** A small picture of the page the action is on (a JPEG data URL), e.g. a helper's filled-in form.
+   *  Kept only while the approval waits. */
+  picture?: string | null;
   createdAt: string;
   expiresAt: string;
   status: 'pending' | 'approved' | 'denied' | 'expired' | 'withdrawn';
@@ -184,7 +190,7 @@ export interface RemoteSnapshot {
 export type DesktopMessage =
   | { type: 'pc.status'; busy: boolean; activity: string | null }
   | { type: 'task.update'; task: Omit<RemoteTask, 'deviceId'> }
-  | { type: 'approval.request'; approval: Pick<RemoteApproval, 'approvalId' | 'taskId' | 'stepId' | 'inputHash' | 'action' | 'target' | 'details' | 'consequences' | 'reason'> & { expiresAt?: string } }
+  | { type: 'approval.request'; approval: Pick<RemoteApproval, 'approvalId' | 'taskId' | 'stepId' | 'inputHash' | 'action' | 'target' | 'details' | 'consequences' | 'reason' | 'picture'> & { expiresAt?: string } }
   /** Decided on the PC itself, or the step is gone: the phone's card closes. */
   | { type: 'approval.withdraw'; approvalId: string; reason: string }
   /** What happened after the phone's decision reached the PC. */
@@ -284,10 +290,12 @@ export function parseClientMessage(raw: string, kind: DeviceKind): ClientMessage
       const a = m.approval as Record<string, unknown> | undefined;
       if (!a || !id(a.approvalId) || !id(a.taskId) || !id(a.stepId) || !str(a.inputHash, 200) || !str(a.action, 300) || !optStr(a.target, 300) || !str(a.details, 8000) || !optStr(a.reason, 300)) return null;
       if (a.expiresAt !== undefined && !str(a.expiresAt, 40)) return null;
+      // A picture that is not a small JPEG is left out; the approval itself still goes through.
+      const picture = str(a.picture, PICTURE_MAX_CHARS) && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(a.picture) ? a.picture : null;
       const consequences = Array.isArray(a.consequences) ? a.consequences.filter((c): c is string => str(c, 300)).slice(0, 8) : [];
       return {
         type: 'approval.request',
-        approval: { approvalId: a.approvalId, taskId: a.taskId, stepId: a.stepId, inputHash: a.inputHash, action: a.action, target: (a.target as string | null | undefined) ?? null, details: a.details, consequences, reason: (a.reason as string | null | undefined) ?? null, ...(a.expiresAt ? { expiresAt: a.expiresAt as string } : {}) },
+        approval: { approvalId: a.approvalId, taskId: a.taskId, stepId: a.stepId, inputHash: a.inputHash, action: a.action, target: (a.target as string | null | undefined) ?? null, details: a.details, consequences, reason: (a.reason as string | null | undefined) ?? null, ...(picture ? { picture } : {}), ...(a.expiresAt ? { expiresAt: a.expiresAt as string } : {}) },
       };
     }
     case 'approval.withdraw':

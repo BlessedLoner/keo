@@ -637,6 +637,8 @@ export class RelayCore {
   }
 
   private async setApproval(a: RemoteApproval): Promise<RemoteApproval> {
+    // The page picture is only for deciding: once decided (or gone) it is not kept.
+    if (a.status !== 'pending' && a.picture) a = { ...a, picture: null };
     await this.store.put(`approval:${a.approvalId}`, a);
     await this.broadcast({ kind: 'approval', approval: a });
     return a;

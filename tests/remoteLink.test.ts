@@ -35,6 +35,8 @@ class World {
     },
   );
   secret: string | null = null;
+  /** The page picture the PC sends with approvals (none by default). */
+  picture: ((t: Task) => Promise<string | null>) | null = null;
   enabledSetting = false;
   // Keo's own systems, as fakes.
   sent: Array<{ conversationId: string; text: string }> = [];
@@ -113,6 +115,7 @@ class World {
       gatewayUrl: GATEWAY,
       device: { name: 'Home PC', platform: 'win32', appVersion: '1.24.0' },
       handledFile: path.join(this.dir, 'handled.json'),
+      picture: (t) => (this.picture ? this.picture(t) : Promise.resolve(null)),
       filesDir: path.join(this.dir, 'Downloads', 'Keo'),
       agent: {
         send: (conversationId, text) => {
@@ -234,6 +237,38 @@ describe('Keo Remote on the PC', () => {
     t = (await w.snap()).tasks[0]!;
     expect(t).toMatchObject({ state: 'completed', latest: 'The site is ready to preview.' });
     expect((await w.snap()).activity[0]).toMatchObject({ kind: 'task_done', title: 'Done: Bakery website' });
+  });
+
+  it('sends a picture of the helper’s page with the approval; the cloud drops it once decided, and a bad one never blocks', async () => {
+    const pic = `data:image/jpeg;base64,${Buffer.from('a filled-in form').toString('base64')}`;
+    const w = new World();
+    w.picture = async (t) => (t.id === 'task-email' ? pic : null);
+    await w.link.enable();
+    await flush();
+    await w.addPhone();
+    await w.link.setPin('4321');
+    w.tasks = [emailTask()];
+    w.link.tasksChanged();
+    await flush();
+    expect((await w.snap()).approvals[0]).toMatchObject({ approvalId: 'step-email', status: 'pending', picture: pic });
+    await w.phoneSays({ type: 'approval.decide', approvalId: 'step-email', inputHash: 'hash-1', decision: 'deny', pin: '' });
+    await flush();
+    const after = (await w.snap()).approvals[0]!;
+    expect(after.status).toBe('denied');
+    expect(after.picture ?? null).toBeNull();
+
+    // Not a small JPEG: the approval still reaches the phone, without the picture.
+    const w2 = new World();
+    w2.picture = async () => 'data:text/html;base64,PHNjcmlwdD4=';
+    await w2.link.enable();
+    await flush();
+    await w2.addPhone();
+    w2.tasks = [emailTask()];
+    w2.link.tasksChanged();
+    await flush();
+    const a2 = (await w2.snap()).approvals[0]!;
+    expect(a2.status).toBe('pending');
+    expect(a2.picture ?? null).toBeNull();
   });
 
   it('puts an approval on the phone and applies the phone’s decision only through the task engine’s own check', async () => {

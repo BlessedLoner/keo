@@ -1,5 +1,6 @@
 import type { BackgroundJob } from '../../shared/domain';
 import type { AgentView } from '../../shared/ipc';
+import { PICTURE_MAX_CHARS } from '../../shared/remoteProtocol';
 
 export type { AgentView };
 import type { CapabilityContext } from '../capabilities/types';
@@ -193,6 +194,21 @@ export class Agents implements AgentLanes {
   async shot(lane: string): Promise<{ jpeg: string; url: string; title: string } | null> {
     const s = await this.d.browser.laneShot(lane).catch(() => null);
     return s ? { jpeg: s.jpeg.toString('base64'), url: s.url, title: s.title } : null;
+  }
+
+  /** A small picture of the helper's page for an approval on the phone (a JPEG data URL), or null when
+   *  the conversation is not a helper's. */
+  async phonePicture(conversationId: string | null): Promise<string | null> {
+    if (!conversationId) return null;
+    const j = this.d.jobs.list().find((x) => x.conversationId === conversationId && x.kind === 'agent');
+    if (!j) return null;
+    for (const [quality, scale] of [[60, 0.6], [45, 0.45]] as const) {
+      const s = await this.d.browser.laneShot(j.id, quality, scale).catch(() => null);
+      if (!s) return null;
+      const url = `data:image/jpeg;base64,${s.jpeg.toString('base64')}`;
+      if (url.length <= PICTURE_MAX_CHARS) return url;
+    }
+    return null;
   }
 
   list(): AgentView[] {

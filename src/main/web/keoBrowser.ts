@@ -868,12 +868,19 @@ export class KeoBrowser {
   }
 
   /** What a helper's window shows now: a small picture (JPEG), with its address; null before its first page. */
-  async laneShot(lane: string, quality = 55): Promise<{ jpeg: Buffer; url: string; title: string } | null> {
+  async laneShot(lane: string, quality = 55, scale = 1): Promise<{ jpeg: Buffer; url: string; title: string } | null> {
     const tab = this.lanes.get(lane)?.tab;
     const p = tab && this.running() ? this.pages.get(tab) : undefined;
     if (!p) return null;
     await this.attach(p);
-    const { data } = await withTimeout(this.cdp!.send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality }, p.sessionId!), 8000, 'page_busy');
+    let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
+    if (scale < 1) {
+      // Smaller (for the phone): what is on screen now, shrunk.
+      const m = await withTimeout(this.cdp!.send<{ cssVisualViewport: { pageX: number; pageY: number; clientWidth: number; clientHeight: number } }>('Page.getLayoutMetrics', {}, p.sessionId!), 8000, 'page_busy');
+      const v = m.cssVisualViewport;
+      clip = { x: v.pageX, y: v.pageY, width: v.clientWidth, height: v.clientHeight, scale };
+    }
+    const { data } = await withTimeout(this.cdp!.send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality, ...(clip ? { clip } : {}) }, p.sessionId!), 8000, 'page_busy');
     return { jpeg: Buffer.from(data, 'base64'), url: p.url, title: p.title };
   }
 

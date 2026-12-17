@@ -1557,6 +1557,8 @@ export class Services {
       gatewayUrl: KEO_CLOUD.gatewayUrl,
       device: { name: (os.hostname() || 'My PC').slice(0, 60), platform: process.platform, appVersion: d.appVersion ?? '' },
       handledFile: path.join(d.profile.userData, 'remote-handled.json'),
+      // A helper's filled-in page goes with its approval, so the phone shows what would be sent.
+      picture: (task) => this.agents.phonePicture(task.conversationId),
       agent: this.agent,
       conversations: this.conversations,
       tasks: { list: () => this.tasks.list(100), get: (id) => this.taskRepo.get(id), approveStep: (s, h) => this.tasks.approveStep(s, h), denyStep: (s) => this.tasks.denyStep(s), cancel: (id) => this.tasks.cancel(id) },
