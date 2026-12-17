@@ -1317,6 +1317,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     'details:get': () => s.myDetails.get(),
     'details:set': ({ details }) => s.myDetails.set(details),
     'details:pickFile': async () => ({ path: (await host.pickFiles?.())?.[0] ?? null }),
+    'details:suggest': () => s.suggestMyDetails(),
     'agents:list': () => s.agents.list(),
     'agents:shot': ({ id }) => s.agents.shot(id),
     'agents:takeOver': async ({ id }) => ({ ok: await s.agents.takeOver(id) }),

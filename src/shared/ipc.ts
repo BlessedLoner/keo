@@ -507,6 +507,7 @@ export const invokeSchemas = {
   /** The whole of My details (the Settings page sends it all). */
   'details:set': z.object({ details: z.record(z.string(), z.unknown()) }).strict(),
   'details:pickFile': z.object({ which: z.enum(['cv', 'coverLetter']) }).strict(),
+  'details:suggest': empty,
   'agents:list': empty,
   'agents:shot': z.object({ id: z.string().min(3).max(80) }).strict(),
   'agents:takeOver': z.object({ id: z.string().min(3).max(80) }).strict(),
@@ -927,6 +928,7 @@ export interface InvokeOutputs {
   'details:get': import('./myDetails').MyDetails;
   'details:set': import('./myDetails').MyDetails;
   'details:pickFile': { path: string | null };
+  'details:suggest': { suggestions: Array<{ field: string; label: string; value: string; from: string }>; note: string | null };
   'agents:list': AgentView[];
   'agents:shot': { jpeg: string; url: string; title: string } | null;
   'agents:takeOver': { ok: boolean };

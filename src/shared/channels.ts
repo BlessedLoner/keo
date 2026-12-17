@@ -304,6 +304,7 @@ export const INVOKE_CHANNELS = [
   'details:get',
   'details:set',
   'details:pickFile',
+  'details:suggest',
   'agents:list',
   'agents:shot',
   'agents:takeOver',

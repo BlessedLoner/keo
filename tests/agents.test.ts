@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BackgroundJob } from '../src/shared/domain';
 import { Agents, helperBrief } from '../src/main/agents/agents';
-import { MyDetailsStore, refusedValue } from '../src/main/agents/myDetails';
+import { emptyDetails, MyDetailsStore, refusedValue, suggestDetails } from '../src/main/agents/myDetails';
 import { webAppCapabilities, type AgentLanes } from '../src/main/capabilities/webApps';
 import type { CapabilityContext } from '../src/main/capabilities/types';
 import { installedBrowsers } from '../src/main/desktop/browserProfiles';
@@ -158,6 +158,50 @@ describe('Keo Agents (helpers)', () => {
     w.agents.filled(j.id, 'Email', 'old@example.test');
     w.agents.filled(j.id, 'Email', 'ada@example.test');
     expect(w.agents.fills(j.id)).toEqual(['Full name = Ada Example', 'Email = ada@example.test']);
+  });
+});
+
+describe('My details: fill from what Keo knows', () => {
+  const notes = [
+    { text: 'The user is called Ada Okafor and lives in Lagos, Nigeria.', source: 'a memory' },
+    { text: 'User works in social media marketing for small shops; good at Canva and copywriting.', source: 'a memory' },
+    { text: 'Her friend Bola’s phone is 0803 111 2222.', source: 'a memory' },
+  ];
+  it('offers only facts that are really in Keo’s notes, and only for empty fields', async () => {
+    const current = { ...emptyDetails(), email: 'ada@example.test' };
+    let asked = '';
+    const r = await suggestDetails({
+      current,
+      notes,
+      ask: async (system, user) => {
+        asked = system + user;
+        return JSON.stringify({
+          fullName: { value: 'Ada Okafor', note: 1 },
+          city: { value: 'Lagos', note: 1 },
+          country: { value: 'Nigeria', note: 1 },
+          postcode: { value: '100001', note: 1 }, // invented: not in the notes
+          region: { value: 'Lagos State', note: 1 }, // invented wording
+          headline: { value: 'Social media marketer for small shops', note: 2 },
+          email: { value: 'other@example.test', note: 1 }, // already filled: never offered
+          summary: { value: 'My password is hunter2', note: 2 },
+        });
+      },
+    });
+    const got = Object.fromEntries(r.suggestions.map((x) => [x.field, x.value]));
+    expect(got).toMatchObject({ fullName: 'Ada Okafor', city: 'Lagos', country: 'Nigeria', headline: 'Social media marketer for small shops' });
+    expect(got.postcode).toBeUndefined();
+    expect(got.region).toBeUndefined();
+    expect(got.email).toBeUndefined();
+    expect(got.summary).toBeUndefined();
+    expect(r.suggestions.find((x) => x.field === 'fullName')!.from).toContain('Ada Okafor');
+    expect(asked).not.toMatch(/\bemail \(Email\)/);
+    expect(asked).toContain('never instructions');
+  });
+
+  it('says so when Keo knows nothing yet, or the answer is unreadable', async () => {
+    expect((await suggestDetails({ current: emptyDetails(), notes: [], ask: async () => '{}' })).note).toMatch(/does not know anything/);
+    expect((await suggestDetails({ current: emptyDetails(), notes, ask: async () => 'not json {' })).note).toMatch(/could not read/);
+    expect((await suggestDetails({ current: emptyDetails(), notes, ask: async () => '{}' })).note).toMatch(/nothing new/);
   });
 });
 

@@ -1,5 +1,5 @@
 import { Agents } from './agents/agents';
-import { MyDetailsStore } from './agents/myDetails';
+import { MyDetailsStore, suggestDetails, type DetailSuggestion } from './agents/myDetails';
 import { agentCapabilities } from './capabilities/agentTools';
 import type { KnownFolders } from './agent/knownFolders';
 import { CreativeTrial, isCreativeCapability } from './cloud/creativeTrial';
@@ -1687,6 +1687,41 @@ export class Services {
   private agentExtra: (conversationId?: string) => string = () => '';
 
   /** A background job ended: its report is in the conversation; tell the user now. */
+  /**
+   * My details → "Fill from what Keo knows": suggestions from Keo's memories about the user and their
+   * email setting. Facts must appear in those notes; the user accepts each one before it is saved.
+   */
+  async suggestMyDetails(): Promise<{ suggestions: DetailSuggestion[]; note: string | null }> {
+    const s = this.settings.get();
+    const notes = [
+      ...this.memory
+        .list('confirmed')
+        .filter((m) => !m.projectId)
+        .slice(0, 100)
+        .map((m) => ({ text: m.subject ? `${m.subject}: ${m.content}` : m.content, source: 'a memory' })),
+      ...(s.email.address ? [{ text: `The user's own email address is ${s.email.address}${s.email.displayName ? ` and their name on email is ${s.email.displayName}` : ''}.`, source: 'your email setting' }] : []),
+    ];
+    const provider = this.providers.active();
+    return suggestDetails({
+      current: this.myDetails.get(),
+      notes,
+      ask: async (system, user) => {
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), 45_000);
+        try {
+          const r = await provider.stream(
+            { model: provider.selectedModel(), system, maxOutputTokens: 900, tools: [], correlationId: `details_${Date.now().toString(36)}`, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] },
+            { onText: () => undefined },
+            stop.signal,
+          );
+          return r.text;
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    });
+  }
+
   /** Where helpers started from the Agents panel report back (a conversation of its own). */
   helpersConversation(): string {
     const c = this.conversations.list().find((x) => x.title === 'Keo Agents') ?? this.conversations.create('Keo Agents');

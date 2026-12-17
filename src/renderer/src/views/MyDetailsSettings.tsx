@@ -6,6 +6,8 @@ import { useUi } from '../components/ui';
 import { errText, invoke } from '../lib/api';
 
 type Patch = (p: Record<string, unknown>) => Promise<void>;
+type Idea = { field: string; label: string; value: string; from: string };
+const ADDRESS = new Set(['line1', 'city', 'region', 'postcode', 'country']);
 
 function Field({ id, label, value, onChange, placeholder, wide, area }: { id: string; label: string; value: string; onChange: (v: string) => void; placeholder?: string; wide?: boolean; area?: boolean }) {
   return (
@@ -31,6 +33,9 @@ export function MyDetailsSettings({ s, patch }: { s: Settings; patch: Patch }) {
   const [d, setD] = useState<MyDetails | null>(null);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ideas, setIdeas] = useState<Idea[] | null>(null);
+  const [ideaNote, setIdeaNote] = useState<string | null>(null);
+  const [looking, setLooking] = useState(false);
   useEffect(() => {
     void invoke('details:get', {}).then(setD);
   }, []);
@@ -57,10 +62,59 @@ export function MyDetailsSettings({ s, patch }: { s: Settings; patch: Patch }) {
     if (r?.path) set(which === 'cv' ? { cvFile: r.path } : { coverLetterFile: r.path });
   };
   const fileName = (p: string) => p.split(/[\\/]/).pop();
+  const suggest = async () => {
+    setLooking(true);
+    setIdeaNote(null);
+    try {
+      const r = await invoke('details:suggest', {});
+      setIdeas(r.suggestions);
+      setIdeaNote(r.note);
+    } catch (e) {
+      ui.error(errText(e));
+    } finally {
+      setLooking(false);
+    }
+  };
+  const use = (list: Idea[]) => {
+    let next = d;
+    for (const i of list) next = ADDRESS.has(i.field) ? { ...next, address: { ...next.address, [i.field]: i.value } } : { ...next, [i.field]: i.value };
+    setD(next);
+    setDirty(true);
+    setIdeas((cur) => (cur ?? []).filter((x) => !list.includes(x)));
+  };
   return (
     <>
       <section className="card" aria-label="My details">
         <h3 style={{ marginTop: 0 }}>My details</h3>
+        <div className="row" style={{ gap: 8, marginBottom: 6 }}>
+          <span className="grow" />
+          <button className="btn sm" disabled={looking} onClick={() => void suggest()} title="Keo suggests values from what it already knows about you; you choose which to use">
+            <Icon name="sparkle" size={12} /> {looking ? 'Looking…' : 'Fill from what Keo knows'}
+          </button>
+        </div>
+        {ideaNote && <p className="small muted">{ideaNote}</p>}
+        {!!ideas?.length && (
+          <div className="card" style={{ marginBottom: 10 }}>
+            <div className="row" style={{ marginBottom: 6 }}>
+              <strong className="grow">Keo suggests — use the ones that are right</strong>
+              <button className="btn sm primary" onClick={() => use(ideas)}>Use all</button>
+              <button className="btn sm" onClick={() => setIdeas(null)}>Dismiss</button>
+            </div>
+            {ideas.map((i) => (
+              <div key={i.field} className="row" style={{ gap: 8, padding: '6px 0', borderTop: '1px solid var(--border, rgba(255,255,255,.08))' }}>
+                <div className="grow">
+                  <div>
+                    <span className="muted small">{i.label}:</span> <strong>{i.value}</strong>
+                  </div>
+                  <div className="muted small">From {i.from}</div>
+                </div>
+                <button className="btn sm" onClick={() => use([i])}>Use</button>
+                <button className="btn sm" onClick={() => setIdeas((cur) => (cur ?? []).filter((x) => x !== i))}>Skip</button>
+              </div>
+            ))}
+            <p className="small muted" style={{ margin: '6px 0 0' }}>Nothing is saved until you press Save my details.</p>
+          </div>
+        )}
         <p className="small muted">
           What Keo Agents put into forms for you (job applications, sign-ups). Kept only on this computer. Never passwords, card numbers or ID numbers — you type those yourself, and Keo refuses to keep them. Nothing is submitted without your yes.
         </p>
