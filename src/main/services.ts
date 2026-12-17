@@ -1,3 +1,5 @@
+import { Outreach } from './outreach/outreach';
+import { outreachCapabilities } from './capabilities/outreachTools';
 import { Agents } from './agents/agents';
 import { MyDetailsStore, suggestDetails, type DetailSuggestion } from './agents/myDetails';
 import { agentCapabilities } from './capabilities/agentTools';
@@ -1022,6 +1024,24 @@ export class Services {
       asking: (c) => this.tasks.list(60).some((t) => t.conversationId === c && t.steps.some((s) => s.state === 'awaiting_authorization')),
       notify: (title, body) => this.ui.notify(title, body),
     });
+    this.outreach = new Outreach({
+      file: path.join(d.profile.userData, 'outreach.json'),
+      email: this.email,
+      details: () => this.myDetails.get(),
+      ask: (system, user, maxTokens) => this.askModel(system, user, maxTokens, 90_000),
+      fetchPage: (url, signal) => this.web.fetchPage(url, signal),
+      planCap: () => {
+        // On Keo's own AI the Free plan sends a little each day; otherwise the user's own limit (at most 100).
+        const plan = getSettings().activeProvider === 'keo' ? this.account.status().plan : null;
+        return plan && /free/i.test(plan.id) ? { cap: 10, note: 'Free plan: up to 10 outreach emails a day.' } : { cap: 100, note: null };
+      },
+      startResearch: (title, brief) => this.jobs.start({ title, brief, kind: 'research', parentConversationId: this.namedConversation('Outreach') }),
+      notify: (title, body) => this.ui.notify(title, body),
+      changed: () => this.push('outreach:changed', {}),
+      audit: (kind, detail) => this.audit.record({ kind, decision: 'recorded', detail }),
+      log: (event, detail) => this.log.info(event, detail),
+    });
+    this.outreach.run();
     this.calendar = new GoogleCalendar(this.googleAuth, () => getSettings().calendar.calendarId, { ...(d.googleFetch ? { fetch: d.googleFetch } : {}), ...(d.calendarApi ? { base: d.calendarApi } : {}) });
     this.builds = new BuildProjects({
       root: () => path.join(this.keoOutputRoot(d), 'Builds'),
@@ -1175,6 +1195,7 @@ export class Services {
         fileRefused: (p) => (!this.fileSearch.allowed(p) && !this.isDetailsFile(p) ? 'That file is outside the folders Keo may use (Settings → Files).' : looksSecret(p) ? 'That file usually holds passwords or keys; Keo does not upload it.' : null),
         lanes: this.agents,
       }),
+      ...outreachCapabilities({ outreach: () => this.outreach }),
       ...agentCapabilities({ agents: () => this.agents, details: this.myDetails, webOn: () => getSettings().webApps.enabled, inJob: (c) => this.jobs.isJobConversation(c) }),
       ...emailCapabilities({ email: this.email, smtpHost: () => getSettings().email.smtpHost, fileAllowed: (p) => this.fileSearch.allowed(p) }),
       ...connectedAppCapabilities({ ...this.connected, unavailable: (app) => this.connectedUnavailable(app) }),
@@ -1701,31 +1722,35 @@ export class Services {
         .map((m) => ({ text: m.subject ? `${m.subject}: ${m.content}` : m.content, source: 'a memory' })),
       ...(s.email.address ? [{ text: `The user's own email address is ${s.email.address}${s.email.displayName ? ` and their name on email is ${s.email.displayName}` : ''}.`, source: 'your email setting' }] : []),
     ];
-    const provider = this.providers.active();
-    return suggestDetails({
-      current: this.myDetails.get(),
-      notes,
-      ask: async (system, user) => {
-        const stop = new AbortController();
-        const timer = setTimeout(() => stop.abort(), 45_000);
-        try {
-          const r = await provider.stream(
-            { model: provider.selectedModel(), system, maxOutputTokens: 900, tools: [], correlationId: `details_${Date.now().toString(36)}`, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] },
-            { onText: () => undefined },
-            stop.signal,
-          );
-          return r.text;
-        } finally {
-          clearTimeout(timer);
-        }
-      },
-    });
+    return suggestDetails({ current: this.myDetails.get(), notes, ask: (system, user) => this.askModel(system, user, 900, 45_000) });
   }
 
   /** Where helpers started from the Agents panel report back (a conversation of its own). */
   helpersConversation(): string {
-    const c = this.conversations.list().find((x) => x.title === 'Keo Agents') ?? this.conversations.create('Keo Agents');
+    return this.namedConversation('Keo Agents');
+  }
+
+  /** A conversation of Keo's own with this title (made once), where background work reports back. */
+  namedConversation(title: string): string {
+    const c = this.conversations.list().find((x) => x.title === title) ?? this.conversations.create(title);
     return c.id;
+  }
+
+  /** One plain AI answer on the user's chosen model (no tools), with a time limit. */
+  async askModel(system: string, user: string, maxOutputTokens: number, timeoutMs: number): Promise<string> {
+    const provider = this.providers.active();
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), timeoutMs);
+    try {
+      const r = await provider.stream(
+        { model: provider.selectedModel(), system, maxOutputTokens, tools: [], correlationId: `ask_${Date.now().toString(36)}`, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] },
+        { onText: () => undefined },
+        stop.signal,
+      );
+      return r.text;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The CV or cover letter the user chose in My details (a helper may upload it). */
@@ -4724,6 +4749,7 @@ export class Services {
   readonly webBrowser: KeoBrowser;
   readonly myDetails: MyDetailsStore;
   readonly agents: Agents;
+  readonly outreach: Outreach;
 
   readonly photoStore: PhotoStore;
   /** Describing the user's pictures in the background (Settings → Files). */
@@ -4943,6 +4969,7 @@ export class Services {
     if (this.aiShotTimer) clearInterval(this.aiShotTimer);
     this.schedule.stop();
     this.email.stopWatcher();
+    this.outreach.close();
     this.googleAuth.cancelSignIn();
     this.voiceMode.stop('closing');
     this.wake.stop();

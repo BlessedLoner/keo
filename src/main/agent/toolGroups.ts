@@ -36,6 +36,8 @@ export function groupOf(toolName: string): ToolGroup {
       return op === 'search' || op === 'fetch_page' ? 'core' : 'webapps';
     case 'research':
       return op === 'send_whatsapp' ? 'whatsapp' : 'research';
+    case 'outreach':
+      return 'research';
     case 'agents':
       // Keo Agents (helpers in their own browser window) go with the website tools they use.
       return op === 'start' ? 'webapps' : 'research';
@@ -109,7 +111,7 @@ const TRIGGERS: Record<(typeof TOOL_GROUPS)[number], RegExp> = {
   email: /\b(e-?mails?|mail|inbox|gmail|outlook|yahoo|newsletter|unread|reply to|forward|cc|bcc|attachment)\b|@\w+\.\w+/,
   calendar: /\b(calendar|meeting|meet|schedule|appointment|book|booking|event|events|availability|free time|busy|tomorrow at|next week|invite)\b/,
   webapps: /\b(website|web ?site|site|web ?app|google (docs?|slides|sheets|forms)|ebay|amazon|jumia|etsy|form|forms|log ?in|sign ?in|upload|browser|tab|tabs|online|listing|post on|checkout|portal|apply|applying|application|applications|jobs?|sign (me )?up|register|helpers?|keo agents?)\b/,
-  research: /\b(research|compare|comparison|best|cheapest|price|prices|deal|deals|buy|review|reviews|vs|versus|which (one|is better)|recommend|options|look up|find out)\b/,
+  research: /\b(research|compare|comparison|best|cheapest|price|prices|deal|deals|buy|review|reviews|vs|versus|which (one|is better)|recommend|options|look up|find out|outreach|businesses|contacts)\b/,
   files: /\b(files?|folders?|documents?|docs?|pdf|docx|downloads?|desktop|pictures|photos|images|read (the|this|my)|open (the|my)|save (it|this|to)|rename|move|copy|duplicate|organi[sz]e|sort|tidy|clean up|recycle bin|script|scripts|code|repo|workspace|txt|csv|json)\b/,
   create: /\bpdf\b|\b(make|create|write|draft|build|generate|design)\b.*\b(presentation|slides?|deck|powerpoint|pptx|word|document|docx|report|letter|cv|resume|essay|proposal|spreadsheet|excel|xlsx|budget|invoice|game|games|app|page|3d|stl|model|website|web ?site|site|landing page|shop|store|dashboard|portfolio|blog)\b|\b(presentation|slides|deck|spreadsheet|powerpoint|word document|excel sheet|website|web ?site|landing page|online (shop|store)|web ?app|3d game|2d game)\b/,
   pictures: /\b(pictures?|images?|photos?|logo|png|jpe?g|gif|crop|animate|animated|background|redesign|illustration|poster|banner|thumbnail|wallpaper|icon|edit (the|this|my) (pic|image|photo|logo))\b/,

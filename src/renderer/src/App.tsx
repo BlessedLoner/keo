@@ -19,6 +19,7 @@ import { TasksView } from './views/TasksView';
 import { VisionView } from './views/VisionView';
 import { StudioView } from './views/StudioView';
 import { BuildsView } from './views/BuildsView';
+import { OutreachView } from './views/OutreachView';
 import { CreativeGate, useCreativeAccess } from './components/CreativeLock';
 
 const NAV: Array<{ id: ViewId; label: string; icon: string; key: string }> = [
@@ -30,6 +31,7 @@ const NAV: Array<{ id: ViewId; label: string; icon: string; key: string }> = [
   { id: 'vision', label: 'Vision', icon: 'vision', key: '5' },
   { id: 'studio', label: 'Studio', icon: 'film', key: '9' },
   { id: 'builds', label: 'Builds', icon: 'rocket', key: '' },
+  { id: 'outreach', label: 'Outreach', icon: 'mail', key: '' },
   { id: 'capabilities', label: 'Access', icon: 'shield', key: '6' },
 ];
 
@@ -131,6 +133,7 @@ export function App() {
           </CreativeGate>
         )}
         {app.view === 'vision' && <VisionView />}
+        {app.view === 'outreach' && <OutreachView />}
         {app.view === 'capabilities' && <CapabilitiesView />}
         {app.view === 'studio' && (
           <CreativeGate area="Studio">

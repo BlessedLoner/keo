@@ -1318,6 +1318,30 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     'details:set': ({ details }) => s.myDetails.set(details),
     'details:pickFile': async () => ({ path: (await host.pickFiles?.())?.[0] ?? null }),
     'details:suggest': () => s.suggestMyDetails(),
+    'outreach:get': () => s.outreach.overview(),
+    'outreach:create': (i) => s.outreach.create(i),
+    'outreach:update': ({ id, patch }) => s.outreach.update(id, patch),
+    'outreach:remove': ({ id }) => (s.outreach.remove(id), { ok: true as const }),
+    'outreach:addList': ({ id, text }) => s.outreach.addList(id, text),
+    'outreach:pickList': async ({ id }) => {
+      const file = (await host.pickFiles?.())?.[0];
+      if (!file) return null;
+      if (!/\.(csv|txt|tsv)$/i.test(file)) throw new Error('Choose a .csv or .txt file with one contact per line.');
+      if (fs.statSync(file).size > 2_000_000) throw new Error('That file is too big for a contact list (over 2 MB).');
+      return s.outreach.addList(id, fs.readFileSync(file, 'utf8'));
+    },
+    'outreach:research': ({ id, count }) => s.outreach.research(id, count),
+    'outreach:removeContact': ({ id, contact }) => (s.outreach.removeContact(id, contact), { ok: true as const }),
+    'outreach:draft': ({ id }) => s.outreach.draft(id),
+    'outreach:editDraft': ({ id, contact, ...p }) => s.outreach.editDraft(id, contact, p),
+    'outreach:approve': ({ id, contacts }) => s.outreach.approve(id, contacts),
+    'outreach:unapprove': ({ id, contacts }) => (s.outreach.unapprove(id, contacts), { ok: true as const }),
+    'outreach:start': ({ id }) => s.outreach.start(id),
+    'outreach:pause': ({ id }) => (s.outreach.pause(id), { ok: true as const }),
+    'outreach:stop': ({ id }) => (s.outreach.stop(id), { ok: true as const }),
+    'outreach:checkReplies': async () => ({ found: await s.outreach.checkReplies() }),
+    'outreach:dncAdd': ({ emails }) => (s.outreach.addDoNotEmail(emails), { ok: true as const }),
+    'outreach:dncRemove': ({ email }) => (s.outreach.removeDoNotEmail(email), { ok: true as const }),
     'agents:list': () => s.agents.list(),
     'agents:shot': ({ id }) => s.agents.shot(id),
     'agents:takeOver': async ({ id }) => ({ ok: await s.agents.takeOver(id) }),

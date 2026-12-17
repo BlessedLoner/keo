@@ -15,6 +15,7 @@ export interface PushPayloads {
   'live:state': import('../shared/ipc').LiveView;
   'live:say': { text: string };
   'agents:changed': Record<string, never>;
+  'outreach:changed': Record<string, never>;
   'grants:changed': { grants: NavigationGrant[] };
   'livechat:changed': { sessions: LiveChatSession[] };
   'update:changed': UpdateDownload;

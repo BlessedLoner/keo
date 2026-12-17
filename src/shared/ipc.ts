@@ -508,6 +508,41 @@ export const invokeSchemas = {
   'details:set': z.object({ details: z.record(z.string(), z.unknown()) }).strict(),
   'details:pickFile': z.object({ which: z.enum(['cv', 'coverLetter']) }).strict(),
   'details:suggest': empty,
+  'outreach:get': empty,
+  'outreach:create': z.object({ name: z.string().max(80), audience: z.string().max(500), offer: z.string().max(1500) }).strict(),
+  'outreach:update': z
+    .object({
+      id: z.string().min(4).max(60),
+      patch: z
+        .object({
+          name: z.string().max(80).optional(),
+          audience: z.string().max(500).optional(),
+          offer: z.string().max(1500).optional(),
+          tone: z.string().max(120).optional(),
+          dailyLimit: z.number().int().min(1).max(100).optional(),
+          days: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+          startHour: z.number().int().min(0).max(23).optional(),
+          endHour: z.number().int().min(1).max(24).optional(),
+          followUpDays: z.number().int().min(0).max(30).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
+  'outreach:remove': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:addList': z.object({ id: z.string().min(4).max(60), text: z.string().max(200_000) }).strict(),
+  'outreach:pickList': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:research': z.object({ id: z.string().min(4).max(60), count: z.number().int().min(3).max(50) }).strict(),
+  'outreach:removeContact': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60) }).strict(),
+  'outreach:draft': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:editDraft': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), subject: z.string().max(200).optional(), body: z.string().max(4000).optional(), followBody: z.string().max(2000).optional() }).strict(),
+  'outreach:approve': z.object({ id: z.string().min(4).max(60), contacts: z.array(z.string().min(4).max(60)).max(500) }).strict(),
+  'outreach:unapprove': z.object({ id: z.string().min(4).max(60), contacts: z.array(z.string().min(4).max(60)).max(500) }).strict(),
+  'outreach:start': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:pause': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:stop': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:checkReplies': empty,
+  'outreach:dncAdd': z.object({ emails: z.array(z.string().max(254)).max(500) }).strict(),
+  'outreach:dncRemove': z.object({ email: z.string().max(254) }).strict(),
   'agents:list': empty,
   'agents:shot': z.object({ id: z.string().min(3).max(80) }).strict(),
   'agents:takeOver': z.object({ id: z.string().min(3).max(80) }).strict(),
@@ -928,6 +963,24 @@ export interface InvokeOutputs {
   'details:get': import('./myDetails').MyDetails;
   'details:set': import('./myDetails').MyDetails;
   'details:pickFile': { path: string | null };
+  'outreach:get': import('./outreach').OutreachOverview;
+  'outreach:create': import('./outreach').OutreachCampaign;
+  'outreach:update': import('./outreach').OutreachCampaign;
+  'outreach:remove': { ok: true };
+  'outreach:addList': { added: number; skipped: Array<{ email: string; why: string }> };
+  'outreach:pickList': { added: number; skipped: Array<{ email: string; why: string }> } | null;
+  'outreach:research': { jobId: string };
+  'outreach:removeContact': { ok: true };
+  'outreach:draft': { written: number; failed: number };
+  'outreach:editDraft': import('./outreach').OutreachContact;
+  'outreach:approve': { approved: number };
+  'outreach:unapprove': { ok: true };
+  'outreach:start': import('./outreach').OutreachCampaign;
+  'outreach:pause': { ok: true };
+  'outreach:stop': { ok: true };
+  'outreach:checkReplies': { found: number };
+  'outreach:dncAdd': { ok: true };
+  'outreach:dncRemove': { ok: true };
   'details:suggest': { suggestions: Array<{ field: string; label: string; value: string; from: string }>; note: string | null };
   'agents:list': AgentView[];
   'agents:shot': { jpeg: string; url: string; title: string } | null;
