@@ -217,7 +217,21 @@ export const PAGE_SCRIPT = String.raw`(function (docTag) {
     walk(start);
     flush();
     var act = deepActive();
-    return { url: location.href, title: document.title, lines: lines, items: items, truncated: truncated, focused: act && act !== document.body && ids.get(act) ? ids.get(act) : null };
+    return { url: location.href, title: document.title, lines: lines, items: items, truncated: truncated, focused: act && act !== document.body && ids.get(act) ? ids.get(act) : null, gate: gate() };
+  }
+  // A page only the user may get past: a CAPTCHA ("are you human?"), a one-time code, or signing in
+  // (a password field). Keo never does these; a helper stops and asks the user.
+  function gate() {
+    var d = document;
+    var widget = d.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], iframe[title*="captcha" i], iframe[src*="arkoselabs"], iframe[src*="funcaptcha"], .g-recaptcha, .h-captcha, .cf-turnstile, input[name*="captcha" i], img[src*="captcha" i]');
+    if (widget && visible(widget)) return 'captcha';
+    var body = String((d.body && d.body.innerText) || '').slice(0, 6000);
+    if (/verify (that )?you('| a)re (a )?human|are you a robot|i('| a)m not a robot|prove you('| a)re (a )?human|complete the security check|unusual traffic from your/i.test(body)) return 'captcha';
+    var otp = d.querySelector('input[autocomplete="one-time-code"]');
+    if ((otp && visible(otp)) || /enter (the |your )?(\d-digit |verification |security |one-time |sms |login )?code|we (just )?(sent|texted|emailed) (you )?(a|an|the) (\d-digit )?(code|verification)/i.test(body)) return 'code';
+    var pw = d.querySelectorAll('input[type="password"]');
+    for (var i = 0; i < pw.length; i++) if (visible(pw[i])) return 'sign_in';
+    return null;
   }
   function frameOffset(e) {
     var win = e.ownerDocument.defaultView, ox = 0, oy = 0;

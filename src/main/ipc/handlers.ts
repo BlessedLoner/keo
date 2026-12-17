@@ -1314,6 +1314,18 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       return s.liveMode.view();
     },
     'live:get': () => s.liveMode.view(),
+    'details:get': () => s.myDetails.get(),
+    'details:set': ({ details }) => s.myDetails.set(details),
+    'details:pickFile': async () => ({ path: (await host.pickFiles?.())?.[0] ?? null }),
+    'agents:list': () => s.agents.list(),
+    'agents:shot': ({ id }) => s.agents.shot(id),
+    'agents:takeOver': async ({ id }) => ({ ok: await s.agents.takeOver(id) }),
+    'agents:handBack': async ({ id }) => ({ ok: await s.agents.handBack(id) }),
+    'agents:stop': ({ id }) => ({ ok: s.agents.stop(id) }),
+    'agents:start': ({ task, title }) => {
+      const job = s.agents.start(task, title, s.helpersConversation());
+      return { id: job.id, state: job.state };
+    },
     'live:audio': ({ pcm }) => {
       s.liveMode.audio(pcm);
       return { ok: true as const };

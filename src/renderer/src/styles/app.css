@@ -697,3 +697,12 @@ details.tech code { display: block; white-space: pre-wrap; word-break: break-wor
 .live-banner .live-heard { flex: 1 1 220px; min-width: 0; color: var(--text, #f4f4f2); }
 .live-banner .live-last { flex: 1 1 100%; color: var(--muted, #9a9ca4); font-size: 12px; }
 .live-banner .live-queue { color: var(--muted, #9a9ca4); font-size: 12px; white-space: nowrap; }
+
+/* Keo Agents: helpers with their own browser window, shown live. */
+.agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.agent-card.needs { border-color: var(--warn, #d9a400); }
+.agent-shot-btn { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.agent-shot { display: block; width: 100%; aspect-ratio: 1280 / 860; object-fit: cover; object-position: top; border-radius: 8px; border: 1px solid var(--border, rgba(255,255,255,.1)); background: rgba(0,0,0,.25); }
+.agent-shot.big { aspect-ratio: auto; max-height: 70vh; object-fit: contain; }
+.agent-shot.empty { display: grid; place-items: center; font-size: 12px; opacity: .6; }
+.agent-result { margin-top: 6px; white-space: pre-wrap; opacity: .85; max-height: 160px; overflow: auto; }

@@ -254,7 +254,7 @@ export interface MessageMeta {
 export interface BackgroundJob {
   id: string;
   title: string;
-  kind: 'research' | 'video' | 'reading' | 'other';
+  kind: 'research' | 'video' | 'reading' | 'other' | 'agent';
   /** The conversation that asked for it (where the report goes). */
   parentConversationId: string;
   /** The job's own hidden conversation. */

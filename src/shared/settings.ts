@@ -145,6 +145,8 @@ export const SettingsSchema = z
         approvalWaitSeconds: z.number().int().min(10).max(1800).default(300),
         /** Background jobs that may run at once (more wait in a queue). */
         maxBackgroundJobs: z.number().int().min(1).max(6).default(3),
+        /** Keo Agents (helpers with their own browser window) that may work at once. */
+        maxHelpers: z.number().int().min(1).max(6).default(3),
       })
       .strict()
       .prefault({}),

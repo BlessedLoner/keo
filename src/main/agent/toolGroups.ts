@@ -37,7 +37,8 @@ export function groupOf(toolName: string): ToolGroup {
     case 'research':
       return op === 'send_whatsapp' ? 'whatsapp' : 'research';
     case 'agents':
-      return 'research';
+      // Keo Agents (helpers in their own browser window) go with the website tools they use.
+      return op === 'start' ? 'webapps' : 'research';
     case 'files':
       return op === 'search' ? 'core' : op === 'look_at_pictures' ? 'pictures' : 'files';
     case 'create':
@@ -85,7 +86,7 @@ export const GROUP_LABEL: Record<(typeof TOOL_GROUPS)[number], string> = {
   whatsapp: 'WhatsApp chats, messages, files, live chats',
   email: 'read, search, draft, send and reply to email',
   calendar: 'Google Calendar events and free time',
-  webapps: "work inside websites in Keo's browser window (forms, uploads, Google Docs/Slides, marketplaces)",
+  webapps: "work inside websites in Keo's browser window (forms, uploads, Google Docs/Slides, marketplaces); Keo Agents: helpers that apply for jobs, sign up and fill forms in the background",
   research: 'deeper research with sub-agents, product comparisons, saving results',
   files: 'read, open, show, write files; make folders, rename, copy, move, duplicate, sort and delete files (files__manage, with undo); project workspace files and scripts',
   create: 'make Word, PowerPoint, Excel and PDF files; build websites (with backend and database), web apps, 2D/3D games and motion sites; 3D models',
@@ -107,7 +108,7 @@ const TRIGGERS: Record<(typeof TOOL_GROUPS)[number], RegExp> = {
   whatsapp: /\b(whatsapp|whats app|message|messages|text (him|her|them|my)|chat with|reply to|dm|contact|send (it|this|that|a message) to|tell (him|her|them|my))\b/,
   email: /\b(e-?mails?|mail|inbox|gmail|outlook|yahoo|newsletter|unread|reply to|forward|cc|bcc|attachment)\b|@\w+\.\w+/,
   calendar: /\b(calendar|meeting|meet|schedule|appointment|book|booking|event|events|availability|free time|busy|tomorrow at|next week|invite)\b/,
-  webapps: /\b(website|web ?site|site|web ?app|google (docs?|slides|sheets|forms)|ebay|amazon|jumia|etsy|form|forms|log ?in|sign ?in|upload|browser|tab|tabs|online|listing|post on|checkout|portal)\b/,
+  webapps: /\b(website|web ?site|site|web ?app|google (docs?|slides|sheets|forms)|ebay|amazon|jumia|etsy|form|forms|log ?in|sign ?in|upload|browser|tab|tabs|online|listing|post on|checkout|portal|apply|applying|application|applications|jobs?|sign (me )?up|register|helpers?|keo agents?)\b/,
   research: /\b(research|compare|comparison|best|cheapest|price|prices|deal|deals|buy|review|reviews|vs|versus|which (one|is better)|recommend|options|look up|find out)\b/,
   files: /\b(files?|folders?|documents?|docs?|pdf|docx|downloads?|desktop|pictures|photos|images|read (the|this|my)|open (the|my)|save (it|this|to)|rename|move|copy|duplicate|organi[sz]e|sort|tidy|clean up|recycle bin|script|scripts|code|repo|workspace|txt|csv|json)\b/,
   create: /\bpdf\b|\b(make|create|write|draft|build|generate|design)\b.*\b(presentation|slides?|deck|powerpoint|pptx|word|document|docx|report|letter|cv|resume|essay|proposal|spreadsheet|excel|xlsx|budget|invoice|game|games|app|page|3d|stl|model|website|web ?site|site|landing page|shop|store|dashboard|portfolio|blog)\b|\b(presentation|slides|deck|spreadsheet|powerpoint|word document|excel sheet|website|web ?site|landing page|online (shop|store)|web ?app|3d game|2d game)\b/,

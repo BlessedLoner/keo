@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
@@ -36,7 +37,11 @@ export interface WebSnapshot {
   focused: string | null;
   truncated: boolean;
   dialog: string | null;
+  /** A page only the user may get past (CAPTCHA, one-time code, signing in), or null. */
+  gate: WebGate;
 }
+
+export type WebGate = 'captcha' | 'code' | 'sign_in' | null;
 
 export interface BrowserChoice {
   exe: string;
@@ -91,7 +96,11 @@ export function launchArgs(profileDir: string, headless: boolean): string[] {
     '--disable-sync',
     '--disable-background-networking',
     '--disable-breakpad',
-    ...(headless ? ['--headless=new', '--window-size=1280,900'] : []),
+    // Keo Agents' windows sit off the screen: Windows would call them hidden and stop drawing them,
+    // so the live picture would freeze. These keep every window drawing.
+    ...(headless
+      ? ['--headless=new', '--window-size=1280,900']
+      : ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion', '--hide-crash-restore-bubble']),
     'about:blank',
   ];
 }
@@ -148,8 +157,32 @@ export class KeoBrowser {
   private starting: Promise<void> | null = null;
   private readonly pages = new Map<string, Page>();
   private readonly byTag = new Map<string, Page>();
-  private current: string | null = null;
+  private mainCurrent: string | null = null;
+  /**
+   * Keo Agents: each helper works in its own window of this browser (one "lane" each), so helpers
+   * share the user's sign-ins but never each other's pages. Inside a lane, "the current tab" is the
+   * lane's own; outside, lanes' windows are left out.
+   */
+  private readonly lanes = new Map<string, { tab: string | null; pages: Set<string>; shown?: boolean }>();
+  private readonly laneNow = new AsyncLocalStorage<string>();
+  private get current(): string | null {
+    const lane = this.laneNow.getStore();
+    return lane ? (this.lanes.get(lane)?.tab ?? null) : this.mainCurrent;
+  }
+  private set current(v: string | null) {
+    const lane = this.laneNow.getStore();
+    if (!lane) {
+      this.mainCurrent = v;
+      return;
+    }
+    const l = this.lanes.get(lane) ?? { tab: null, pages: new Set<string>() };
+    l.tab = v;
+    if (v) l.pages.add(v);
+    this.lanes.set(lane, l);
+  }
   private docs = 0;
+  /** The browser's first window was moved off the screen (it was started for a helper). */
+  private mainHidden = false;
   private label = '';
   /** Newly opened tabs, so an action can report (and move to) a tab it opened. */
   private opened: string[] = [];
@@ -270,7 +303,7 @@ export class KeoBrowser {
       const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
       this.addPage(targetId, 'about:blank', '', null);
     }
-    this.current = [...this.pages.keys()][0] ?? null;
+    this.mainCurrent = [...this.pages.keys()][0] ?? null;
     this.opened = [];
     this.o.log?.('web.browser_started', { browser: pick.label, headless: this.isHeadless() });
   }
@@ -280,7 +313,12 @@ export class KeoBrowser {
     this.proc = null;
     this.pages.clear();
     this.byTag.clear();
-    this.current = null;
+    this.mainCurrent = null;
+    this.mainHidden = false;
+    for (const l of this.lanes.values()) {
+      l.tab = null;
+      l.pages.clear();
+    }
     this.chooser = null;
   }
 
@@ -321,6 +359,8 @@ export class KeoBrowser {
     if (method === 'Target.targetCreated' && info?.type === 'page') {
       this.addPage(info.targetId, info.url, info.title, info.openerId ?? null);
       this.opened.push(info.targetId);
+      // A page a helper's page opened (a pop-up, a new tab) belongs to that helper.
+      if (info.openerId) for (const l of this.lanes.values()) if (l.pages.has(info.openerId)) l.pages.add(info.targetId);
     } else if (method === 'Target.targetInfoChanged' && info?.type === 'page') {
       const p = this.pages.get(info.targetId);
       if (p) Object.assign(p, { url: info.url, title: info.title });
@@ -329,7 +369,11 @@ export class KeoBrowser {
       if (p) {
         this.byTag.delete(p.docTag);
         this.pages.delete(p.targetId);
-        if (this.current === p.targetId) this.current = [...this.pages.keys()].pop() ?? null;
+        for (const l of this.lanes.values()) {
+          l.pages.delete(p.targetId);
+          if (l.tab === p.targetId) l.tab = [...l.pages].pop() ?? null;
+        }
+        if (this.mainCurrent === p.targetId) this.mainCurrent = [...this.pages.keys()].filter((t) => !this.inAnyLane(t)).pop() ?? null;
       }
     } else if (sessionId) {
       const p = [...this.pages.values()].find((x) => x.sessionId === sessionId);
@@ -455,13 +499,17 @@ export class KeoBrowser {
       const p = this.pages.get(t.targetId);
       if (p) Object.assign(p, { url: t.url, title: t.title });
     }
-    return [...this.pages.values()].map((p) => ({ tab: p.targetId, url: p.url, title: p.title, current: p.targetId === this.current }));
+    const lane = this.laneNow.getStore();
+    const mine = (t: string) => (lane ? !!this.lanes.get(lane)?.pages.has(t) : !this.inAnyLane(t));
+    return [...this.pages.values()].filter((p) => mine(p.targetId)).map((p) => ({ tab: p.targetId, url: p.url, title: p.title, current: p.targetId === this.current }));
   }
 
   async switchTab(tab: string): Promise<WebTab> {
     const p = await this.page(tab);
+    const lane = this.laneNow.getStore();
+    if (lane && !this.lanes.get(lane)?.pages.has(p.targetId)) throw new WebError('no_tab', 'That tab is not one of this helper’s. Call web__tabs to see its tabs.');
     this.current = p.targetId;
-    await this.cdp!.send('Page.bringToFront', {}, p.sessionId!);
+    if (!lane) await this.cdp!.send('Page.bringToFront', {}, p.sessionId!);
     return { tab: p.targetId, url: p.url, title: p.title, current: true };
   }
 
@@ -475,16 +523,36 @@ export class KeoBrowser {
   }
 
   async open(url: string, newTab: boolean): Promise<{ tab: string; url: string; title: string; status: 'loaded' | 'still_loading' }> {
+    const wasRunning = this.running();
     const cdp = await this.ensure();
     let p: Page;
-    if (newTab) {
-      const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
+    const lane = this.laneNow.getStore();
+    // Started for a helper: the browser's own first (empty) window would sit on the user's screen —
+    // it goes off the screen until Keo's chat opens a page in it.
+    if (lane && !wasRunning && this.mainCurrent) {
+      await this.placeWindow(this.mainCurrent, false).catch(() => undefined);
+      this.mainHidden = true;
+    }
+    if (!lane && this.mainHidden && this.mainCurrent) {
+      this.mainHidden = false;
+      await this.placeWindow(this.mainCurrent, true).catch(() => undefined);
+    }
+    if (lane && !this.current) {
+      // A helper's first page: a window of its own, placed off the screen.
+      const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', newWindow: true, background: true });
       p = this.addPage(targetId, 'about:blank', '', null);
       this.opened = this.opened.filter((t) => t !== targetId);
+      this.current = targetId;
+      await this.placeWindow(targetId, false).catch(() => undefined);
+    } else if (newTab) {
+      const { targetId } = await cdp.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', ...(lane ? { newWindow: true, background: true } : {}) });
+      p = this.addPage(targetId, 'about:blank', '', null);
+      this.opened = this.opened.filter((t) => t !== targetId);
+      if (lane) await this.placeWindow(targetId, this.lanes.get(lane)?.shown ?? false).catch(() => undefined);
     } else p = await this.page();
     const sid = await this.attach(p);
     this.current = p.targetId;
-    if (!this.isHeadless()) await cdp.send('Page.bringToFront', {}, sid).catch(() => undefined);
+    if (!this.isHeadless() && !lane) await cdp.send('Page.bringToFront', {}, sid).catch(() => undefined);
     const r = await cdp.send<{ errorText?: string }>('Page.navigate', { url }, sid);
     if (r.errorText) throw new WebError('navigation_failed', `The page could not be opened (${r.errorText}).`, 'yes');
     const until = Date.now() + 20000;
@@ -505,13 +573,13 @@ export class KeoBrowser {
   async read(o: { mode: 'all' | 'interactive' | 'text'; maxChars: number; maxElements: number; within?: string }): Promise<WebSnapshot> {
     const p = o.within ? this.pageForRef(o.within) : await this.page();
     await this.attach(p);
-    if (p.dialog) return { tab: p.targetId, url: p.url, title: p.title, text: '', elements: 0, focused: null, truncated: false, dialog: p.dialog };
-    const s = await this.call<{ error?: string; url: string; title: string; lines: string[]; items: WebElement[]; truncated: boolean; focused: string | null }>(p, 'snapshot', [o]);
+    if (p.dialog) return { tab: p.targetId, url: p.url, title: p.title, text: '', elements: 0, focused: null, truncated: false, dialog: p.dialog, gate: null };
+    const s = await this.call<{ error?: string; url: string; title: string; lines: string[]; items: WebElement[]; truncated: boolean; focused: string | null; gate?: WebGate }>(p, 'snapshot', [o]);
     if (s.error) throw new WebError('stale_ref', `${o.within} is no longer on the page. Read the whole page again.`);
     for (const it of s.items) p.items.set(it.ref, it);
     p.url = s.url;
     p.title = s.title;
-    return { tab: p.targetId, url: s.url, title: s.title, text: s.lines.join('\n'), elements: s.items.length, focused: s.focused, truncated: s.truncated, dialog: null };
+    return { tab: p.targetId, url: s.url, title: s.title, text: s.lines.join('\n'), elements: s.items.length, focused: s.focused, truncated: s.truncated, dialog: null, gate: s.gate ?? null };
   }
 
   /** The element now, checked against what the last read said (same role and name). */
@@ -788,7 +856,82 @@ export class KeoBrowser {
     await this.cdp!.send('Input.insertText', { text }, p.sessionId!);
   }
 
-    async screenshot(): Promise<{ png: Buffer; url: string; title: string }> {
+    private inAnyLane(tab: string): boolean {
+    for (const l of this.lanes.values()) if (l.pages.has(tab)) return true;
+    return false;
+  }
+
+  /** Runs a helper's browser work in its own lane (its own window and current tab). */
+  inLane<T>(lane: string, fn: () => Promise<T>): Promise<T> {
+    if (!this.lanes.has(lane)) this.lanes.set(lane, { tab: null, pages: new Set() });
+    return this.laneNow.run(lane, fn);
+  }
+
+  /** What a helper's window shows now: a small picture (JPEG), with its address; null before its first page. */
+  async laneShot(lane: string, quality = 55): Promise<{ jpeg: Buffer; url: string; title: string } | null> {
+    const tab = this.lanes.get(lane)?.tab;
+    const p = tab && this.running() ? this.pages.get(tab) : undefined;
+    if (!p) return null;
+    await this.attach(p);
+    const { data } = await withTimeout(this.cdp!.send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality }, p.sessionId!), 8000, 'page_busy');
+    return { jpeg: Buffer.from(data, 'base64'), url: p.url, title: p.title };
+  }
+
+  /** The page a lane is on (for the Agents panel), without a picture. */
+  laneInfo(lane: string): { url: string; title: string } | null {
+    const tab = this.lanes.get(lane)?.tab;
+    const p = tab ? this.pages.get(tab) : undefined;
+    return p ? { url: p.url, title: p.title } : null;
+  }
+
+  /** Which lane (helper) a tab belongs to, or null. */
+  laneOfTab(tab: string): string | null {
+    for (const [k, l] of this.lanes) if (l.pages.has(tab)) return k;
+    return null;
+  }
+
+  /** The tab an element ref is on (refs are tied to one tab's document), or null. */
+  tabOfRef(ref: string): string | null {
+    const tag = /^(p\d+)e\d+$/.exec(ref)?.[1];
+    return (tag ? this.byTag.get(tag)?.targetId : undefined) ?? null;
+  }
+
+  /**
+   * Take over / hand back: a helper's window comes onto the screen, in front, for the user to work
+   * in — or goes back off the screen, where the helper carries on.
+   */
+  async showLane(lane: string, shown: boolean): Promise<boolean> {
+    const l = this.lanes.get(lane);
+    if (!l || !this.running()) return false;
+    l.shown = shown;
+    for (const t of l.pages) await this.placeWindow(t, shown).catch(() => undefined);
+    if (shown && l.tab) {
+      const p = this.pages.get(l.tab);
+      if (p) {
+        await this.attach(p);
+        await this.cdp!.send('Page.bringToFront', {}, p.sessionId!).catch(() => undefined);
+      }
+    }
+    return true;
+  }
+
+  /** Closes a helper's windows (it finished or was stopped). */
+  async closeLane(lane: string): Promise<void> {
+    const l = this.lanes.get(lane);
+    this.lanes.delete(lane);
+    if (!l || !this.running()) return;
+    for (const t of l.pages) await this.cdp!.send('Target.closeTarget', { targetId: t }).catch(() => undefined);
+  }
+
+  private async placeWindow(targetId: string, shown: boolean): Promise<void> {
+    if (this.isHeadless()) return;
+    const cdp = this.need();
+    const { windowId } = await cdp.send<{ windowId: number }>('Browser.getWindowForTarget', { targetId });
+    await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+    await cdp.send('Browser.setWindowBounds', { windowId, bounds: shown ? { left: 80, top: 40, width: 1280, height: 860 } : { left: -4000, top: 0, width: 1280, height: 860 } });
+  }
+
+  async screenshot(): Promise<{ png: Buffer; url: string; title: string }> {
     const p = await this.page();
     const { data } = await this.cdp!.send<{ data: string }>('Page.captureScreenshot', { format: 'png' }, p.sessionId!);
     return { png: Buffer.from(data, 'base64'), url: p.url, title: p.title };

@@ -206,14 +206,14 @@ export class BackgroundJobs {
   /** Briefs of jobs that have not started yet (kept in memory; a restart interrupts queued jobs anyway). */
   private readonly briefs = new Map<string, string>();
 
-  private running(): number {
-    return this.jobs.filter((j) => j.state === 'running').length;
-  }
-
   private pump(): void {
     const plan = this.d.planJobs?.();
     const max = Math.min(this.d.getSettings().agent.maxBackgroundJobs, plan !== undefined && plan > 0 ? plan : Infinity);
-    for (let next = this.jobs.find((j) => j.state === 'queued'); next && this.running() < max && !this.closing; next = this.jobs.find((j) => j.state === 'queued')) {
+    // Keo Agents (helpers) have their own limit: each holds a browser window, heavy on a small computer.
+    const helpers = this.d.getSettings().agent.maxHelpers ?? 3;
+    const runningOf = (agent: boolean) => this.jobs.filter((j) => j.state === 'running' && (j.kind === 'agent') === agent).length;
+    const can = (j: BackgroundJob) => (j.kind === 'agent' ? runningOf(true) < helpers : runningOf(false) < max);
+    for (let next = this.jobs.find((j) => j.state === 'queued' && can(j)); next && !this.closing; next = this.jobs.find((j) => j.state === 'queued' && can(j))) {
       this.run(next);
     }
   }

@@ -14,6 +14,7 @@ export interface PushPayloads {
   'presence:command': PresenceCommand;
   'live:state': import('../shared/ipc').LiveView;
   'live:say': { text: string };
+  'agents:changed': Record<string, never>;
   'grants:changed': { grants: NavigationGrant[] };
   'livechat:changed': { sessions: LiveChatSession[] };
   'update:changed': UpdateDownload;

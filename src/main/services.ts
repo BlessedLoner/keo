@@ -1,3 +1,6 @@
+import { Agents } from './agents/agents';
+import { MyDetailsStore } from './agents/myDetails';
+import { agentCapabilities } from './capabilities/agentTools';
 import type { KnownFolders } from './agent/knownFolders';
 import { CreativeTrial, isCreativeCapability } from './cloud/creativeTrial';
 import { EditDnaService } from './studio/editDna';
@@ -1010,6 +1013,15 @@ export class Services {
       headless: d.webBrowser?.headless,
       log: (event, detail) => this.log.info(event, detail),
     });
+    this.myDetails = new MyDetailsStore(path.join(d.profile.userData, 'my-details.json'));
+    this.agents = new Agents({
+      browser: this.webBrowser,
+      details: this.myDetails,
+      jobs: { list: () => this.jobs.list(), start: (i) => this.jobs.start(i), cancel: (id) => this.jobs.cancel(id) },
+      changed: () => this.push('agents:changed', {}),
+      asking: (c) => this.tasks.list(60).some((t) => t.conversationId === c && t.steps.some((s) => s.state === 'awaiting_authorization')),
+      notify: (title, body) => this.ui.notify(title, body),
+    });
     this.calendar = new GoogleCalendar(this.googleAuth, () => getSettings().calendar.calendarId, { ...(d.googleFetch ? { fetch: d.googleFetch } : {}), ...(d.calendarApi ? { base: d.calendarApi } : {}) });
     this.builds = new BuildProjects({
       root: () => path.join(this.keoOutputRoot(d), 'Builds'),
@@ -1160,8 +1172,10 @@ export class Services {
         visionBlocked: () => this.visionBlocked('the page'),
         look: (png, question, signal) => this.lookAtPage(png, question, signal),
         saveShot: (png, meta) => this.visuals.saveShot(png, meta),
-        fileRefused: (p) => (!this.fileSearch.allowed(p) ? 'That file is outside the folders Keo may use (Settings → Files).' : looksSecret(p) ? 'That file usually holds passwords or keys; Keo does not upload it.' : null),
+        fileRefused: (p) => (!this.fileSearch.allowed(p) && !this.isDetailsFile(p) ? 'That file is outside the folders Keo may use (Settings → Files).' : looksSecret(p) ? 'That file usually holds passwords or keys; Keo does not upload it.' : null),
+        lanes: this.agents,
       }),
+      ...agentCapabilities({ agents: () => this.agents, details: this.myDetails, webOn: () => getSettings().webApps.enabled, inJob: (c) => this.jobs.isJobConversation(c) }),
       ...emailCapabilities({ email: this.email, smtpHost: () => getSettings().email.smtpHost, fileAllowed: (p) => this.fileSearch.allowed(p) }),
       ...connectedAppCapabilities({ ...this.connected, unavailable: (app) => this.connectedUnavailable(app) }),
       ...phoneCapabilities({
@@ -1338,10 +1352,14 @@ export class Services {
     // A scheduled routine's consequential actions always ask the user when it runs: no grant or approval level pre-approves them.
     const routineGuard = (capabilityId: string, conversationId: string | null) => !!conversationId && this.jobs.isRoutineConversation(conversationId) && (this.registry.get(capabilityId)?.consequential ?? true);
     this.tasks.grantMatcher = (step) => (routineGuard(step.capabilityId, this.tasks.get(step.taskId)?.conversationId ?? null) ? null : this.grants.match(step));
+    // A Keo Agent (helper) never submits, sends, applies, signs up or pays without the user's yes —
+    // not even in Hands-free: it works unwatched, on sites the user may never have seen.
+    const helperGuard = (tier: string, conversationId: string | null) => (tier === 'always_ask' || tier === 'critical') && !!conversationId && this.jobs.list().some((j) => j.kind === 'agent' && j.conversationId === conversationId);
     this.tasks.policyMatcher = (step, task) => {
       if (routineGuard(step.capabilityId, task.conversationId)) return null;
       const level = getSettings().autonomy.level;
       const tier = step.preview.autoTier ?? 'important';
+      if (helperGuard(tier, task.conversationId)) return null;
       // Full control: Keo works the computer freely in a conversation with the user — looking,
       // clicking, typing, opening apps. Anything that sends, pays, deletes or posts still asks.
       if (getSettings().permissions.fullControl && task.conversationId && (tier === 'routine' || tier === 'important') && FULL_CONTROL_FREE.test(step.capabilityId)) return 'hands_free';
@@ -1669,7 +1687,21 @@ export class Services {
   private agentExtra: (conversationId?: string) => string = () => '';
 
   /** A background job ended: its report is in the conversation; tell the user now. */
+  /** Where helpers started from the Agents panel report back (a conversation of its own). */
+  helpersConversation(): string {
+    const c = this.conversations.list().find((x) => x.title === 'Keo Agents') ?? this.conversations.create('Keo Agents');
+    return c.id;
+  }
+
+  /** The CV or cover letter the user chose in My details (a helper may upload it). */
+  private isDetailsFile(p: string): boolean {
+    const d = this.myDetails.get();
+    const n = (x: string) => path.resolve(x).toLowerCase();
+    return !!p && [d.cvFile, d.coverLetterFile].some((f) => f && n(f) === n(p));
+  }
+
   private jobFinished(job: BackgroundJob, report: Message | null): void {
+    if (job.kind === 'agent') this.agents.ended(job.id);
     this.push('conversations:changed', { conversationId: job.parentConversationId });
     const prefs = this.settings.get().notifications;
     const ok = job.state === 'completed';
@@ -4655,6 +4687,8 @@ export class Services {
   readonly fileIndex: IndexBackend | null;
   /** Keo's own browser window for working inside websites (Settings → Web). */
   readonly webBrowser: KeoBrowser;
+  readonly myDetails: MyDetailsStore;
+  readonly agents: Agents;
 
   readonly photoStore: PhotoStore;
   /** Describing the user's pictures in the background (Settings → Files). */

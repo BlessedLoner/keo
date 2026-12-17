@@ -12,9 +12,10 @@ import { useApp } from '../state/AppState';
 import { EmailCalendarSettings } from './EmailCalendarSettings';
 import { ConnectedApps } from './ConnectedApps';
 import { PhoneSettings } from './PhoneSettings';
+import { MyDetailsSettings } from './MyDetailsSettings';
 import { StudioCredits, useStudioAi } from '../studio/StudioCredits';
 
-type Section = 'providers' | 'phone' | 'web' | 'email' | 'apps' | 'files' | 'voice' | 'autonomy' | 'agent' | 'video' | 'appearance' | 'data' | 'help';
+type Section = 'providers' | 'details' | 'phone' | 'web' | 'email' | 'apps' | 'files' | 'voice' | 'autonomy' | 'agent' | 'video' | 'appearance' | 'data' | 'help';
 
 export function SettingsView() {
   const app = useApp();
@@ -62,6 +63,8 @@ export function SettingsView() {
           <EmailCalendarSettings s={s} patch={patch} />
         ) : section === 'apps' ? (
           <ConnectedApps />
+        ) : section === 'details' ? (
+          <MyDetailsSettings s={s} patch={patch} />
         ) : section === 'phone' ? (
           <PhoneSettings s={s} patch={patch} />
         ) : section === 'files' ? (
@@ -95,7 +98,7 @@ export function SettingsView() {
 
 /** The Settings menu, grouped the way people look for things. */
 const SETTINGS_GROUPS: Array<{ title: string; items: Array<[Section, string, string]> }> = [
-  { title: 'Account', items: [['providers', 'Account & AI', 'user']] },
+  { title: 'Account', items: [['providers', 'Account & AI', 'user'], ['details', 'My details', 'file']] },
   {
     title: 'Keo',
     items: [

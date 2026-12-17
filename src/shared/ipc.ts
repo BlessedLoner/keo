@@ -503,6 +503,16 @@ export const invokeSchemas = {
   'live:start': z.object({ language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default('en') }).strict(),
   'live:stop': empty,
   'live:get': empty,
+  'details:get': empty,
+  /** The whole of My details (the Settings page sends it all). */
+  'details:set': z.object({ details: z.record(z.string(), z.unknown()) }).strict(),
+  'details:pickFile': z.object({ which: z.enum(['cv', 'coverLetter']) }).strict(),
+  'agents:list': empty,
+  'agents:shot': z.object({ id: z.string().min(3).max(80) }).strict(),
+  'agents:takeOver': z.object({ id: z.string().min(3).max(80) }).strict(),
+  'agents:handBack': z.object({ id: z.string().min(3).max(80) }).strict(),
+  'agents:stop': z.object({ id: z.string().min(3).max(80) }).strict(),
+  'agents:start': z.object({ task: z.string().trim().min(10).max(4000), title: z.string().trim().min(3).max(80) }).strict(),
   /** 100 ms of microphone audio (16 kHz, 16-bit mono PCM). */
   'live:audio': z.object({ pcm: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= 64 * 1024, 'pcm size') }).strict(),
   /** Keo's voice started or stopped playing (so the user can talk over it). */
@@ -914,6 +924,15 @@ export interface InvokeOutputs {
   'live:start': LiveView;
   'live:stop': LiveView;
   'live:get': LiveView;
+  'details:get': import('./myDetails').MyDetails;
+  'details:set': import('./myDetails').MyDetails;
+  'details:pickFile': { path: string | null };
+  'agents:list': AgentView[];
+  'agents:shot': { jpeg: string; url: string; title: string } | null;
+  'agents:takeOver': { ok: boolean };
+  'agents:handBack': { ok: boolean };
+  'agents:stop': { ok: boolean };
+  'agents:start': { id: string; state: string };
   'live:audio': { ok: true };
   'live:speaking': { ok: true };
   'voice:liveBench': { text: string; provider: string; firstWordsMs: number | null; lastWordsAfterEndMs: number | null; seconds: number; error?: string };
@@ -1079,6 +1098,21 @@ export interface StudioIssue {
 }
 
 /** Live mode, as the app shows it. */
+/** One Keo Agent (a helper) for the Agents panel. */
+export interface AgentView {
+  id: string;
+  title: string;
+  state: import('./domain').BackgroundJob['state'];
+  status: string;
+  site: string | null;
+  takenOver: boolean;
+  /** One of its steps waits for the user's yes (submit, send, sign up…). */
+  asking: boolean;
+  needsYou: { kind: 'captcha' | 'code' | 'sign_in'; site: string } | null;
+  startedAt: string | null;
+  result: string | null;
+}
+
 export interface LiveView {
   active: boolean;
   state: 'off' | 'starting' | 'listening' | 'working' | 'waiting_yes' | 'paused';

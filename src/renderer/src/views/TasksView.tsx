@@ -7,6 +7,7 @@ import { Icon } from '../components/Icon';
 import { invoke } from '../lib/api';
 import { useInvoke } from '../lib/hooks';
 import { NewRoutine } from '../components/NewRoutine';
+import { AgentsPanel } from './AgentsPanel';
 
 /** Active navigation permissions, with revoke controls. */
 function GrantsBanner() {
@@ -220,7 +221,8 @@ function HelperBoardList() {
 /** Long requests Keo works on in the background; their reports go to the conversation that asked. */
 function BackgroundJobs() {
   const q = useInvoke('jobs:list', {}, { refreshOn: ['jobs:changed'], pollMs: 15000 });
-  const list = q.data ?? [];
+  // Helpers (Keo Agents) have their own panel above.
+  const list = (q.data ?? []).filter((j) => j.kind !== 'agent');
   const active = list.filter((j) => j.state === 'running' || j.state === 'queued' || j.state === 'paused');
   const recent = list.filter((j) => j.state !== 'running' && j.state !== 'queued' && j.finishedAt && Date.now() - Date.parse(j.finishedAt) < 2 * 3600_000).slice(0, 3);
   if (!active.length && !recent.length) return null;
@@ -336,6 +338,7 @@ export function TasksView() {
       </ViewHeader>
       <div className="view-body">
         <ErrorBanner error={app.tasks.error} onRetry={() => void app.tasks.refresh()} />
+        <AgentsPanel />
         <BackgroundJobs />
         <Scheduled />
         <LiveChats />
