@@ -40,7 +40,12 @@ const RECORDING: RecordingOptions = {
 
 type Mode = 'idle' | 'listening' | 'hearing' | 'thinking' | 'speaking';
 
-export function Voice({ conversationId, onClose, onConversation }: { conversationId: string | null; onClose: () => void; onConversation: (id: string) => void }) {
+/** Saying one of these on a call ends it. */
+const HANG_UP = /^\W*(hang up|end (the )?call|stop the call|bye( bye)?( keo)?|goodbye( keo)?)\W*$/i;
+
+/** `call`: a call with Keo (from the Call tab): hands-free, it starts listening at once, keeps listening
+ *  through short silences, shows how long the call has lasted, and ends with End call or “hang up”. */
+export function Voice({ conversationId, onClose, onConversation, call = false }: { conversationId: string | null; onClose: () => void; onConversation: (id: string) => void; call?: boolean }) {
   const { chat } = useKeo();
   const inset = useSafeAreaInsets();
   const recorder = useAudioRecorder(RECORDING);
@@ -58,6 +63,20 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
   const alive = useRef(true);
   const level = useRef(new Animated.Value(0)).current;
   const pulse = useRef(new Animated.Value(0)).current;
+  /** Silent turns in a row on a call (it stops listening after a few, until you tap). */
+  const quiet = useRef(0);
+  const [startedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!call) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [call]);
+  // A call starts listening as soon as it opens.
+  useEffect(() => {
+    if (call) void listen().catch((e) => setError(String(e?.message ?? e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     alive.current = true;
@@ -110,10 +129,13 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
     await recorder.stop();
     const uri = recorder.uri;
     if (nothing || !uri) {
+      // On a call, a pause is not the end: Keo keeps listening (a few times), like a person would.
+      if (call && nothing && alive.current && ++quiet.current < 4) return void listen().catch((e) => setError(String(e?.message ?? e)));
       setMode('idle');
-      if (nothing) setError('I didn’t hear anything. Tap to try again.');
+      if (nothing) setError(call ? 'Still there? Tap to talk.' : 'I didn’t hear anything. Tap to try again.');
       return;
     }
+    quiet.current = 0;
     try {
       const file = new File(uri);
       const b64 = await file.base64();
@@ -124,6 +146,7 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
         setMode('idle');
         return setError('I didn’t catch that. Tap and try again.');
       }
+      if (call && HANG_UP.test(text)) return onClose();
       setSaid(text);
       setAnswer('');
       setMode('thinking');
@@ -192,13 +215,22 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
     <Modal animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <View style={[styles.wrap, { paddingTop: inset.top + space.lg, paddingBottom: inset.bottom + space.xl }]}>
         <View style={styles.top}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
-            <Switch value={handsFree} onValueChange={setHandsFree} disabled={mode !== 'idle'} trackColor={{ true: '#e8e9ec', false: color.glass3 }} thumbColor={handsFree ? color.onChrome : color.text2} />
-            <Text style={type.small}>Hands-free</Text>
-          </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="End voice" onPress={onClose} hitSlop={12}>
-            <Ionicons name="close" size={28} color={color.text2} />
-          </Pressable>
+          {call ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+              <View style={styles.live} />
+              <Text style={type.small}>On a call with Keo · {clock(now - startedAt)}</Text>
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+              <Switch value={handsFree} onValueChange={setHandsFree} disabled={mode !== 'idle'} trackColor={{ true: '#e8e9ec', false: color.glass3 }} thumbColor={handsFree ? color.onChrome : color.text2} />
+              <Text style={type.small}>Hands-free</Text>
+            </View>
+          )}
+          {!call && (
+            <Pressable accessibilityRole="button" accessibilityLabel="End voice" onPress={onClose} hitSlop={12}>
+              <Ionicons name="close" size={28} color={color.text2} />
+            </Pressable>
+          )}
         </View>
 
         <View style={styles.center}>
@@ -242,12 +274,26 @@ export function Voice({ conversationId, onClose, onConversation }: { conversatio
         >
           <Ionicons name={mode === 'speaking' ? 'hand-left' : mode === 'listening' ? 'stop' : 'mic'} size={34} color={color.onChrome} />
         </Pressable>
+        {call && (
+          <Pressable accessibilityRole="button" accessibilityLabel="End the call" onPress={onClose} style={styles.endCall}>
+            <Ionicons name="call" size={20} color="#fff" style={{ transform: [{ rotate: '135deg' }] }} />
+            <Text style={[type.small, { color: '#fff', fontFamily: font.semibold }]}>End call</Text>
+          </Pressable>
+        )}
       </View>
     </Modal>
   );
 }
 
+/** 75 000 ms → "1:15". */
+function clock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
 const styles = StyleSheet.create({
+  live: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.ok },
+  endCall: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.sm, alignSelf: 'center', marginTop: space.lg, height: 48, paddingHorizontal: space.xl, borderRadius: 999, backgroundColor: '#e5484d' },
   settingsBtn: { alignSelf: 'center', marginTop: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 999, borderWidth: 1, borderColor: color.hair2 },
   wrap: { flex: 1, backgroundColor: color.bg, paddingHorizontal: space.xl },
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

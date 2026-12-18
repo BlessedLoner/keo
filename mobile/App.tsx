@@ -19,6 +19,7 @@ import { linkOf, setUpPush } from './src/push';
 import { MyPC } from './src/screens/MyPC';
 import { NeedsYou } from './src/screens/NeedsYou';
 import { SignIn } from './src/screens/SignIn';
+import { Call } from './src/screens/Call';
 import { Chat } from './src/screens/Chat';
 import { Create } from './src/screens/Create';
 import { color, font } from './src/theme';
@@ -26,12 +27,13 @@ import { Intro } from './src/Intro';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
-type Tabs = { Chat: undefined; Create: undefined; 'My PC': undefined; 'Needs you': undefined };
+type Tabs = { Chat: undefined; Call: undefined; Create: undefined; 'My PC': undefined; 'Needs you': undefined };
 const Tab = createBottomTabNavigator<Tabs>();
 const nav = createNavigationContainerRef<Tabs>();
 
 const ICONS: Record<keyof Tabs, [keyof typeof Ionicons.glyphMap, keyof typeof Ionicons.glyphMap]> = {
   Chat: ['chatbubble-ellipses', 'chatbubble-ellipses-outline'],
+  Call: ['call', 'call-outline'],
   Create: ['sparkles', 'sparkles-outline'],
   'My PC': ['desktop', 'desktop-outline'],
   'Needs you': ['notifications', 'notifications-outline'],
@@ -104,6 +106,7 @@ function Tabs() {
         })}
       >
         <Tab.Screen name="Chat" component={Chat} />
+        <Tab.Screen name="Call" component={Call} />
         <Tab.Screen name="Create" component={Create} />
         <Tab.Screen name="My PC" component={MyPC} />
         <Tab.Screen name="Needs you" component={NeedsYou} options={{ tabBarBadge: waiting || undefined, tabBarBadgeStyle: { backgroundColor: '#ffffff', color: color.onChrome, fontFamily: font.semibold } }} />
