@@ -195,7 +195,7 @@ async function encodeAudio(buf: AudioBuffer, opusOnly = false): Promise<AudioOut
  * every frame coming out in the order it went in: Keo's MP4 writer takes no reordered (B-)frames, so a
  * richer profile is used only where the encoder keeps them in order.
  */
-async function encoderWorks(config: VideoEncoderConfig, w: number, h: number): Promise<boolean> {
+async function encoderWorks(config: VideoEncoderConfig, w: number, h: number, waitMs: number, cpu: boolean): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     let done = false;
     const times: number[] = [];
@@ -207,11 +207,11 @@ async function encoderWorks(config: VideoEncoderConfig, w: number, h: number): P
       resolve(ok);
     };
     const enc = new VideoEncoder({ output: (chunk) => void times.push(chunk.timestamp), error: () => finish(false) });
-    const timer = setTimeout(() => finish(false), 4000);
+    const timer = setTimeout(() => finish(false), waitMs);
     try {
       enc.configure(config);
       const c = new OffscreenCanvas(w, h);
-      const g = c.getContext('2d')!;
+      const g = c.getContext('2d', { willReadFrequently: cpu })!;
       g.fillStyle = '#336699';
       g.fillRect(0, 0, w, h);
       for (let i = 0; i < 8; i++) {
@@ -231,7 +231,12 @@ async function encoderWorks(config: VideoEncoderConfig, w: number, h: number): P
   });
 }
 
-async function videoEncoderConfig(w: number, h: number, fps: number, bpp = 0.16, family: ExportVideoCodec = 'h264'): Promise<VideoEncoderConfig> {
+/**
+ * The encoder settings, and whether frames must be drawn in memory (cpu): on some PCs turning a
+ * graphics-card canvas into a video frame never finishes (a troubled graphics process), while the
+ * same encoder takes frames drawn in memory at once.
+ */
+async function videoEncoderConfig(w: number, h: number, fps: number, bpp = 0.16, family: ExportVideoCodec = 'h264'): Promise<{ config: VideoEncoderConfig; cpu: boolean }> {
   // The software encoder first: hardware encoders can stop answering in Keo's hidden render window
   // (seen on Intel/Windows), the software one does not. H.265 usually has only a hardware encoder.
   const bitrate = Math.round(w * h * fps * bpp * CODEC_BITS[family]);
@@ -244,7 +249,11 @@ async function videoEncoderConfig(w: number, h: number, fps: number, bpp = 0.16,
         const config = encoderConfig(family, codec, w, h, fps, bitrate, hardwareAcceleration, latencyMode);
         const ok = await VideoEncoder.isConfigSupported(config).catch(() => ({ supported: false }));
         if (!ok.supported) continue;
-        if (await encoderWorks(config, w, h)) return config;
+        // A slow PC's software encoder can take many seconds for its first full-HD frames: it gets
+        // time. Hardware encoders that stall do so for good, so they get less.
+        const wait = hardwareAcceleration === 'prefer-software' ? 20_000 : 6_000;
+        if (await encoderWorks(config, w, h, wait, false)) return { config, cpu: false };
+        if (await encoderWorks(config, w, h, wait, true)) return { config, cpu: true };
         tried.push(`${codec}/${hardwareAcceleration}/${latencyMode}`);
       }
     }
@@ -271,11 +280,13 @@ export async function runExport(
 ): Promise<{ file: string; durationSec: number; frames: number; bytes: number }> {
   const family = size?.video ?? 'h264';
   // A slow, busy PC (a 2-core laptop) can take a long while per frame: background copies wait for it.
-  const patience = size?.patient ? 300_000 : 30_000;
+  // An older PC (a dual-core laptop) can need minutes for a few seconds of full-HD video: a stop is only
+  // called a stop after 3 minutes without any answer.
+  const patience = size?.patient ? 300_000 : 180_000;
   // Carrying on a stopped export: its first frames (and all its sound) are in the file already.
   const from = Math.max(0, Math.floor(size?.from ?? 0));
-  const W = even(size?.width ?? p.width);
-  const H = even(size?.height ?? p.height);
+  let W = even(size?.width ?? p.width);
+  let H = even(size?.height ?? p.height);
   const fps = size?.fps ?? p.fps;
   const bpp = QUALITY_BPP[size?.quality ?? 'high'];
   const total = Math.max(1, Math.ceil(projectDuration(p) * fps - 1e-6));
@@ -287,10 +298,23 @@ export async function runExport(
   if (mixed && !audio && family === 'vp9') throw new Error('This PC cannot encode Opus sound for a WebM. Export as MP4 instead.');
   console.info(`export: sound encoded (${audio ? audio.codec + ' ' + audio.chunks.length + ' packets' : 'none'})`);
 
+  let picked: { config: VideoEncoderConfig; cpu: boolean };
+  try {
+    picked = await videoEncoderConfig(W, H, fps, bpp, family);
+  } catch (e) {
+    // A PC that cannot encode this size (an older laptop at full HD) still gets its video: at 720p.
+    const scale = 1280 / Math.max(W, H);
+    if (family !== 'h264' || scale >= 1) throw e;
+    W = even(W * scale);
+    H = even(H * scale);
+    console.info(`export: ${(e as Error).message} Trying ${W}x${H}.`);
+    picked = await videoEncoderConfig(W, H, fps, bpp, family);
+  }
+  const { config, cpu } = picked;
+  if (cpu) console.info('export: drawing frames in memory (the graphics-card path does not answer on this PC)');
   const canvas = new OffscreenCanvas(W, H);
-  const ctx = canvas.getContext('2d', { alpha: false }) as unknown as CanvasRenderingContext2D;
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: cpu }) as unknown as CanvasRenderingContext2D;
   const sources = new ExactSources(p.id);
-  const config = await videoEncoderConfig(W, H, fps, bpp, family);
   console.info(`export: video encoder ${config.codec} ${config.hardwareAcceleration} ${config.latencyMode} ${W}x${H}@${fps}`);
   let begun: Promise<unknown> | null = null;
   let failed: Error | null = null;
