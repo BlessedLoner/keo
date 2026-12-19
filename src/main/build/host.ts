@@ -3,6 +3,7 @@ import path from 'node:path';
 import { BrowserWindow, session, type Session } from 'electron';
 import { BuildError, type BuildProjects } from './projects';
 import { libraryAlias } from './libraries';
+import { previewForm } from './previewForm';
 import { RUNNER_HTML } from './runner';
 import { OPENS, actionLabel, actionScript, type CheckAction } from './checkActions';
 import { STUDY_SCRIPT, studyableUrl, summarizeStudy, type RawStudy, type SiteStudy } from './study';
@@ -192,6 +193,7 @@ export class BuildHost {
       return new Response('No such build', { status: 404 });
     }
     if (url.pathname.startsWith('/api/') || url.pathname === '/api') return this.apiRequest(id, req);
+    if (url.pathname === '/_keo/form') return previewForm(req, dir);
     let rel = decodeURIComponent(url.pathname).replace(/^\/+/, '');
     if (!rel || rel.endsWith('/')) rel += 'index.html';
     // A library asked for by its usual npm path is served from Keo's copy.

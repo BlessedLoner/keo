@@ -90,8 +90,8 @@ export const GROUP_LABEL: Record<(typeof TOOL_GROUPS)[number], string> = {
   calendar: 'Google Calendar events and free time',
   webapps: "work inside websites in Keo's browser window (forms, uploads, Google Docs/Slides, marketplaces); Keo Agents: helpers that apply for jobs, sign up and fill forms in the background",
   research: 'deeper research with sub-agents, product comparisons, saving results',
-  files: 'read, open, show, write files; make folders, rename, copy, move, duplicate, sort and delete files (files__manage, with undo); project workspace files and scripts',
-  create: 'make Word, PowerPoint, Excel and PDF files; build websites (with backend and database), web apps, 2D/3D games and motion sites; 3D models',
+  files: 'read, open, show, write files; make folders, rename, copy, move, duplicate, sort and delete files (files__manage, with undo); project code: map a whole project, read any file completely, search the code, keep notes, edit a few lines, run typecheck/lint/tests',
+  create: 'make Word, PowerPoint, Excel and PDF files; build websites (with backend and database), web apps, 2D/3D games and motion sites, put them online and read their form messages; 3D models',
   pictures: 'edit, animate or make pictures; look at photos',
   video: 'copy a template video’s edit from a folder of clips (older ffmpeg pipeline)',
   studio: 'Keo Studio, the video editor: timeline edits, captions, effects, motion graphics, faceless videos, export',
@@ -112,8 +112,8 @@ const TRIGGERS: Record<(typeof TOOL_GROUPS)[number], RegExp> = {
   calendar: /\b(calendar|meeting|meet|schedule|appointment|book|booking|event|events|availability|free time|busy|tomorrow at|next week|invite)\b/,
   webapps: /\b(website|web ?site|site|web ?app|google (docs?|slides|sheets|forms)|ebay|amazon|jumia|etsy|form|forms|log ?in|sign ?in|upload|browser|tab|tabs|online|listing|post on|checkout|portal|apply|applying|application|applications|jobs?|sign (me )?up|register|helpers?|keo agents?)\b/,
   research: /\b(research|compare|comparison|best|cheapest|price|prices|deal|deals|buy|review|reviews|vs|versus|which (one|is better)|recommend|options|look up|find out|outreach|businesses|contacts)\b/,
-  files: /\b(files?|folders?|documents?|docs?|pdf|docx|downloads?|desktop|pictures|photos|images|read (the|this|my)|open (the|my)|save (it|this|to)|rename|move|copy|duplicate|organi[sz]e|sort|tidy|clean up|recycle bin|script|scripts|code|repo|workspace|txt|csv|json)\b/,
-  create: /\bpdf\b|\b(make|create|write|draft|build|generate|design)\b.*\b(presentation|slides?|deck|powerpoint|pptx|word|document|docx|report|letter|cv|resume|essay|proposal|spreadsheet|excel|xlsx|budget|invoice|game|games|app|page|3d|stl|model|website|web ?site|site|landing page|shop|store|dashboard|portfolio|blog)\b|\b(presentation|slides|deck|spreadsheet|powerpoint|word document|excel sheet|website|web ?site|landing page|online (shop|store)|web ?app|3d game|2d game)\b/,
+  files: /\b(files?|folders?|documents?|docs?|pdf|docx|downloads?|desktop|pictures|photos|images|read (the|this|my)|open (the|my)|save (it|this|to)|rename|move|copy|duplicate|organi[sz]e|sort|tidy|clean up|recycle bin|script|scripts|code|codebase|source code|repo|repository|workspace|txt|csv|json|bugs?|refactor|debug|typecheck|lint|tsc|compile|stack trace|function|component|\w+\.(tsx?|jsx?|py|go|rs|java|cs|php|rb))\b/,
+  create: /\bpdf\b|\b(make|create|write|draft|build|generate|design)\b.*\b(presentation|slides?|deck|powerpoint|pptx|word|document|docx|report|letter|cv|resume|essay|proposal|spreadsheet|excel|xlsx|budget|invoice|game|games|app|page|3d|stl|model|website|web ?site|site|landing page|shop|store|dashboard|portfolio|blog)\b|\b(presentation|slides|deck|spreadsheet|powerpoint|word document|excel sheet|website|web ?site|landing page|online (shop|store)|web ?app|3d game|2d game)\b|\b(messages?|enquir(y|ies)|bookings?|sign-?ups?|forms?)\b.*\b(my|the|our) (web ?)?site\b|heykeo\.com/,
   pictures: /\b(pictures?|images?|photos?|logo|png|jpe?g|gif|crop|animate|animated|background|redesign|illustration|poster|banner|thumbnail|wallpaper|icon|edit (the|this|my) (pic|image|photo|logo))\b/,
   video: /\b(videos?|clips?|reels?|tiktok|shorts|youtube|edit (the|this|my) video|render|montage|footage|template|captions?|subtitles?|studio|faceless|b-?roll|silences?|filler words?|retakes?)\b/,
   studio: /\b(videos?|clips?|reels?|tiktok|shorts|youtube|edit (the|this|my) video|render|montage|footage|template|captions?|subtitles?|studio|faceless|b-?roll|silences?|filler words?|retakes?|voice-?over|green ?screen|transition|thumbnail)\b/,
@@ -150,6 +150,8 @@ export interface GroupHints {
   recent: Iterable<ToolGroup>;
   /** An open question waits on a tool (its group stays). */
   pendingTool?: string | null;
+  /** The conversation belongs to a project with a folder: its code tools always come along. */
+  codeProject?: boolean;
 }
 
 export function chooseGroups(h: GroupHints): Set<ToolGroup> {
@@ -176,6 +178,7 @@ export function chooseGroups(h: GroupHints): Set<ToolGroup> {
   if (h.pictures) out.add('pictures');
   for (const g of h.recent) out.add(g);
   if (h.pendingTool) out.add(groupOf(h.pendingTool));
+  if (h.codeProject) out.add('files');
   // Working on the computer means looking at the screen too (Full control works from screen pictures).
   if (out.has('desktop')) out.add('screen');
   // Making a file usually means looking at one too; pictures are often files.

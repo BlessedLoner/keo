@@ -693,6 +693,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     },
     // Clone a video: the user's click after the page showed the price.
     'builds:list': () => s.builds.list().map((m) => buildSummary(m)),
+    'builds:siteMessages': async () => (s.account.signedIn() ? { signedIn: true, ...(await s.account.siteMessages()) } : { signedIn: false, sites: [] }),
     // "Ask Keo to change it": the change goes on in the chat where the build was made. A build whose
     // chat was deleted (or that was made before builds remembered it) gets one chat of its own.
     'builds:conversation': ({ id }) => {

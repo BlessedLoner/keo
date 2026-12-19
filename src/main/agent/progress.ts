@@ -26,13 +26,20 @@ export function targetOf(input: unknown): string | null {
   if (!input || typeof input !== 'object') return null;
   const o = input as Record<string, unknown>;
   const t = o.target as Record<string, unknown> | undefined;
-  for (const v of [o.path, o.file, o.to, o.chat, o.contact, o.url, o.name, o.id, o.projectId, t?.hwnd]) if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 200);
-  return null;
+  // A part of a file, a folder of a project or a search is its own thing to look at.
+  const part = [o.startLine, o.dir, o.query, o.kind, o.action, o.ref, Array.isArray(o.paths) ? o.paths.join(',') : undefined].filter((v) => (typeof v === 'string' && v.trim()) || typeof v === 'number').join('|');
+  for (const v of [o.path, o.file, o.to, o.chat, o.contact, o.url, o.name, o.id, o.projectId, t?.hwnd]) if (typeof v === 'string' && v.trim()) return `${v.trim().slice(0, 200)}${part ? `#${part.slice(0, 120)}` : ''}`;
+  return part ? part.slice(0, 200) : null;
 }
+
+/** Looks that teach something new each time they look at something new (not screen looks, which can circle). */
+const LEARNING = /^(files\.|build\.(read|list|check)|research\.|web\.|project\.|email\.read|calendar\.list)/;
 
 export class ProgressTracker {
   private stepsDone = 0;
   private readonly done = new Set<string>();
+  /** What was looked at: looking at something new (another file, another part of it, another search) is learning. */
+  private readonly seen = new Set<string>();
   private readonly failures = new Map<string, number>();
   private quiet = 0;
   private reflected = false;
@@ -58,6 +65,13 @@ export class ProgressTracker {
       if (a.outcome === 'failed' || a.outcome === 'uncertain') {
         const k = `${a.capabilityId}|${a.errorCode ?? 'failed'}`;
         this.failures.set(k, (this.failures.get(k) ?? 0) + 1);
+      }
+      if (a.outcome === 'executed' && a.readOnly) {
+        // Reading a new file or section, mapping a new folder, a new search: understanding moves on
+        // (a code review is almost all reading). Looking again at the same thing does not.
+        if (a.target && LEARNING.test(a.capabilityId) && !this.seen.has(`${a.capabilityId}|${a.target}`)) moved = true;
+        if (a.target) this.seen.add(`${a.capabilityId}|${a.target}`);
+        continue;
       }
       if (a.outcome !== 'executed' || a.readOnly) continue;
       // A new action (a different capability, or the same one on a different thing) or a confirmed one moves things on.

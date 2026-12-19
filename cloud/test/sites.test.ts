@@ -8,20 +8,26 @@ const b64 = (s: string) => btoa(s);
 /** A fake Supabase: the published_sites table and the storage bucket. */
 function world() {
   const rows: Array<Record<string, unknown>> = [];
-  const objects = new Map<string, string>();
+  const objects = new Map<string, Uint8Array>();
+  const calls = { n: 0 };
   const fetch = async (input: string, init: RequestInit = {}): Promise<Response> => {
+    calls.n++;
     const url = new URL(input);
     if (url.pathname.startsWith('/storage/v1/object/sites')) {
       const key = decodeURIComponent(url.pathname.replace('/storage/v1/object/sites/', ''));
       if (init.method === 'POST') {
-        objects.set(key, new TextDecoder().decode(new Uint8Array(init.body as ArrayBuffer)));
+        objects.set(key, typeof init.body === 'string' ? new TextEncoder().encode(init.body) : new Uint8Array(init.body as ArrayBuffer));
         return new Response('{}', { status: 200 });
       }
       if (init.method === 'DELETE') {
         for (const p of (JSON.parse(String(init.body)) as { prefixes: string[] }).prefixes) objects.delete(p);
         return new Response('[]', { status: 200 });
       }
-      return objects.has(key) ? new Response(objects.get(key)!, { status: 200 }) : new Response('nope', { status: 404 });
+      const o = objects.get(key);
+      if (!o) return new Response('nope', { status: 404 });
+      // Like Supabase Storage: a range asks for part of the object.
+      const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init.headers).get('range') ?? '');
+      return range ? new Response(o.slice(Number(range[1]), Number(range[2]) + 1) as Uint8Array<ArrayBuffer>, { status: 206 }) : new Response(o as Uint8Array<ArrayBuffer>, { status: 200 });
     }
     if (url.pathname === '/rest/v1/published_sites') {
       const eq = (k: string) => url.searchParams.get(k)?.replace(/^eq\./, '');
@@ -46,7 +52,7 @@ function world() {
   const publish = (user: string, body: unknown, plan = 'free') =>
     handleSites(new Request('https://cloud.heykeo.com/v1/sites', { method: 'POST', body: JSON.stringify(body) }), '/v1/sites', env, { fetch, db, account: as(user, plan) });
   const visit = (url: string) => serveSite(new Request(url), env, db, fetch);
-  return { rows, objects, publish, visit, fetch, db, as };
+  return { rows, objects, publish, visit, fetch, db, as, calls };
 }
 
 const site = (home = '<html><body><h1>Bean &amp; Bloom</h1></body></html>') => ({
@@ -74,6 +80,36 @@ describe('Published sites (<name>.heykeo.com)', () => {
     expect(css!.headers.get('content-type')).toMatch(/text\/css/);
     expect(await css!.text()).toBe('h1{color:#6b3}');
     expect((await w.visit('https://bean-and-bloom.heykeo.com/nothing.html'))!.status).toBe(404);
+  });
+
+  it('publishes a site of many files with two uploads, and serves each file whole (pictures too)', async () => {
+    clearCache();
+    const w = world();
+    const png = Uint8Array.from({ length: 300 }, (_, i) => (i * 7) % 256);
+    const files = [
+      { path: 'index.html', base64: b64('<html><body>Home</body></html>') },
+      { path: 'img/photo.png', base64: btoa(String.fromCharCode(...png)) },
+      { path: 'empty.txt', base64: '' },
+      ...Array.from({ length: 120 }, (_, i) => ({ path: `fonts/f${i}.woff2`, base64: b64(`font ${i}`) })),
+    ];
+    w.calls.n = 0;
+    const r = await w.publish('ana', { title: 'Big site', files });
+    expect(r!.status).toBe(200);
+    // Far below Cloudflare's 50 outside requests per visit, however many files.
+    expect(w.calls.n).toBeLessThan(10);
+    expect([...w.objects.keys()].sort()).toEqual(['big-site/1/_site.json', 'big-site/1/_site.pack']);
+    expect(new Uint8Array(await (await w.visit('https://big-site.heykeo.com/img/photo.png'))!.arrayBuffer())).toEqual(png);
+    expect(await (await w.visit('https://big-site.heykeo.com/fonts/f119.woff2'))!.text()).toBe('font 119');
+    expect(await (await w.visit('https://big-site.heykeo.com/empty.txt'))!.text()).toBe('');
+    expect(await (await w.visit('https://big-site.heykeo.com/'))!.text()).toContain('Home');
+  });
+
+  it('still serves a site published before bundles (a file per object)', async () => {
+    clearCache();
+    const w = world();
+    w.rows.push({ slug: 'old-site', user_id: 'ana', title: 'Old', version: 1, files: ['index.html'], taken_down: false });
+    w.objects.set('old-site/1/index.html', new TextEncoder().encode('<body>Old home</body>'));
+    expect(await (await w.visit('https://old-site.heykeo.com/'))!.text()).toContain('Old home');
   });
 
   it('never serves a site on Keo Cloud’s own addresses, and keeps Keo’s names', async () => {

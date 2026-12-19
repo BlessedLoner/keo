@@ -1,3 +1,4 @@
+import { CodeNotes } from './projects/codebase';
 import { Outreach } from './outreach/outreach';
 import { outreachCapabilities } from './capabilities/outreachTools';
 import { Agents } from './agents/agents';
@@ -602,6 +603,35 @@ export class Services {
     this.clipboard = d.clipboard ?? memoryClipboard();
     this.launchTestWindow = d.launchTestWindow ?? launchPowerShellTestWindow;
     const capDeps: CapabilityDeps = {
+      codeNotes: new CodeNotes(path.join(d.profile.userData, 'code-notes')),
+      reviewCode: async (system, user, signal) => {
+        const provider = this.providers.active();
+        // The strongest model the plan has (Keo Cloud), else the model the user chose with their own provider.
+        const strong = provider.id === 'keo' && this.account.models().some((m) => m.id === 'keo-strong') && provider.selectedModel() !== 'keo-best' ? 'keo-strong' : provider.selectedModel();
+        const r = await provider.stream({ model: strong, system, maxOutputTokens: 6000, tools: [], correlationId: `review_${Date.now().toString(36)}`, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] }, { onText: () => undefined }, signal);
+        return r.text;
+      },
+      openCodeFolder: (dir, name, conversationId) => {
+        const workspaces = getSettings().projectWorkspaces;
+        const same = (a: string) => path.resolve(a).toLowerCase() === path.resolve(dir).toLowerCase();
+        let projectId = Object.entries(workspaces).find(([id, f]) => same(f) && this.projects.get(id))?.[0] ?? null;
+        let created = false;
+        if (!projectId) {
+          const base = name ?? path.basename(dir);
+          // A project of that name without a folder takes this one; one with another folder keeps it.
+          const existing = this.projects.findByName(base);
+          const p = existing && !workspaces[existing.id] ? existing : this.projects.create(existing ? `${base} (${path.basename(path.dirname(dir))})` : base, `Code in ${dir}`);
+          projectId = p.id;
+          created = p !== existing;
+          this.settings.update({ projectWorkspaces: { ...getSettings().projectWorkspaces, [projectId]: dir } });
+          this.audit.record({ kind: 'project.workspace', decision: 'set', detail: { projectId, by: 'chat' } });
+        }
+        if (conversationId) {
+          const conv = this.conversations.get(this.jobs.userConversation(conversationId));
+          if (conv && !conv.projectId) this.conversations.setProject(conv.id, projectId);
+        }
+        return { projectId, name: this.projects.require(projectId).name, created };
+      },
       drawPictureAvailable: () => !!d.imageTools.gray && this.pictures.aiAvailable(),
       researchCopy: (text) => this.researchCopy(text),
       memory: this.memory,
@@ -1314,6 +1344,9 @@ export class Services {
           return { json: JSON.stringify(c), name: c.name, roads: c.roads.length, buildings: c.buildings.length, attribution: c.attribution };
         },
         allowedFile: (p) => this.fileSearch.allowed(p),
+        get siteMessages() {
+          return self.account.signedIn() ? (name?: string) => self.account.siteMessages(name) : undefined;
+        },
         get publish() {
           return self.account.signedIn() ? (site: { name?: string; title: string; files: Array<{ path: string; base64: string }> }, signal: AbortSignal) => self.account.publishSite(site, signal) : undefined;
         },
@@ -1407,7 +1440,16 @@ export class Services {
         ...w.builds.slice(0, 8).map((b) => `build "${b.title}" (${b.kind}, id ${b.id})`),
         ...w.videos.slice(0, 8).map((v) => `Studio video "${v.name}" (id ${v.id})`),
       ];
-      return parts.length ? `Made in this project: ${parts.join('; ')}.` : null;
+      const out = parts.length ? [`Made in this project: ${parts.join('; ')}.`] : [];
+      const folder = getSettings().projectWorkspaces[projectId];
+      if (folder) {
+        out.push(
+          `This project's folder is ${folder} (its code). Work on it with the files__ tools and projectId ${projectId}: files__map first, then files__read (whole files, section by section), files__search_code, files__notes; files__edit and files__check to change and prove. This is the project the user means: never ask which folder, and never use another copy you happen to find.`,
+        );
+        const notes = this.capDeps.codeNotes?.render(projectId);
+        if (notes) out.push(`Your notes about this project's code (files__notes; written by you in earlier turns — check a note against the code before relying on it if the code may have changed):\n${notes}`);
+      }
+      return out.length ? out.join('\n') : null;
     };
     this.agent = new AgentService(
       this.conversations,

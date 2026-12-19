@@ -179,3 +179,39 @@ export function runScript(root: string, name: string, timeoutMs: number, signal:
     });
   });
 }
+
+const stampNow = () => new Date().toISOString().replace(/[:.]/g, '-');
+
+/**
+ * Moves or renames a file or folder inside the workspace. Never overwrites:
+ * the destination must not exist. Folders are created as needed.
+ */
+export function moveEntry(root: string, from: string, to: string): { from: string; to: string; type: 'file' | 'dir' } {
+  const src = inside(root, from);
+  const dst = inside(root, to);
+  if (!fs.existsSync(src)) throw new CapabilityError('not_found', `There is no ${from} in the project.`, { dispatched: 'no' });
+  if (fs.existsSync(dst)) throw new CapabilityError('exists', `${to} already exists; Keo never overwrites by moving. Choose another name, or delete it first.`, { dispatched: 'no' });
+  if (dst.startsWith(src + path.sep)) throw new CapabilityError('into_itself', 'A folder cannot be moved into itself.', { dispatched: 'no' });
+  const type = fs.statSync(src).isDirectory() ? 'dir' : 'file';
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  fs.renameSync(src, dst);
+  return { from, to, type };
+}
+
+/**
+ * "Deletes" a file or folder by moving it into .keo-backups/<time>/deleted/,
+ * so it can always be brought back. Returns where it went.
+ */
+export function removeEntry(root: string, rel: string): { path: string; type: 'file' | 'dir'; backup: string } {
+  const src = inside(root, rel);
+  const realRoot = fs.realpathSync(root);
+  if (src === realRoot) throw new CapabilityError('is_root', 'Keo does not delete the whole project folder.', { dispatched: 'no' });
+  if (!fs.existsSync(src)) throw new CapabilityError('not_found', `There is no ${rel} in the project.`, { dispatched: 'no' });
+  const relNorm = path.relative(realRoot, src);
+  if (relNorm.split(path.sep)[0] === '.keo-backups') throw new CapabilityError('backup', 'Keo does not delete its own backups.', { dispatched: 'no' });
+  const type = fs.statSync(src).isDirectory() ? 'dir' : 'file';
+  const backup = path.join(realRoot, '.keo-backups', stampNow(), 'deleted', relNorm);
+  fs.mkdirSync(path.dirname(backup), { recursive: true });
+  fs.renameSync(src, backup);
+  return { path: rel, type, backup: path.relative(realRoot, backup).replace(/\\/g, '/') };
+}

@@ -4,12 +4,15 @@
  * - Each site has its own address (subdomain), never a path on Keo Cloud's own address: a page there
  *   could read Keo Cloud's sign-ins. Sites are static (pages, styles, scripts, pictures); a build with
  *   a backend is not published here.
- * - Files live in a private Supabase Storage bucket ("sites"), under <name>/<version>/…; a new publish
+ * - Files live in a private Supabase Storage bucket ("sites"), under <name>/<version>/: the whole site in
+ *   one bundle (_site.pack) and where each file sits in it (_site.json). Two uploads per publish, however
+ *   many files (Cloudflare allows a Worker only so many outside requests per visit). A new publish
  *   writes a new version, then the old one is removed, so visitors never see half a site.
  * - Limits: a few sites per plan, 15 MB and 300 files per site. Every page carries a small
  *   "Made with Keo · Report" badge, and the owner can take a site down (taken_down in the table).
  */
 import { fail, json, type Env, type Supabase } from './gateway';
+import { handleSiteForm, siteMessages } from './siteForms';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -18,7 +21,7 @@ export const MAX_SITE_BYTES = 15 * 1024 * 1024;
 export const MAX_SITE_FILES = 300;
 /** Names that are Keo's own (or could pass for it). */
 export const RESERVED = new Set(
-  'www cloud api admin app apps mail email smtp support alerts status docs doc blog help sites site keo heykeo dashboard auth login signin signup account accounts billing pay payments cdn static assets dev staging test beta download downloads upgrade terms privacy legal security report abuse'.split(' '),
+  'www cloud api admin app apps mail email smtp support alerts status docs doc blog help sites site keo heykeo dashboard auth login signin signup account accounts billing pay payments cdn static assets dev staging test beta download downloads upgrade terms privacy legal security report abuse messages forms'.split(' '),
 );
 const NAME = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
 const PATH = /^(?!.*\.\.)(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,80}\/){0,6}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,80}\.(html?|css|js|mjs|json|svg|png|jpe?g|webp|gif|avif|ico|woff2?|ttf|otf|mp3|wav|ogg|mp4|webm|glb|gltf|txt|xml|webmanifest|wasm)$/i;
@@ -58,6 +61,53 @@ export function nameFor(title: string): string {
 
 const storage = (env: Env, key: string) => `${env.SUPABASE_URL}/storage/v1/object/sites/${key.split('/').map(encodeURIComponent).join('/')}`;
 const auth = (env: Env) => ({ apikey: env.SUPABASE_SERVICE_ROLE_KEY, authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` });
+const PACK = '_site.pack';
+const INDEX = '_site.json';
+/** Where each file sits in a site's bundle: [start, length]. */
+type PackIndex = Record<string, [number, number]>;
+
+/** One bundle of all the files, and where each one sits in it. */
+export function packFiles(files: Array<{ path: string; bytes: Uint8Array }>): { pack: Uint8Array; index: PackIndex } {
+  const pack = new Uint8Array(files.reduce((n, f) => n + f.bytes.length, 0));
+  const index: PackIndex = {};
+  let at = 0;
+  for (const f of files) {
+    pack.set(f.bytes, at);
+    index[f.path] = [at, f.bytes.length];
+    at += f.bytes.length;
+  }
+  return { pack, index };
+}
+
+/** Bundles' indexes already read (a version never changes, so they stay right). */
+const indexes = new Map<string, PackIndex>();
+
+/** One file of a published site: from its bundle, or (a site published before bundles) its own object. */
+async function readFile(env: Env, fetch: Fetch, slug: string, version: number, p: string): Promise<Uint8Array | null> {
+  const key = `${slug}/${version}`;
+  let index = indexes.get(key);
+  if (!index) {
+    const r = await fetch(storage(env, `${key}/${INDEX}`), { headers: auth(env) });
+    if (r.ok) {
+      index = (await r.json()) as PackIndex;
+      if (indexes.size > 500) indexes.clear();
+      indexes.set(key, index);
+    }
+  }
+  if (!index) {
+    const r = await fetch(storage(env, `${key}/${p}`), { headers: auth(env) });
+    return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+  }
+  const spot = index[p];
+  if (!spot) return null;
+  const [start, length] = spot;
+  if (!length) return new Uint8Array(0);
+  const r = await fetch(storage(env, `${key}/${PACK}`), { headers: { ...auth(env), range: `bytes=${start}-${start + length - 1}` } });
+  if (!r.ok) return null;
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  // Storage that ignores the range sends the whole bundle: take the file's part of it.
+  return r.status === 206 ? bytes : bytes.slice(start, start + length);
+}
 
 /** The small badge every published page carries: who made it, and how to report it. */
 export function withBadge(html: string, slug: string, support: string): string {
@@ -83,6 +133,8 @@ export async function serveSite(req: Request, env: Env, db: Supabase, fetch: Fet
     if (domain && host.endsWith(`.${domain}`) && host !== `cloud.${domain}`) return passOn(req);
     return null;
   }
+  // The site's forms: Keo Cloud keeps each message and emails it to the site's owner.
+  if (url.pathname === '/_keo/form') return handleSiteForm(req, env, db, fetch, slug);
   if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed', { status: 405 });
   const rows = await db.rest<SiteRow[]>(`published_sites?slug=eq.${slug}&select=slug,version,files,taken_down`).catch(() => [] as SiteRow[]);
   const site = rows[0];
@@ -96,8 +148,8 @@ export async function serveSite(req: Request, env: Env, db: Supabase, fetch: Fet
     if (site.files.includes('404.html')) p = '404.html';
     else return page(404, 'Page not found', 'This page is not part of the site.');
   }
-  const r = await fetch(storage(env, `${slug}/${site.version}/${p}`), { headers: auth(env) });
-  if (!r.ok) return page(502, 'The site could not load', 'Try again in a moment.');
+  const bytes = await readFile(env, fetch, slug, site.version, p).catch(() => null);
+  if (!bytes) return page(502, 'The site could not load', 'Try again in a moment.');
   const headers: Record<string, string> = {
     'content-type': typeOf(p),
     'cache-control': 'public, max-age=120',
@@ -105,8 +157,8 @@ export async function serveSite(req: Request, env: Env, db: Supabase, fetch: Fet
     'referrer-policy': 'strict-origin-when-cross-origin',
   };
   const status = p === '404.html' && !url.pathname.endsWith('404.html') ? 404 : 200;
-  if (/\.html?$/i.test(p)) return new Response(req.method === 'HEAD' ? null : withBadge(await r.text(), slug, env.KEO_SUPPORT_EMAIL ?? 'support@heykeo.com'), { status, headers });
-  return new Response(req.method === 'HEAD' ? null : r.body, { status, headers });
+  if (/\.html?$/i.test(p)) return new Response(req.method === 'HEAD' ? null : withBadge(new TextDecoder().decode(bytes), slug, env.KEO_SUPPORT_EMAIL ?? 'support@heykeo.com'), { status, headers });
+  return new Response(req.method === 'HEAD' ? null : (bytes as Uint8Array<ArrayBuffer>), { status, headers });
 }
 
 /** /v1/sites: publish, list and remove the signed-in user's sites. Null for other paths. */
@@ -126,6 +178,19 @@ export async function handleSites(
   if (req.method === 'GET' && route === '/v1/sites') {
     const rows = await db.rest<SiteRow[]>(`published_sites?user_id=eq.${encodeURIComponent(a.user.id)}&select=slug,title,files,bytes,taken_down,updated_at&order=updated_at.desc`);
     return json(200, { sites: rows.map((r) => ({ name: r.slug, title: r.title, url: address(r.slug), files: r.files.length, bytes: r.bytes, takenDown: r.taken_down, updatedAt: r.updated_at ?? null })), limit: SITE_LIMITS[a.plan.id] ?? 1 });
+  }
+
+  // GET /v1/sites/messages?name=<site>&limit=50: the messages visitors sent with the site's forms.
+  if (req.method === 'GET' && route === '/v1/sites/messages') {
+    const q = new URL(req.url).searchParams;
+    const slug = (q.get('name') ?? '').toLowerCase();
+    const mine = await db.rest<Array<{ slug: string; title: string }>>(`published_sites?user_id=eq.${encodeURIComponent(a.user.id)}&select=slug,title`);
+    const pick = slug ? mine.filter((x) => x.slug === slug) : mine;
+    if (slug && !pick.length) return fail(404, 'You have no site with that name.', 'not_found', 'invalid_request_error');
+    const limit = Number(q.get('limit') ?? 50) || 50;
+    const sites = [];
+    for (const x of pick.slice(0, 10)) sites.push({ name: x.slug, title: x.title, url: address(x.slug), messages: (await siteMessages(db, x.slug, limit)).map((m) => ({ id: m.id, form: m.form, fields: m.fields, at: m.created_at })) });
+    return json(200, { sites });
   }
 
   const del = /^\/v1\/sites\/([a-z0-9-]{3,40})$/.exec(route);
@@ -172,10 +237,15 @@ export async function handleSites(
     if (mine.length >= limit) return fail(402, `Your plan can publish ${limit} site${limit === 1 ? '' : 's'}. Remove one, or upgrade for more.`, 'site_limit', 'invalid_request_error');
   }
   const version = (existing?.version ?? 0) + 1;
-  for (const f of decoded) {
-    const r = await deps.fetch(storage(env, `${slug}/${version}/${f.path}`), { method: 'POST', headers: { ...auth(env), 'content-type': typeOf(f.path), 'x-upsert': 'true' }, body: f.bytes.buffer as ArrayBuffer });
-    if (!r.ok) {
-      await removeVersion(env, deps.fetch, slug, version, decoded.map((x) => x.path));
+  const { pack, index } = packFiles(decoded);
+  const uploads: Array<[string, BodyInit, string]> = [
+    [PACK, pack.buffer as ArrayBuffer, 'application/octet-stream'],
+    [INDEX, JSON.stringify(index), 'application/json'],
+  ];
+  for (const [name, body, type] of uploads) {
+    const r = await deps.fetch(storage(env, `${slug}/${version}/${name}`), { method: 'POST', headers: { ...auth(env), 'content-type': type, 'x-upsert': 'true' }, body }).catch(() => null);
+    if (!r?.ok) {
+      await removeVersion(env, deps.fetch, slug, version, []);
       return fail(502, 'The site could not be saved. Nothing was changed; try again.', 'storage_failed', 'api_error');
     }
   }
@@ -185,7 +255,9 @@ export async function handleSites(
   return json(200, { name: slug, url: address(slug), files: decoded.length, bytes: total, updated: !!existing });
 }
 
-async function removeVersion(env: Env, fetch: Fetch, slug: string, version: number, files: string[]): Promise<void> {
+async function removeVersion(env: Env, fetch: Fetch, slug: string, version: number, oldFiles: string[]): Promise<void> {
+  // The bundle, and any files of a site published before bundles.
+  const files = [PACK, INDEX, ...oldFiles];
   for (let i = 0; i < files.length; i += 100) {
     await fetch(`${env.SUPABASE_URL}/storage/v1/object/sites`, {
       method: 'DELETE',

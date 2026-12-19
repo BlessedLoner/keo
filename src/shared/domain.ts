@@ -205,6 +205,8 @@ export interface TurnEnding {
 }
 
 export interface MessageMeta {
+  /** What Keo said while it worked (progress lines between steps), kept out of the final answer. */
+  narration?: string;
   /** The task paused because the Keo AI allowance ran out (its work is kept); when it can carry on. */
   paused?: { window: string; until: string | null };
   providerId?: ProviderId;

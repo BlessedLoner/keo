@@ -451,6 +451,12 @@ export class KeoAccount {
     return (await r.json()) as { name: string; url: string; files: number; bytes: number; updated: boolean };
   }
 
+  /** The messages visitors sent with the forms of the user's published sites (newest first). */
+  async siteMessages(name?: string, limit = 30): Promise<{ sites: Array<{ name: string; title: string; url: string; messages: Array<{ id: number; form: string; fields: Record<string, string>; at: string }> }> }> {
+    const q = new URLSearchParams({ limit: String(limit), ...(name ? { name } : {}) });
+    return this.gateway(`/sites/messages?${q}`);
+  }
+
   /** Reads the plan, today's usage and the plan's models from Keo Cloud. */
   async refreshMe(): Promise<void> {
     try {

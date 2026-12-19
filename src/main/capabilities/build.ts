@@ -27,6 +27,8 @@ export interface BuildDeps {
   /** Keo's vision model looks at screenshots: what they show and what looks wrong; null when no model sees pictures. */
   look?: (png: Buffer | Buffer[], brief: string, signal: AbortSignal, mode?: 'check' | 'critique') => Promise<string>;
   /** Puts a build's static files online at <name>.heykeo.com (Keo Cloud); unset when signed out. */
+  /** The messages sent with the forms of the user's published sites. */
+  siteMessages?: (name?: string) => Promise<{ sites: Array<{ name: string; title: string; url: string; messages: Array<{ id: number; form: string; fields: Record<string, string>; at: string }> }> }>;
   publish?: (site: { name?: string; title: string; files: Array<{ path: string; base64: string }> }, signal: AbortSignal) => Promise<{ name: string; url: string; files: number; bytes: number; updated: boolean }>;
   /** Whether a file on the PC is in the folders Keo may read (the user's own pictures and logos). */
   allowedFile?: (p: string) => boolean;
@@ -64,11 +66,12 @@ const HOW_TO_BUILD = [
   '2. Files: index.html at the root (and other pages: about.html, shop.html…), css/, js/, assets/. Pages link files by root paths (/css/site.css, /js/app.js). Split the code into several focused files (css/base.css, css/sections.css, js/motion.js, js/form.js…), never one huge file.',
   '   SMALL CALLS (a reply has a length limit; a call that is too long is cut off and fails): one file per build__write call, under 8,000 characters. A longer file is written in parts: build__write its first part, then build__append the next parts, each under 8,000 characters, in order. Never put a whole site in one call.',
   '3. Libraries come with Keo (never from the internet): list them in build__start or build__update and Keo copies them into /lib. Every site: "fonts" (the art direction\'s fonts), "icons" (Lucide icons; never emoji as icons) and "fx" (Keo\'s effects kit); "gsap" for scroll and motion. No CDN links, no Google Fonts links, no remote image URLs: save real photos into the build with assets__save_photo, or make pictures with build__picture, SVG, CSS or canvas.',
-  '4. Backend (websites and apps that keep data, have accounts, forms, orders…): api/index.js written like a Cloudflare Worker — export default { async fetch(request, env) { … } } routing on new URL(request.url).pathname under /api/…, answering with Response.json(...). The database is env.DB, like Cloudflare D1: await env.DB.prepare("SELECT … WHERE id = ?").bind(id).all() → { results }, .first(), .run() → { meta: { last_row_id } }, env.DB.batch([...]). Tables in api/schema.sql (CREATE TABLE IF NOT EXISTS …), made automatically. Hash passwords with crypto.subtle (PBKDF2), keep sessions in a table with a random token in an HttpOnly cookie. Pages call it with fetch("/api/…"). Settings go in build__update vars (env.NAME); secrets (payment keys) never in files: put them on the to-do list.',
-  '5. Check your work: build__check loads a page like a visitor, reports errors, missing files and what it looks like. Fix everything it finds (build__edit for small changes), check again until clean. Check every page, and the API by using the pages.',
-  '6. To-do list: things only the user can do (buy a domain, create a Paystack or Stripe account and add its secret key, an email service, a Cloudflare account, legal pages’ details, real photos or texts) go in build__update todo with how to do each. Never pretend those are done.',
+  '4. Simple forms (contact, booking or quote request, newsletter sign-up, feedback) need NO backend: send them to Keo’s own form address, /_keo/form — published with Keo it emails each message to the site’s owner and keeps it, and the preview keeps it too. Either a plain <form action="/_keo/form" method="post"> with named fields (name, email, message…; _next="/thanks.html" to show your own thank-you page) or fetch("/_keo/form", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ _form: "Booking request", name, email, message }) }) → { ok: true } or { ok: false, error }, then show a thank-you on the page. Add a hidden spam trap the visitor never fills: <input name="_hp" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px">. Tell the user each message is emailed to their Keo account’s address.',
+  '5. Backend (websites and apps that keep data and show it back: accounts, orders, bookings with availability, dashboards…): api/index.js written like a Cloudflare Worker — export default { async fetch(request, env) { … } } routing on new URL(request.url).pathname under /api/…, answering with Response.json(...). The database is env.DB, like Cloudflare D1: await env.DB.prepare("SELECT … WHERE id = ?").bind(id).all() → { results }, .first(), .run() → { meta: { last_row_id } }, env.DB.batch([...]). Tables in api/schema.sql (CREATE TABLE IF NOT EXISTS …), made automatically. Hash passwords with crypto.subtle (PBKDF2), keep sessions in a table with a random token in an HttpOnly cookie. Pages call it with fetch("/api/…"). Settings go in build__update vars (env.NAME); secrets (payment keys) never in files: put them on the to-do list.',
+  '6. Check your work: build__check loads a page like a visitor, reports errors, missing files and what it looks like. Fix everything it finds (build__edit for small changes), check again until clean. Check every page, and the API by using the pages.',
+  '7. To-do list: things only the user can do (buy a domain, create a Paystack or Stripe account and add its secret key, an email service, a Cloudflare account, legal pages’ details, real photos or texts) go in build__update todo with how to do each. Never pretend those are done.',
   '6b. Taste check (websites, landing pages, portfolios, shops, motion sites): once it works, build__check the home page with critique: true — an art director scores it and lists what would make it extraordinary. Apply the changes, and critique again if any score was below 8 (at most two rounds). A site that works but looks ordinary is not finished.',
-  '7. Finish: build__open shows it to the user in Keo’s preview. Tell them what you built, the pages and features, how to try it, and their to-do list. PUT-IT-ONLINE.md in the folder explains going online.',
+  '8. Finish: build__open shows it to the user in Keo’s preview. Tell them what you built, the pages and features, how to try it, and their to-do list. PUT-IT-ONLINE.md in the folder explains going online.',
   '',
   'Car and driving games (racing, police chases, taxi and delivery, open-world city driving): ALWAYS the "drive" library — a tested engine with realistic lighting, real cities, real car physics, traffic, police, races, passengers to pick up, travel between cities, a garage and a HUD. Never write a car game from scratch. Steps: build__start with libraries ["drive"]; build__read lib/drive/README.md once (the whole API on one page — never read the kit\'s other files); build__city for the real place (a US downtown fits street racing; the kit shows the credit line). For a game across several cities or countries, build__city once per city into its own file (path "assets/cities/<name>.json") and list them in cities: the player travels between them; a whole country as one map is not possible, so say so and offer its main cities. For realistic cars build__model each car (about one per class, it costs credits: ask how many the user wants if unclear; without credits the kit draws its own cars). Then index.html calling createDriveGame with the cars, races, cities and jobs, and your own js files for missions and story on the returned game object. Car specs are in real units (power in newtons, about 8000–16000; topSpeed in metres per second, about 60–100), never 0–1 ratings. Make the brand and car names up (real brands need a licence). Check with build__check, then build__open.',
   'Before saying a game or an app works, USE it with build__check actions: start it, hold the controls, and measure that it responds (a speed above zero, a score that changed, a new item in the list). Report to the user what you tried and what you could not try. For the drive kit: expose the game as window.game, then actions [{do:"click",text:"Drive"},{do:"keys",keys:["KeyW"],holdSeconds:4},{do:"measure",expression:"Math.round(window.game.player.mph)"}] must show a speed above zero.',
@@ -429,7 +432,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     id: 'build.publish',
     title: 'Put a site online',
     description:
-      'Put a website or game online with Keo Cloud, at its own address (https://<name>.heykeo.com), so the user can share the link. For sites without a backend (pages, styles, scripts, pictures, fonts, media; up to 15 MB): a build with api/ needs PUT-IT-ONLINE.md instead. Check the build first (build__check) and fix what it finds; publish again to update the same address. name: 3–40 lowercase letters, numbers and dashes (default: from the title). The page shows a small "Made with Keo" badge. The user approves before anything goes online. Give them the link when it is done.',
+      'Put a website or game online with Keo Cloud, at its own address (https://<name>.heykeo.com), so the user can share the link. For sites without a backend (pages, styles, scripts, pictures, fonts, media; up to 15 MB). Forms sent to /_keo/form work once it is online: each message is emailed to the user and kept (build__site_messages reads them). A build with api/ needs PUT-IT-ONLINE.md instead — if its backend only takes simple form messages (a contact or booking form), move those forms to /_keo/form and remove api/, then publish. Check the build first (build__check) and fix what it finds; publish again to update the same address. name: 3–40 lowercase letters, numbers and dashes (default: from the title). The page shows a small "Made with Keo" badge. The user approves before anything goes online. Give them the link when it is done.',
     input: z.object({ build: BuildId, name: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/).optional() }).strict(),
     output: z.object({ url: z.string(), name: z.string(), files: z.number(), bytes: z.number(), updated: z.boolean() }),
     risk: 'medium',
@@ -456,6 +459,31 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
         throw fail('publish_failed', e instanceof Error ? e.message : String(e));
       });
       return r;
+    },
+  });
+
+  const siteMessagesTool = defineCapability({
+    ...base,
+    id: 'build.site_messages',
+    title: 'Read messages from my sites',
+    description: 'The messages visitors sent with the forms (contact, booking, sign-up) of the user’s published sites, newest first. Each was also emailed to the user’s Keo account address. name: one site (e.g. "sweet-crumbs"); leave it out for all sites.',
+    input: z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/).optional() }).strict(),
+    output: z.object({ sites: z.array(z.object({ name: z.string(), title: z.string(), url: z.string(), messages: z.array(z.object({ id: z.number(), form: z.string(), fields: z.record(z.string(), z.string()), at: z.string() })) })) }),
+    risk: 'low',
+    approval: 'never',
+    consequential: false,
+    idempotent: true,
+    timeoutMs: 30_000,
+    verificationPolicy: 'Read from Keo Cloud.',
+    unavailableReason: () => (d.siteMessages ? null : 'Reading site messages needs the user’s Keo account: sign in (Settings → Providers).'),
+    autonomy: () => ({ tier: 'routine' }),
+    preview: (i) => ({ summary: i.name ? `Read the messages from ${i.name}.heykeo.com` : 'Read the messages from your sites', target: null, consequences: [], dataExport: null }),
+    auditView: (i) => ({ name: i.name ?? null }),
+    async execute(i) {
+      if (!d.siteMessages) throw fail('unavailable', 'Reading site messages needs the user’s Keo account: sign in (Settings → Providers).');
+      return d.siteMessages(i.name).catch((e: unknown) => {
+        throw fail('read_failed', e instanceof Error ? e.message : String(e));
+      });
     },
   });
 
@@ -785,7 +813,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     },
   });
 
-  return [start, write, append, edit, read, update, picture, addFiles, publish, check, learnSite, open, list, history, undo, city, model];
+  return [start, write, append, edit, read, update, picture, addFiles, publish, siteMessagesTool, check, learnSite, open, list, history, undo, city, model];
 }
 
 /** Seconds a check's actions take at least (key holds and waits added up). */

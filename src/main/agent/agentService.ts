@@ -22,6 +22,7 @@ import { asksForOtherLanguage, clearlyNotEnglish, REWRITE_IN_ENGLISH } from './l
 import { breaksChain, CHECK_FIRST, isTransient, recoverHint, SKIPPED_NOTE } from './recovery';
 import { chooseRoute, needsPlan, type RouteDecision } from './routing';
 import { turnEnding } from './ending';
+import { tidyReply } from './tidyReply';
 import { carryPlan, compactTurn, shrinkOldCalls, describeProblems, deadEndReply, DEAD_END_NOTE, finishIssues, finishNote, parsePlan, planContext, PLAN_TOOL, PLAN_TOOL_SPEC, RepeatGuard, type Problem } from './workPlan';
 
 export interface PendingQuestion {
@@ -60,6 +61,9 @@ const FREE_STEP_ROUNDS = 6;
 const ESCALATE_AFTER_ROUNDS = 3;
 /** Tool rounds a turn may take once Keo's builder is in use (a site is written one file at a time). */
 const BUILD_ROUNDS = 60;
+/** Working on a project's code (understanding, reviewing, changing it): reading a large project takes many rounds. */
+const CODE_ROUNDS = 100;
+const CODE_TOOL = /^files__(map|read|search_code|review|edit|change|check|notes|write|move|git)$/;
 /** Tools that change a build's files (build.start only when it made a new one). */
 const BUILD_CHANGES = /^build\.(write|append|edit|undo|picture|city|model)$/;
 /** Older desktop tools that computer__do and the other computer__ tools replace when Full control is on. */
@@ -469,6 +473,9 @@ export class AgentService {
     const meta: MessageMeta = { correlationId, tools: [] };
     if (this.resumedTurns.delete(sourceMessageId)) meta.resumed = true;
     let text = '';
+    /** Where each model round's text starts in the reply. */
+    const roundStarts: number[] = [];
+    let glueNext = false;
     let lastFlush = 0;
     const flush = (force = false) => {
       const now = Date.now();
@@ -587,6 +594,10 @@ export class AgentService {
               pencil: pencil.length > 0,
               recent: recentGroups,
               pendingTool: this.pending.get(conversationId)?.toolName ?? null,
+              codeProject: (() => {
+                const pid = this.conversations.get(conversationId)?.projectId;
+                return !!pid && !!settings.projectWorkspaces[pid];
+              })(),
             });
       for (const g of this.excludeGroups?.(conversationId) ?? []) groups.delete(g);
       // Within the most tools a service accepts (a long request that mentions many things would
@@ -716,7 +727,9 @@ export class AgentService {
       // Building a website or game is many small steps (one file per call): once the builder is in use
       // the turn may take up to BUILD_ROUNDS of them.
       let building = false;
-      const roundLimit = () => (building ? Math.max(baseRounds, BUILD_ROUNDS) : baseRounds);
+      let coding = false;
+      roundStarts.length = 0;
+      const roundLimit = () => (coding ? Math.max(baseRounds, CODE_ROUNDS) : building ? Math.max(baseRounds, BUILD_ROUNDS) : baseRounds);
       const note = (s: string) => {
         text += s;
         this.emit({ type: 'text_delta', conversationId, messageId: assistant.id, delta: s });
@@ -756,6 +769,9 @@ export class AgentService {
           meta.compactedResults = (meta.compactedResults ?? 0) + shortened;
           this.log.info('agent.context_compacted', { results: shortened }, correlationId);
         }
+        // After a round that only updated the checklist or offered next steps, the answer goes on: one part.
+        if (!glueNext) roundStarts.push(text.length);
+        glueNext = false;
         const sep = text && !text.endsWith('\n') ? '\n\n' : '';
         let first = true;
         // A model call that drops or comes back garbled (a connection cut mid-stream, a provider hiccup) is
@@ -810,7 +826,10 @@ export class AgentService {
               await new Promise((r) => setTimeout(r, 1000));
               continue;
             }
-            const again = e instanceof ProviderError && !signal.aborted && !streamed && attempt < 3 && (e.kind === 'malformed' || e.kind === 'network' || e.kind === 'timeout' || e.kind === 'server');
+            // A long task already under way waits out a short outage (about two and a half minutes in all)
+            // instead of throwing its work away; a fresh request tries a little and moves on.
+            const tries = toolRounds >= 3 ? 6 : 3;
+            const again = e instanceof ProviderError && !signal.aborted && !streamed && attempt < tries && (e.kind === 'malformed' || e.kind === 'network' || e.kind === 'timeout' || e.kind === 'server');
             if (!again) {
               // This model cannot answer just now (its own problem, not the user's account or sign-in): carry on with another.
               const elsewhere = e instanceof ProviderError && !signal.aborted && !streamed && (e.kind === 'malformed' || e.kind === 'network' || e.kind === 'timeout' || e.kind === 'server' || e.kind === 'rate_limit' || e.kind === 'bad_request');
@@ -821,7 +840,7 @@ export class AgentService {
               continue;
             }
             this.log.warn('agent.model_retry', { attempt, kind: e.kind, error: e.message.slice(0, 240), round: iteration }, correlationId);
-            await new Promise((r) => setTimeout(r, 1500 * attempt));
+            await new Promise((r) => setTimeout(r, attempt <= 2 ? 1500 * attempt : [10_000, 30_000, 60_000, 60_000][attempt - 3] ?? 60_000));
           }
         }
         const callMs = Date.now() - callStarted;
@@ -986,7 +1005,9 @@ export class AgentService {
         // Several on-screen steps in one reply (open → type → save) run in order; once one does not
         // work, the rest are not run — they would act on the wrong window or text.
         let chainBroken = false;
-        if (result.toolCalls.some((c) => c.name.startsWith('build__'))) {
+        if (result.toolCalls.some((c) => CODE_TOOL.test(c.name))) coding = true;
+        glueNext = result.toolCalls.length > 0 && result.toolCalls.every((c) => c.name === PLAN_TOOL || /^keo__next_step$/.test(c.name));
+        if (result.toolCalls.some((c) => c.name.startsWith('build__') || CODE_TOOL.test(c.name))) {
           building = true;
           // A build that started on a lighter model continues on the strongest one.
           if (!heavyOn && toHeavy()) {
@@ -1216,6 +1237,14 @@ export class AgentService {
       ? { kind: 'blocked' as const, why: `Paused: the AI allowance is used up${meta.paused.until ? ` until ${new Date(meta.paused.until).toLocaleString()}` : ''}. The work so far is kept.` }
       : turnEnding(finalStatus, meta, leftProblems, cut);
     if (ending) meta.ending = ending;
+    // The answer is what Keo said at the end; what it said along the way stays with the steps.
+    if (finalStatus === 'complete' && !meta.paused) {
+      const t = tidyReply(text, roundStarts);
+      if (t.narration) {
+        text = t.answer;
+        meta.narration = t.narration;
+      }
+    }
     const final = this.conversations.updateMessage(assistant.id, { content: text, status: finalStatus, meta });
     this.conversations.touch(conversationId);
     this.log.info('agent.turn_finished', { conversationId, status: finalStatus, chars: text.length, ending: ending?.kind ?? null }, correlationId);
@@ -1394,7 +1423,9 @@ export class AgentService {
       case 'failed':
         return {
           activity: a('failed', step?.error ?? 'Failed.'),
-          content: json({ status: 'failed', error: step?.error, code: step?.errorCode, ...(step?.errorCode && NEEDS_CHOICE.has(step.errorCode) ? {} : { next: recoverHint(capId, step?.error ?? '') }) }),
+          // A step that ran but did not pass its check (a typecheck with errors, a failing script) still
+          // has its result: the errors themselves are what is needed to fix it.
+          content: json({ status: 'failed', error: step?.error, code: step?.errorCode, ...(step?.errorCode && NEEDS_CHOICE.has(step.errorCode) ? {} : { next: recoverHint(capId, step?.error ?? '') }), ...(step?.result !== undefined && step?.result !== null ? { result: step.result } : {}) }),
           isError: true,
         };
       case 'cancelled':

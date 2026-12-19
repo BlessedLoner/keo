@@ -300,6 +300,7 @@ export const invokeSchemas = {
   'studio:characterVoice': z.object({ voice: z.string().regex(/^[a-z]{2,20}$/), text: z.string().trim().min(1).max(200), character: CharacterId.optional() }).strict(),
   // Keo's builder: the websites, apps and games Keo built.
   'builds:list': empty,
+  'builds:siteMessages': empty,
   'builds:get': z.object({ id: z.string().regex(/^bd_[a-z0-9]{6,24}$/) }).strict(),
   'builds:conversation': z.object({ id: z.string().regex(/^bd_[a-z0-9]{6,24}$/) }).strict(),
   'builds:open': z.object({ id: z.string().regex(/^bd_[a-z0-9]{6,24}$/), page: z.string().max(300).optional() }).strict(),
@@ -838,6 +839,8 @@ export interface InvokeOutputs {
   'studio:characters': Character[];
   'studio:characterVoice': { mimeType: string; base64: string };
   'builds:list': BuildSummary[];
+  /** The messages visitors sent with the forms of the user's published sites (Keo Cloud emails each one too). */
+  'builds:siteMessages': { signedIn: boolean; sites: Array<{ name: string; title: string; url: string; messages: Array<{ id: number; form: string; fields: Record<string, string>; at: string }> }> };
   'builds:conversation': { conversationId: string };
   'builds:get': { build: BuildSummary; folder: string; files: Array<{ path: string; bytes: number }>; pages: string[]; guide: string | null };
   'builds:open': { opened: boolean };

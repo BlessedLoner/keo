@@ -170,6 +170,7 @@ export const INVOKE_CHANNELS = [
   'studio:aiSound',
   'studio:talkPlan',
   'builds:list',
+  'builds:siteMessages',
   'builds:get',
   'builds:conversation',
   'builds:open',

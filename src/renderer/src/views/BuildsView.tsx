@@ -53,6 +53,7 @@ export function BuildsView() {
   // The request box: what the user types is exactly what Keo is asked (starter ideas only fill it in).
   const [request, setRequest] = useState<null | { text: string; change?: { id: string; title: string } }>(null);
   const buildNew = (start = '') => setRequest({ text: start });
+  const [inbox, setInbox] = useState(false);
 
   return (
     <div className="view">
@@ -62,6 +63,9 @@ export function BuildsView() {
           <p>Websites (with their backend), web apps and games Keo builds for you: real projects you can preview, change and put online.</p>
         </div>
         <div className="actions">
+          <button className="btn ghost" onClick={() => setInbox(true)} title="Messages visitors sent with your published sites’ forms">
+            <Icon name="mail" size={15} /> Site messages
+          </button>
           <button className="btn primary" onClick={() => void buildNew()}>
             <Icon name="plus" size={15} /> Build something
           </button>
@@ -106,6 +110,7 @@ export function BuildsView() {
           {selected && builds.data?.some((b) => b.id === selected) && <BuildDetail key={selected} id={selected} onChange={(b) => setRequest({ text: '', change: b })} onDeleted={() => { setSelected(null); void builds.refresh(); }} />}
         </div>
       )}
+      {inbox && <SiteMessages onClose={() => setInbox(false)} />}
       {request && (
         <RequestBox
           initial={request.text}
@@ -117,6 +122,71 @@ export function BuildsView() {
           }}
         />
       )}
+    </div>
+  );
+}
+
+/** The messages visitors sent with the forms of the user's published sites (each was emailed to them too). */
+function SiteMessages({ onClose }: { onClose: () => void }) {
+  const r = useInvoke('builds:siteMessages', {});
+  const sites = r.data?.sites ?? [];
+  const count = sites.reduce((n, s) => n + s.messages.length, 0);
+  return (
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div className="dialog site-messages" role="dialog" aria-modal="true" aria-labelledby="sm-title">
+        <h2 id="sm-title">Site messages</h2>
+        <p className="small muted">What visitors sent with the forms on your published sites. Keo Cloud also emails each one to your Keo account’s address.</p>
+        <ErrorBanner error={r.error} onRetry={() => void r.refresh()} />
+        {r.data && !r.data.signedIn && <p className="small">Sign in to your Keo account to see them (Settings → Providers).</p>}
+        {r.data?.signedIn && !sites.length && <p className="small muted">You have no published sites yet. Ask Keo to put a build online.</p>}
+        {r.data?.signedIn && sites.length > 0 && !count && <p className="small muted">No messages yet.</p>}
+        <div className="sm-list">
+          {sites
+            .filter((s) => s.messages.length)
+            .map((s) => (
+              <section key={s.name}>
+                <h3>
+                  {s.title || s.name}{' '}
+                  <a className="small muted" href={s.url} target="_blank" rel="noreferrer">
+                    {s.url.replace(/^https:\/\//, '')}
+                  </a>
+                </h3>
+                {s.messages.map((m) => {
+                  const email = Object.entries(m.fields).find(([k, v]) => /e-?mail/i.test(k) && /@/.test(v))?.[1];
+                  return (
+                    <article key={m.id} className="sm-item">
+                      <div className="row small muted" style={{ gap: 8 }}>
+                        <strong style={{ color: 'var(--text)' }}>{m.form}</strong>
+                        <span>{timeAgo(m.at)}</span>
+                        {email && (
+                          <a className="grow" style={{ textAlign: 'right' }} href={`mailto:${email}`}>
+                            Reply
+                          </a>
+                        )}
+                      </div>
+                      <dl>
+                        {Object.entries(m.fields).map(([k, v]) => (
+                          <div key={k}>
+                            <dt>{k}</dt>
+                            <dd>{v}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </article>
+                  );
+                })}
+              </section>
+            ))}
+        </div>
+        <div className="actions">
+          <button className="btn ghost" onClick={() => void r.refresh()}>
+            Refresh
+          </button>
+          <button className="btn primary" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

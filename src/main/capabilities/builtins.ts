@@ -134,6 +134,12 @@ export async function waitForText(d: CapabilityDeps, hwnd: string, want: string,
 export const FRESH_TARGET_NOTE = ' Keo brings the window to the front itself as part of the approved action, so you do not need desktop__focus_window first. Take the target from desktop__list_windows in this conversation; never invent handles.';
 
 export interface CapabilityDeps {
+  /** What Keo learned about each project's code (files__notes), kept between turns. */
+  codeNotes?: import('../projects/codebase').CodeNotes;
+  /** One careful review of a piece of code by the user's AI (its strongest model): the reply text. */
+  reviewCode?: (system: string, user: string, signal: AbortSignal) => Promise<string>;
+  /** Makes a folder the user named (and approved) a project's code folder; joins this chat to it. */
+  openCodeFolder?: (dir: string, name: string | null, conversationId: string | null) => { projectId: string; name: string; created: boolean };
   /** Whether desktop__draw_picture (traced real pictures) can run now. */
   drawPictureAvailable?: () => boolean;
   memory: MemoryRepo;
