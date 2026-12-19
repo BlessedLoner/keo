@@ -4,6 +4,7 @@ import { emblemFor, usePresence, useVoiceReporting } from '../lib/presence';
 import type { Settings } from '@shared/settings';
 import type { EmblemState } from '../components/KeoEmblem';
 import { invoke, subscribe } from '../lib/api';
+import { callMic } from '../lib/callMic';
 import { useInvoke, type Query } from '../lib/hooks';
 import { voice, type VoiceState } from '../lib/voice';
 
@@ -84,6 +85,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         } else if (c.type === 'voice_cancel') {
           voice.abort();
           voice.stopSpeaking();
+        } else if (c.type === 'call_mic') {
+          void callMic(c.on);
         }
       }),
     [voiceSettings],

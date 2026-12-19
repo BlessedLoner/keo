@@ -63,7 +63,9 @@ export type PresenceCommand =
   | { type: 'announce'; text: string }
   | { type: 'voice_listen'; id: string }
   | { type: 'voice_say'; id: string; text: string; queue?: boolean }
-  | { type: 'voice_cancel' };
+  | { type: 'voice_cancel' }
+  /** A real-time call: stream the microphone to Keo while it is on. */
+  | { type: 'call_mic'; on: boolean };
 
 export interface KeoBridge {
   invoke<C extends InvokeChannel>(channel: C, input?: InvokeInput<C>): Promise<IpcResult<InvokeOutputs[C]>>;

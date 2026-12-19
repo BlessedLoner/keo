@@ -13,6 +13,12 @@ export interface VoiceModeView {
   heard: string | null;
   /** Last thing Keo said. */
   said: string | null;
+  /** A real-time call: the microphone stays open and the person can talk over Keo. */
+  realtime?: boolean;
+  /** The microphone is muted in the call. */
+  muted?: boolean;
+  /** The person's words while they are still talking (a live caption). */
+  hearing?: string;
 }
 
 export interface VoiceModeDeps {
@@ -35,6 +41,10 @@ export interface VoiceModeDeps {
   changed(v: VoiceModeView): void;
   /** Background jobs started from this conversation that are still running (their approvals are asked by voice too). */
   jobConversations?(): Array<{ conversationId: string; title: string }>;
+  /** Stops Keo's voice at once (the person talked over it). */
+  hush?(): void;
+  /** Stops the reply Keo is still working on (the person said something new). */
+  cancelTurn?(): void;
 }
 
 const STOP = /^\s*(ok(ay)?[,.\s]+)?(stop|that'?s all|that is all|that'?ll be all|goodbye|bye|good ?night|thanks?,? keo|thank you,? keo|never ?mind|cancel|go to sleep|we'?re done|i'?m done)\b/i;
@@ -86,6 +96,9 @@ export class VoiceMode {
   private announcements: string[] = [];
   /** Background-job approvals already asked in this conversation. */
   private askedJobSteps = new Set<string>();
+  /** The reply being handled, and the one the person talked over (the rest of it is not said). */
+  private turn = 0;
+  private cut = -1;
 
   constructor(private readonly d: VoiceModeDeps) {}
 
@@ -95,6 +108,29 @@ export class VoiceMode {
 
   isActive(): boolean {
     return this.view.active;
+  }
+
+  /** Real-time call details shown on the call screen. */
+  setCall(p: Pick<VoiceModeView, 'realtime' | 'muted' | 'hearing'>): void {
+    this.set(p);
+  }
+
+  /**
+   * The person talked over Keo: it stops speaking at once, and a reply still being worked on is
+   * stopped (their new words are the next turn). Nothing happens while Keo is already listening.
+   */
+  interrupt(): void {
+    if (!this.view.active || (this.view.state !== 'speaking' && this.view.state !== 'thinking')) return;
+    const was = this.view.state;
+    this.cut = this.turn;
+    this.d.hush?.();
+    if (was === 'thinking') this.d.cancelTurn?.();
+    this.d.audit.record({ kind: 'voice.mode', decision: 'interrupted', detail: { while: was } });
+    this.set({ state: 'listening' });
+  }
+
+  private wasCut(turn: number): boolean {
+    return this.cut === turn;
   }
 
   private set(p: Partial<VoiceModeView>): void {
@@ -194,12 +230,18 @@ export class VoiceMode {
       let text = pending;
       pending = null;
       if (!text) {
+        this.cut = -1;
         await this.atPause(session);
         if (!this.alive(session)) return;
         this.set({ state: 'listening' });
         const r = await this.d.listen();
         if (!this.alive(session)) return;
         text = r.text?.trim() || null;
+        if (!text && r.reason === 'idle') {
+          // A real-time call that went quiet for a long while.
+          await this.say(session, 'It has gone quiet, so I’ll hang up. Call me any time.');
+          return this.stop('idle');
+        }
         if (!text) {
           const quietReason = r.reason === 'silence' || r.reason === 'no_speech' || r.reason === 'unclear';
           // A hiccup of the recognizer (microphone briefly busy, helper restarting) is retried twice.
@@ -233,6 +275,7 @@ export class VoiceMode {
   }
 
   private async handle(session: number, text: string, presend?: { done: Promise<Message> }): Promise<void> {
+    const turn = ++this.turn;
     this.set({ heard: text, state: 'thinking' });
     // Speak finished sentences while the model is still writing (the answer starts sooner).
     let raw = '';
@@ -241,7 +284,7 @@ export class VoiceMode {
     const off = this.d.onReplyText?.((delta) => {
       raw += delta;
       const end = lastSentenceEnd(raw);
-      if (end <= spokenUpTo || !this.alive(session)) return;
+      if (end <= spokenUpTo || !this.alive(session) || this.wasCut(turn)) return;
       const chunk = spokenVersion(raw.slice(spokenUpTo, end), 400);
       spokenUpTo = end;
       // Queued at once: the voice says the parts back to back, like one answer.
@@ -262,7 +305,8 @@ export class VoiceMode {
       off?.();
     }
     await early();
-    if (!this.alive(session)) return;
+    // Talked over: the rest of this reply is not said (the text is on screen).
+    if (!this.alive(session) || this.wasCut(turn)) return;
     // Actions still waiting for approval after the reply: ask now (instead of reading out "waiting for approval").
     let decided = false;
     for (let pa = this.pendingApproval(asked); pa && this.alive(session); pa = this.pendingApproval(asked)) {
@@ -315,7 +359,7 @@ export class VoiceMode {
         settled = true;
       },
     );
-    while (!settled && this.alive(session)) {
+    while (!settled && this.alive(session) && !this.wasCut(this.turn)) {
       const step = this.pendingApproval(asked);
       if (step) {
         asked.add(step.step.id);
@@ -370,7 +414,7 @@ export class VoiceMode {
 
   /** Says one part of a reply right after the parts before it (no pause in between). */
   private async sayQueued(session: number, text: string): Promise<void> {
-    if (!this.alive(session) || !text) return;
+    if (!this.alive(session) || !text || this.wasCut(this.turn)) return;
     this.set({ state: 'speaking', said: text });
     try {
       await this.d.speak(text, { queue: true });

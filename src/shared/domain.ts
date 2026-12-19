@@ -587,7 +587,7 @@ export interface Presence {
   /** Unfinished tasks (newest first, at most four): title and truthful state only. */
   tasks: Array<{ id: string; title: string; state: 'running' | 'waiting' | 'needs_you' | 'uncertain'; step: string | null }>;
   /** Hands-free conversation after the wake word. */
-  voiceMode: { active: boolean; state: 'off' | 'listening' | 'thinking' | 'speaking' | 'confirming'; heard: string | null; said: string | null };
+  voiceMode: { active: boolean; state: 'off' | 'listening' | 'thinking' | 'speaking' | 'confirming'; heard: string | null; said: string | null; realtime?: boolean; muted?: boolean; hearing?: string };
   updatedAt: ISODate;
 }
 

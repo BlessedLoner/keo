@@ -554,6 +554,11 @@ export const invokeSchemas = {
   'live:audio': z.object({ pcm: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= 64 * 1024, 'pcm size') }).strict(),
   /** Keo's voice started or stopped playing (so the user can talk over it). */
   'live:speaking': z.object({ on: z.boolean() }).strict(),
+  /** 100 ms of microphone audio during a real-time call (16 kHz, 16-bit mono PCM). */
+  'call:audio': z.object({ pcm: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= 64 * 1024, 'pcm size') }).strict(),
+  'call:mute': z.object({ muted: z.boolean() }).strict(),
+  /** A sentence typed during a call (counts as said). */
+  'call:type': z.object({ text: z.string().trim().min(1).max(2000) }).strict(),
   /** Developers only (not in the installed app): a recording streamed through Live mode's listening, to compare providers. */
   'voice:liveBench': z.object({ pcm: z.instanceof(Uint8Array).refine((b) => b.byteLength > 0 && b.byteLength <= 8 * 1024 * 1024, 'pcm size'), provider: z.enum(['deepgram', 'speechmatics']), language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default('en') }).strict(),
 
@@ -993,6 +998,9 @@ export interface InvokeOutputs {
   'agents:start': { id: string; state: string };
   'live:audio': { ok: true };
   'live:speaking': { ok: true };
+  'call:audio': { ok: true };
+  'call:mute': { ok: true };
+  'call:type': { ok: true };
   'voice:liveBench': { text: string; provider: string; firstWordsMs: number | null; lastWordsAfterEndMs: number | null; seconds: number; error?: string };
   'app:quit': { ok: true };
   'presence:get': Presence;

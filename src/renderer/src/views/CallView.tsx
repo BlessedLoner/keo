@@ -94,12 +94,48 @@ export function CallView() {
   const secs = since ? Math.max(0, Math.floor((now - since) / 1000)) : 0;
   const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
   const mode = inCall ? vm!.state : 'off';
-  const word = !inCall ? 'Call Keo' : mode === 'listening' ? 'Listening' : mode === 'speaking' ? 'Speaking' : mode === 'confirming' ? 'Yes or no?' : 'Thinking';
-  // One line at most: what Keo just said (or what it heard), never a wall of text.
-  const last = inCall ? (mode === 'speaking' && vm!.said ? vm!.said : vm!.heard ? `“${vm!.heard}”` : null) : null;
+  const realtime = inCall && !!vm!.realtime;
+  const muted = inCall && !!vm!.muted;
+  const hearing = inCall ? (vm!.hearing ?? '').trim() : '';
+  const word = !inCall ? 'Call Keo' : muted ? 'Muted' : hearing && mode !== 'speaking' ? 'Listening' : mode === 'listening' ? 'Listening' : mode === 'speaking' ? 'Keo is speaking' : mode === 'confirming' ? 'Yes or no?' : 'Thinking';
+  // One short line under the word: what to do now (a real-time call needs no button between turns).
+  const hint = !inCall
+    ? 'Then just talk, like a phone call.'
+    : muted
+      ? 'Keo can’t hear you. Unmute to talk.'
+      : mode === 'speaking'
+        ? realtime
+          ? 'Just talk to interrupt.'
+          : 'Keo listens again when it finishes.'
+        : mode === 'thinking'
+          ? realtime
+            ? 'Talk to change or add something.'
+            : 'Working on it…'
+          : mode === 'confirming'
+            ? 'Say yes or no.'
+            : realtime
+              ? 'Talk normally. Keo answers when you stop.'
+              : 'Talk now. Keo answers when you stop.';
+  // Captions: the user's words as they talk, then what Keo is saying.
+  const you = inCall ? (hearing || (vm!.heard ?? '')) : '';
+  const keo = inCall && (mode === 'speaking' || mode === 'confirming') ? (vm!.said ?? '') : '';
+
+  const [typing, setTyping] = useState(false);
+  const [draft, setDraft] = useState('');
+  const sendTyped = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft('');
+    try {
+      await invoke('call:type', { text });
+    } catch (e) {
+      ui.error(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const mute = () => void invoke('call:mute', { muted: !muted }).catch((e: unknown) => ui.error(e instanceof Error ? e.message : String(e)));
 
   return (
-    <div className={`callview ${inCall ? 'on' : 'off'} state-${state} mode-${mode}`}>
+    <div className={`callview ${inCall ? 'on' : 'off'} state-${state} mode-${mode} ${muted ? 'muted' : ''} ${realtime && typing ? 'typing' : ''}`}>
       <div className="cv-bg" aria-hidden="true" />
       <div className="cv-halo" aria-hidden="true" />
       <canvas ref={canvas} className="cv-sphere" aria-hidden="true" />
@@ -120,16 +156,58 @@ export function CallView() {
         <div className="cv-big" key={word}>
           {word}
         </div>
-        <Wave active={inCall && (mode === 'listening' || mode === 'speaking')} />
-        <div className={`cv-last ${last ? 'on' : ''}`} key={last ?? 'none'} title={last ?? undefined}>
-          {last ?? ' '}
+        <div className="cv-hintline">{hint}</div>
+        <Wave active={inCall && !muted && (mode === 'listening' || mode === 'speaking' || !!hearing)} />
+        <div className="cv-captions">
+          <div className={`cv-cap you ${you ? 'on' : ''} ${hearing ? 'live' : ''}`} title={you || undefined}>
+            {you ? (
+              <>
+                <b>You</b> {you}
+              </>
+            ) : (
+              ' '
+            )}
+          </div>
+          <div className={`cv-cap keo ${keo ? 'on' : ''}`} title={keo || undefined}>
+            {keo ? (
+              <>
+                <b>Keo</b> {keo}
+              </>
+            ) : (
+              ' '
+            )}
+          </div>
         </div>
       </div>
+      {realtime && typing && (
+        <form
+          className="cv-type"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendTyped();
+          }}
+        >
+          <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type instead of talking" aria-label="Type a message to Keo" maxLength={2000} />
+          <button type="submit" className="cv-send" aria-label="Send" disabled={!draft.trim()}>
+            <Icon name="send" size={15} />
+          </button>
+        </form>
+      )}
       <footer className="cv-dock">
+        {inCall && (
+          <button className={`cv-round ${muted ? 'on' : ''}`} onClick={mute} disabled={!realtime} aria-pressed={muted} aria-label={muted ? 'Unmute' : 'Mute'} title={realtime ? (muted ? 'Unmute' : 'Mute') : 'Mute works when you are signed in to Keo Cloud'}>
+            <Icon name={muted ? 'mute' : 'mic'} size={20} />
+          </button>
+        )}
         <button className={`cv-call ${inCall ? 'end' : 'start'}`} disabled={busy} onClick={() => void toggle()} aria-label={inCall ? 'End the call' : 'Start a call'} title={inCall ? 'End the call (or say “hang up”)' : 'Start a call (or say “call Keo”)'}>
           <span className="cv-ring" aria-hidden="true" />
-          <Icon name={inCall ? 'phone' : 'mic'} size={24} />
+          <Icon name="phone" size={24} />
         </button>
+        {inCall && (
+          <button className={`cv-round ${typing ? 'on' : ''}`} onClick={() => setTyping((t) => !t)} disabled={!realtime} aria-pressed={typing} aria-label="Type instead" title={realtime ? 'Type instead of talking' : 'Typing works when you are signed in to Keo Cloud'}>
+            <Icon name="text" size={20} />
+          </button>
+        )}
       </footer>
     </div>
   );

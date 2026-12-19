@@ -578,3 +578,28 @@ html.control-root, html.control-root body { background: transparent !important; 
 .kp-ask .pencil-mic { width: 40px; height: 40px; border-radius: 14px; }
 .kp-ask .pencil-send { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 14px; }
 .kp-ask .pencil-send .spinner { border-top-color: #0a0a0c; }
+
+/* The call (2026-12-19): a real-time call — words as you talk, Keo's words as it speaks, mute, type, end. */
+.callview .cv-hintline { font-size: 13px; color: var(--text-3); min-height: 1.3em; }
+.callview .cv-captions { display: flex; flex-direction: column; gap: 6px; width: min(600px, 100%); min-height: 3.4em; }
+.cv-cap { font-size: 14px; line-height: 1.5; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity 0.25s; }
+.cv-cap.on { opacity: 1; }
+.cv-cap b { font: 600 10.5px/1 var(--display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-3); margin-right: 8px; }
+.cv-cap.you.live { color: #fff; }
+.cv-cap.keo { color: #f4f4f2; }
+.callview .cv-center { bottom: 160px; }
+.callview .cv-dock { gap: 26px; }
+.cv-round { width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--hair-2); background: rgba(255, 255, 255, 0.06); color: #fff; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(14px); transition: background 0.2s; }
+.cv-round:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.cv-round.on { background: #fff; color: #050506; }
+.cv-round:disabled { opacity: 0.4; cursor: default; }
+.cv-type { position: absolute; left: 50%; bottom: 132px; transform: translateX(-50%); width: min(520px, calc(100% - 40px)); display: flex; gap: 8px; padding: 6px 6px 6px 16px; border-radius: 999px; border: 1px solid var(--hair-2); background: rgba(18, 18, 21, 0.7); backdrop-filter: blur(20px); z-index: 3; }
+.cv-type input { flex: 1; border: 0; background: transparent; color: #fff; font-size: 14px; outline: none; }
+.cv-send { width: 36px; height: 36px; border-radius: 50%; border: 0; background: #fff; color: #050506; display: grid; place-items: center; cursor: pointer; }
+.cv-send:disabled { opacity: 0.4; }
+.callview.muted .cv-sphere { opacity: 0.55; }
+@media (max-height: 640px) {
+  .callview .cv-center { bottom: 130px; }
+  .cv-type { bottom: 108px; }
+}
+.callview.typing .cv-center { bottom: 200px; }

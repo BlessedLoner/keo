@@ -143,6 +143,7 @@ import { chooseRoute } from './agent/routing';
 import { ChatSync } from './sync/chatSync';
 import { KEO_CLOUD } from '../shared/cloud';
 import { LiveSpeech, type LiveSocket } from './voice/liveSpeech';
+import { CallEar } from './voice/callEar';
 import { LiveMode, type LiveRunResult } from './voice/liveMode';
 import type { LiveCommand } from './voice/liveCommands';
 import { screenMap } from './desktop/fastHands';
@@ -472,6 +473,8 @@ export class Services {
     control?: ControlUi;
   } = { showCommandBar: () => undefined, notify: () => undefined };
   readonly voiceMode: VoiceMode;
+  /** A call's real-time listening (the microphone streamed the whole call; talk over Keo to interrupt). */
+  readonly callEar: CallEar;
   readonly porcupine: PorcupineWakeEngine;
   /** Renderer round-trips for voice mode (recording, speaking), keyed by request id. */
   private voiceWaiters = new Map<string, (v: { text: string | null; reason: string }) => void>();
@@ -1678,10 +1681,15 @@ export class Services {
     });
     this.voiceMode = new VoiceMode({
       listen: () => {
+        // A real-time call: the microphone is already open, and what was said meanwhile is not lost.
+        if (this.callEarStarting) return this.callEarStarting.then(() => this.voiceListenNow(d));
+        if (this.voiceMode.get().realtime) return this.callEar.listen();
         // Nothing may still be speaking (or start speaking late) while the microphone is open.
         this.push('presence:command', { type: 'stop_speaking' });
         return d.voiceIo ? d.voiceIo.listen() : this.voiceListen();
       },
+      hush: () => this.push('presence:command', { type: 'stop_speaking' }),
+      cancelTurn: () => void this.agent.cancel(this.commandConversation(), 'The user started talking during the call.'),
       speak: (text, opts) => (d.voiceIo ? d.voiceIo.speak(text) : this.voiceSpeak(text, !!opts?.queue)),
       send: (text) => {
         try {
@@ -1719,8 +1727,23 @@ export class Services {
           this.wake.cancelCapture();
           this.push('presence:command', { type: 'stop_speaking' });
           this.push('presence:command', { type: 'voice_cancel' });
+          if (this.callEar.active || v.realtime) {
+            this.push('presence:command', { type: 'call_mic', on: false });
+            void this.callEar.stop();
+          }
         }
       },
+    });
+    this.callEar = new CallEar({
+      speech: this.liveSpeech,
+      busy: () => {
+        const st = this.voiceMode.get().state;
+        return st === 'speaking' || st === 'thinking' ? st : null;
+      },
+      saying: () => (this.voiceMode.get().state === 'speaking' ? this.voiceMode.get().said : null),
+      interrupt: () => this.voiceMode.interrupt(),
+      hearing: (text) => this.voiceMode.setCall({ hearing: text }),
+      log: { info: (e, x) => this.log.info(e, x), warn: (e, x) => this.log.warn(e, x) },
     });
     let lastWake = JSON.stringify(this.settings.get().wake);
     // The file index is opened ahead of the first search (it takes a few seconds cold).
@@ -2200,7 +2223,7 @@ export class Services {
     await this.noteActiveWindow();
     if (this.settings.get().ui.keoModeOnWake && !KEO_MODE_OPEN.test(rest)) this.ui.showMain?.('call');
     // Hands-free: talk with Keo by voice (no command bar); "stop" ends it.
-    this.voiceMode.start(rest);
+    this.beginCall(rest);
   }
 
   /** The window the user was in when they called Keo (wake word or Ctrl+K), for "this", "here", "line 10"… */
@@ -4354,7 +4377,7 @@ export class Services {
     if (this.ui.showMain) this.ui.showMain('call');
     else this.ui.showKeoMode?.();
     this.audit.record({ kind: 'keomode', decision: 'opened' });
-    if (!this.voiceMode.isActive()) void this.noteActiveWindow().finally(() => this.voiceMode.start());
+    if (!this.voiceMode.isActive()) void this.noteActiveWindow().finally(() => this.beginCall());
   }
 
   /** The optional full-screen version of the call (from the Call view). */
@@ -4565,7 +4588,59 @@ export class Services {
   startVoiceMode(): void {
     // A call and Live never listen and talk at the same time.
     if (this.liveMode.isActive()) this.liveMode.stop();
-    void this.noteActiveWindow().finally(() => this.voiceMode.start());
+    void this.noteActiveWindow().finally(() => this.beginCall());
+  }
+
+  /** While a call's real-time listening opens, listening waits for it (rather than recording). */
+  private callEarStarting: Promise<void> | null = null;
+
+  /** Starts a call (or, already in one, hands it the command said with the wake word). */
+  private beginCall(first?: string): void {
+    if (this.liveMode.isActive()) this.liveMode.stop();
+    const already = this.voiceMode.isActive();
+    this.voiceMode.start(first);
+    if (already) return;
+    this.voiceMode.setCall({ realtime: false, muted: false, hearing: '' });
+    const starting = this.startCallEar().finally(() => {
+      if (this.callEarStarting === starting) this.callEarStarting = null;
+    });
+    this.callEarStarting = starting;
+  }
+
+  /** One turn's listening, the way this call listens (in real time, or one recording at a time). */
+  private voiceListenNow(d: ServiceDeps): Promise<{ text: string | null; reason: string }> {
+    if (this.voiceMode.get().realtime) return this.callEar.listen();
+    this.push('presence:command', { type: 'stop_speaking' });
+    return d.voiceIo ? d.voiceIo.listen() : this.voiceListen();
+  }
+
+  /**
+   * A call listens in real time when the user is signed in to Keo Cloud (the same listening as Live
+   * mode): the microphone stays open, so they just talk, and talking over Keo interrupts it. Without
+   * it the call records one sentence at a time, as before.
+   */
+  private async startCallEar(): Promise<void> {
+    if (this.deps.voiceIo || this.callEar.active) return;
+    await this.account.fresh().catch(() => undefined);
+    if (!this.account.token()) return;
+    try {
+      await this.ui.ensureVoiceWindow?.();
+      // The PC's language, as Live mode uses.
+      await this.callEar.start(Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2) || 'en');
+      // The call ended while the listening opened.
+      if (!this.voiceMode.isActive()) return void this.callEar.stop();
+      this.voiceMode.setCall({ realtime: true });
+      this.push('presence:command', { type: 'call_mic', on: true });
+      this.log.info('call.realtime_on');
+    } catch (e) {
+      this.log.warn('call.realtime_unavailable', { error: (e as Error).message.slice(0, 160) });
+    }
+  }
+
+  /** Mutes or unmutes the microphone in a call. */
+  muteCall(muted: boolean): void {
+    this.callEar.setMuted(muted);
+    if (this.voiceMode.isActive()) this.voiceMode.setCall({ muted });
   }
 
   /**

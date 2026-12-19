@@ -1360,6 +1360,18 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       s.liveMode.speakingNow(on);
       return { ok: true as const };
     },
+    'call:audio': ({ pcm }) => {
+      s.callEar.audio(pcm);
+      return { ok: true as const };
+    },
+    'call:mute': ({ muted }) => {
+      s.muteCall(muted);
+      return { ok: true as const };
+    },
+    'call:type': ({ text }) => {
+      s.callEar.typed(text);
+      return { ok: true as const };
+    },
     'voice:liveBench': async ({ pcm, provider, language }) => {
       if (host.appInfo().packaged) throw new Error('Not available in the installed app.');
       return s.liveSpeech.transcribe(pcm, { provider, language });
