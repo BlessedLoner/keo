@@ -10,6 +10,8 @@ export type LiveCommand =
   | { kind: 'type'; text: string; target: string | null; add?: boolean }
   | { kind: 'keys'; combo: string; say: string }
   | { kind: 'scroll'; direction: 'up' | 'down'; amount: number }
+  /** Search inside the app in front ("search for GTA" in the Store, Edge, YouTube…). */
+  | { kind: 'search'; query: string }
   | { kind: 'control'; what: 'stop_live' | 'pause' | 'resume' | 'yes' | 'no' | 'undo_last' };
 
 /** Words that are a key or a shortcut rather than something on the screen ("press enter", "save"). */
@@ -65,6 +67,11 @@ export function parseLive(spoken: string): LiveCommand | null {
 
   const scroll = /^scroll (up|down)( (a (little|bit)|a lot|more|to the (top|bottom)))?$/.exec(t);
   if (scroll) return { kind: 'scroll', direction: scroll[1] as 'up' | 'down', amount: /a lot|top|bottom/.test(scroll[2] ?? '') ? 15 : /little|bit/.test(scroll[2] ?? '') ? 3 : 6 };
+
+  // "search for GTA", "look up cheap flights", "search GTA" — in the app in front (never "search on the page": that is Find, above).
+  // A task ("search for flights and book the cheapest") is for Keo's agent, not a single search.
+  const search = /^(search|look up|google)( for| up)? (.+)$/i.exec(s);
+  if (search && !/^(the |this |a )?(file|folder|files)\b/i.test(search[3]!) && search[3]!.split(/\s+/).length <= 8 && !/\b(and|then)\b/i.test(search[3]!)) return { kind: 'search', query: search[3]!.replace(/^["“']|["”']$/g, '').trim() };
 
   const open = /^(open|launch|start|run)( up)? (the )?(.+?)( app)?$/.exec(t);
   if (open && !/\b(the|a) (file|folder|link|tab)\b/.test(open[4]!) && open[4]!.split(' ').length <= 4) return { kind: 'open', app: s.slice(s.toLowerCase().indexOf(open[4]!), s.toLowerCase().indexOf(open[4]!) + open[4]!.length) };

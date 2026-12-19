@@ -42,18 +42,24 @@ export interface LiveModeDeps {
    * user's apps and the words on the screen ("opening the pad" → open Notepad); null: more than a step.
    */
   interpret?(text: string, hints: string[]): Promise<LiveCommand | null>;
-  /** More than one step: Keo's full agent; resolves with a short reply to say. */
-  ask(text: string): Promise<string>;
+  /** More than one step: Keo's full agent; resolves with a short reply to say. Aborting stops that task. */
+  ask(text: string, signal?: AbortSignal): Promise<string>;
   /** Says something short (Keo's voice). */
   say(text: string): void;
   /** Stops Keo talking at once (the user is speaking). */
   hush(): void;
   changed(v: LiveView): void;
+  /** Live turned on or off (the wake word and voice conversations step aside while it is on). */
+  onActive?(on: boolean): void;
   log: { info(event: string, data?: Record<string, unknown>): void; warn(event: string, data?: Record<string, unknown>): void };
   /** How long a newly opened page is given before typing (tests: 0). */
   settleMs?: number;
   /** Minutes of silence before Live mode turns itself off (default 3). */
   idleMinutes?: number;
+  /** How long after the speaker pauses Keo waits for more words before acting (default 650 ms; tests: 0). */
+  graceMs?: number;
+  /** Words heard with no pause after them act after this long anyway (default 2500 ms). */
+  flushMs?: number;
 }
 
 interface Item {
@@ -78,6 +84,10 @@ export class LiveMode {
   private idle: ReturnType<typeof setTimeout> | null = null;
   private endTimer: ReturnType<typeof setTimeout> | null = null;
   private hints: string[] = [];
+  /** The full task running now (Keo's agent), so a new instruction can take over from it. */
+  private asking: AbortController | null = null;
+  /** What Keo said last and until when it may still be heard (its own voice coming back through the mic). */
+  private echo: { words: Set<string>; until: number } | null = null;
 
   constructor(private readonly d: LiveModeDeps) {}
 
@@ -97,6 +107,8 @@ export class LiveMode {
   async start(language = 'en'): Promise<void> {
     if (this.v.active) return;
     this.set({ active: true, state: 'starting', heard: '', last: null, error: null });
+    this.paused = false;
+    this.d.onActive?.(true);
     try {
       const hints = await this.d.hints().catch(() => []);
       this.hints = hints;
@@ -126,6 +138,7 @@ export class LiveMode {
     } catch (e) {
       this.session = null;
       this.set({ active: false, state: 'off', error: e instanceof Error ? e.message : String(e) });
+      this.d.onActive?.(false);
     }
   }
 
@@ -138,8 +151,11 @@ export class LiveMode {
     this.queue = [];
     this.pendingYes = null;
     this.buffer = '';
+    this.asking?.abort();
+    this.asking = null;
     void s?.stop().catch(() => undefined);
     this.set({ active: false, state: 'off', error: error ?? null });
+    this.d.onActive?.(false);
     this.d.log.info('live.stopped', { error: !!error, ...(error ? { why: error.slice(0, 160) } : {}) });
   }
 
@@ -160,6 +176,11 @@ export class LiveMode {
 
   private partial(text: string): void {
     this.armIdle();
+    // Still talking: the instruction is not finished yet (a pause in the middle of a sentence).
+    if (this.endTimer) {
+      clearTimeout(this.endTimer);
+      this.endTimer = null;
+    }
     // The user is speaking: Keo stops talking at once and listens.
     if (this.speaking) {
       this.speaking = false;
@@ -172,32 +193,79 @@ export class LiveMode {
     this.buffer = `${this.buffer} ${text}`.trim();
     this.set({ heard: this.buffer });
     // The instruction is complete when the speech service says the speaker paused (onEnd), never on a
-    // full stop alone: speech-to-text puts full stops mid-phrase ("Open Note." … "pad").
+    // full stop alone: speech-to-text puts full stops mid-phrase ("Open Note." … "pad"). Should no pause
+    // be reported (noise in the room), the words still act after a moment, never with the next command.
+    this.schedule(this.d.flushMs ?? 2500);
+  }
+
+  private schedule(ms: number): void {
+    if (this.endTimer) clearTimeout(this.endTimer);
+    this.endTimer = setTimeout(() => this.flush(), ms);
   }
 
   private utteranceEnd(): void {
+    const said = this.buffer.trim();
+    if (!said) return;
+    // A short complete command ("scroll down", "enter", "yes") acts at once; anything else waits a moment
+    // for more words, so "open… Microsoft Edge" said with a pause stays one instruction.
+    const cmd = parseLive(said);
+    if (cmd && (cmd.kind === 'keys' || cmd.kind === 'scroll' || cmd.kind === 'control')) return this.flush();
+    this.schedule(this.d.graceMs ?? 650);
+  }
+
+  private flush(): void {
     if (this.endTimer) clearTimeout(this.endTimer);
+    this.endTimer = null;
     const said = this.buffer.trim();
     this.buffer = '';
-    if (said) this.heard(said);
+    if (!said) return;
+    if (this.isEcho(said)) {
+      this.d.log.info('live.own_voice_ignored', { words: said.split(/\s+/).length });
+      this.set({ heard: '' });
+      return;
+    }
+    this.heard(said);
+  }
+
+  /** Keo's own words coming back through the microphone (a voice the echo canceller cannot remove). */
+  private isEcho(said: string): boolean {
+    if (!this.echo || Date.now() > this.echo.until) return false;
+    const words = said.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+    // Short answers ("yes", "no", "scroll down") are the user's even when Keo just said those words.
+    if (words.length < 3) return false;
+    const same = words.filter((w) => this.echo!.words.has(w)).length;
+    return same / words.length >= 0.7;
   }
 
   /** One finished instruction (the user's own words). */
   heard(said: string): void {
     this.d.log.info('live.heard', { words: said.split(/\s+/).length });
-    // A long sentence may hold several instructions: "open Chrome then click new tab".
-    const parts = said.split(/\s*(?:,?\s*\b(?:and then|then|after that|and)\b\s+|[.;]\s+)(?=(?:open|click|double|right|type|write|press|scroll|go|save|copy|paste|select|undo|tap)\b)/i).filter((p) => p.trim());
+    // A long sentence may hold several instructions: "open the Store, search for GTA, then scroll down".
+    const parts = said.split(/\s*(?:,?\s*\b(?:and then|then|after that|and)\b\s+|[.;,]\s+)(?=(?:open|launch|start|click|double|right|type|write|press|scroll|go|save|copy|paste|select|undo|tap|search|look up|google|close|switch to|play|zoom)\b)/i).filter((p) => p.trim());
+    let fresh = false;
     for (const p of parts) {
       const cmd = parseLive(p);
       if (cmd?.kind === 'control') {
         this.control(cmd.what);
         continue;
       }
-      if (this.pendingYes && !cmd) {
+      if (this.pendingYes) {
         // Anything other than yes or no while Keo waits: the question is dropped, the new words go on.
         this.pendingYes = null;
+        this.set({ state: 'listening', last: 'Not done (you moved on).' });
       }
       this.queue.push({ text: p.trim(), cmd });
+      fresh = true;
+    }
+    if (fresh) {
+      // A new instruction after "wait": the user wants to go on.
+      if (this.paused) this.paused = false;
+      // A longer task still running from before gives way to what the user says now, as a person would.
+      if (this.asking) {
+        this.d.log.info('live.task_replaced', {});
+        this.asking.abort();
+        this.asking = null;
+      }
     }
     this.set({});
     void this.drain();
@@ -272,7 +340,14 @@ export class LiveMode {
       if (guess && guess.kind !== 'control') return this.step({ text: item.text, cmd: guess });
     }
     if (!c) {
-      const reply = await this.d.ask(item.text).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+      const ctl = new AbortController();
+      this.asking = ctl;
+      const reply = await this.d.ask(item.text, ctl.signal).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+      if (this.asking === ctl) this.asking = null;
+      if (ctl.signal.aborted) {
+        this.set({ last: `Stopped “${short(item.text, 60)}” for your new instruction.` });
+        return;
+      }
       this.set({ last: short(reply, 140) });
       if (reply) this.say(short(reply));
       return;
@@ -292,9 +367,31 @@ export class LiveMode {
           if (n.ok) await new Promise((res) => setTimeout(res, this.d.settleMs ?? 900));
         }
         this.d.log.info('live.step', { kind: 'open', ok: r.ok, ms: Date.now() - t0, ...((r.result as { took?: Record<string, number> } | null)?.took ? { took: (r.result as { took: Record<string, number> }).took } : {}) });
+        if (!r.ok && (r.code === 'not_found' || r.code === 'ambiguous')) {
+          // Not in Windows' list by that name: Windows' own Start search finds desktop shortcuts and
+          // near names — tried before saying anything, so Keo never says "not found" and then opens it.
+          const viaStart = await this.openFromStart(c.app);
+          this.set({ last: viaStart ? `${item.text} — opened from Start` : short(r.error ?? 'It did not open.', 140) });
+          if (!viaStart) this.say(`I could not find ${short(c.app, 40)}.`);
+          return;
+        }
         this.set({ last: r.ok ? `${item.text} — done${note}` : short(r.error ?? 'It did not open.', 140) });
         if (!r.ok) this.say(short(r.error ?? 'It did not open.'));
         return;
+      }
+      case 'search': {
+        // In the app in front: its search box, then Enter (the Store, Edge, YouTube, File Explorer…).
+        const typed = await this.d.run('computer.quick', { do: 'type', target: 'the search box', text: c.query, mode: 'replace' }, { approved: false });
+        if (typed.ok) {
+          const go = await this.d.run('computer.keys', { combo: 'enter' }, { approved: false });
+          this.d.log.info('live.step', { kind: 'search', ok: go.ok, ms: Date.now() - t0 });
+          this.set({ last: go.ok ? `Searched for “${short(c.query, 60)}”` : short(go.error ?? 'The search did not start.', 140) });
+          if (!go.ok) this.say(short(go.error ?? 'The search did not start.'));
+          return;
+        }
+        // No search box Keo could find by itself: Keo's agent does it in the app in front.
+        this.d.log.info('live.step', { kind: 'search', ok: false, via: 'agent', ms: Date.now() - t0 });
+        return this.step({ text: `In the app in front, search for ${c.query}`, cmd: null });
       }
       case 'click':
         capabilityId = 'computer.quick';
@@ -342,8 +439,25 @@ export class LiveMode {
     this.say(short(r.error ?? 'That did not work.'));
   }
 
+  /** Opens an app through Windows' Start search (the Windows key, its name, Enter). */
+  private async openFromStart(app: string): Promise<boolean> {
+    const win = await this.d.run('computer.keys', { combo: 'win' }, { approved: false });
+    if (!win.ok) return false;
+    await new Promise((r) => setTimeout(r, this.d.settleMs ?? 900));
+    const typed = await this.d.run('computer.quick', { do: 'type', text: app, mode: 'replace' }, { approved: false });
+    if (!typed.ok) {
+      await this.d.run('computer.keys', { combo: 'escape' }, { approved: false });
+      return false;
+    }
+    await new Promise((r) => setTimeout(r, this.d.settleMs ?? 900));
+    const go = await this.d.run('computer.keys', { combo: 'enter' }, { approved: false });
+    return go.ok;
+  }
+
   private say(text: string): void {
     this.speaking = true;
+    // Its own words may come back through the microphone for as long as they take to say, and a moment.
+    this.echo = { words: new Set(text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []), until: Date.now() + 1500 + text.length * 80 };
     this.d.say(text);
   }
 }

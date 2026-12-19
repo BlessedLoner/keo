@@ -241,13 +241,23 @@ class VoiceController {
       u.onboundary = () => {
         env = 0.85;
       };
-      const end = () => {
-        this.stopMeter();
-        this.set({ speaking: false, speakingSync: null });
-      };
-      u.onend = end;
-      u.onerror = end;
-      speechSynthesis.speak(u);
+      // Resolves when the voice has finished (or was stopped), so callers know when Keo is talking —
+      // Live mode lets the user talk over it only while it is.
+      await new Promise<void>((resolve) => {
+        const safety = setTimeout(() => end(), 8000 + clean.length * 120);
+        function end(this: void) {
+          clearTimeout(safety);
+          resolve();
+        }
+        const finish = () => {
+          this.stopMeter();
+          this.set({ speaking: false, speakingSync: null });
+          end();
+        };
+        u.onend = finish;
+        u.onerror = finish;
+        speechSynthesis.speak(u);
+      });
       return;
     }
     // Cloud voice: the reply is fetched and played sentence by sentence (the next part downloads

@@ -197,8 +197,8 @@ function Thread({ conversation, projects }: { conversation: Conversation; projec
             delete n[e.message.id];
             return n;
           });
-          // In voice mode Keo's voice conversation speaks the reply (once); the chat does not as well.
-          if (e.message.status === 'complete' && settings?.voice.speakResponses && settings.voice.ttsEngine !== 'none' && e.message.content && !voiceModeActive.current) {
+          // In voice mode or Live, those speak the reply (once, short); the chat does not as well.
+          if (e.message.status === 'complete' && settings?.voice.speakResponses && settings.voice.ttsEngine !== 'none' && e.message.content && !voiceModeActive.current && !liveMic.get().active) {
             void voice.speak(e.message.content, settings.voice.ttsEngine, settings.voice.systemVoice);
           }
         }

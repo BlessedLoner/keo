@@ -46,7 +46,7 @@ const ENTRIES: Entry[] = [
       'Go to a site or search: ctrl+l, type the address or words, enter. New tab: ctrl+t. Close tab: ctrl+w. Next tab: ctrl+tab. Reopen a closed tab: ctrl+shift+t.',
       'Find on the page: ctrl+f, type, enter. Back: alt+left. Reload: f5. Downloads: ctrl+j. History: ctrl+h.',
       'Zoom: ctrl+plus / ctrl+minus, ctrl+0 to reset. Full screen: f11.',
-      'For work inside a website (forms, uploads, reading pages) Keo\'s own browser tools (web__) are more exact than the screen when they are available.',
+      'When the user asked for it in this browser ("open Edge and search…"), do it here: ctrl+l, type, enter. For work inside a website the user did not ask to do in this window (forms, uploads, reading pages), Keo\'s own browser tools (web__) are more exact than the screen when they are available.',
     ],
   },
   {

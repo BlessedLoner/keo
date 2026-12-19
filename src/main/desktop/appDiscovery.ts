@@ -51,6 +51,8 @@ export class AppDiscovery {
     private readonly builtIns: Array<Omit<DiscoveredApp, 'publisher'>> = builtInApps(),
     /** Where the list is remembered between runs (Windows can take half a minute to give it). */
     private readonly memoryFile: string | null = null,
+    /** Shortcuts on the user's desktop (apps and games that are not in the Start menu); the app passes desktopShortcuts. */
+    private readonly shortcuts: () => StartApp[] = () => [],
   ) {
     if (!memoryFile) return;
     try {
@@ -110,6 +112,19 @@ export class AppDiscovery {
       const publisher = typeof a.publisher === 'string' && a.publisher.trim() && !/^ms-resource:/i.test(a.publisher) ? a.publisher.trim().slice(0, 80) : null;
       apps.push({ name, appId, kind: appId.includes('!') ? 'store' : 'desktop', publisher });
     }
+    // Shortcuts on the desktop: what the user sees there opens by its name too.
+    let shortcuts: StartApp[] = [];
+    try {
+      shortcuts = this.shortcuts();
+    } catch {
+      /* the desktop could not be read */
+    }
+    const listed = new Set(apps.map((a) => normApp(a.name)));
+    for (const s of shortcuts) {
+      if (!s.name || listed.has(normApp(s.name)) || !validAppId(s.appId) || /^(uninstall|remove)\b|\buninstall(er)?\b/i.test(s.name)) continue;
+      listed.add(normApp(s.name));
+      apps.push({ name: s.name.slice(0, 120), appId: s.appId, kind: 'desktop', publisher: null });
+    }
     // Windows' own built-in apps are always there, even when the Start list leaves them out.
     const names = new Set(apps.map((a) => normApp(a.name)));
     for (const b of this.builtIns) if (!names.has(normApp(b.name))) apps.push({ ...b, publisher: 'Microsoft' });
@@ -148,7 +163,15 @@ export class AppDiscovery {
       })
       .filter((m) => m.score > 0)
       .sort((a, b) => b.score - a.score || a.app.name.length - b.app.name.length);
-    return scored.slice(0, limit).map(({ app, exact }) => ({ app, exact }));
+    if (scored.length) return scored.slice(0, limit).map(({ app, exact }) => ({ app, exact }));
+    // Nothing by spelling: the name may have been misheard or mistyped ("microsoft adge", "spotfy"),
+    // so the closest names that sound alike, best first.
+    return apps
+      .map((app) => ({ app, near: nearName(q, normApp(app.name)) }))
+      .filter((m) => m.near > 0)
+      .sort((a, b) => b.near - a.near || a.app.name.length - b.app.name.length)
+      .slice(0, Math.min(limit, 3))
+      .map(({ app }) => ({ app, exact: false }));
   }
 
   private details: { at: number; apps: InstalledApp[] } | null = null;
@@ -221,7 +244,83 @@ const APP_ALIASES: Record<string, string> = {
   explorer: 'file explorer',
   'windows explorer': 'file explorer',
   taskmgr: 'task manager',
+  store: 'microsoft store',
+  'the store': 'microsoft store',
+  'app store': 'microsoft store',
+  'windows store': 'microsoft store',
+  edge: 'microsoft edge',
+  'ms edge': 'microsoft edge',
+  'google chrome': 'google chrome',
+  settings: 'settings',
 };
+
+/** Letters apart (edit distance), stopping early past max. */
+function distance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+      best = Math.min(best, cur[j]!);
+    }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/** Roughly how a word sounds: vowels and doubled letters matter little ("adge" ≈ "edge", "spotfy" ≈ "spotify"). */
+const sound = (w: string) => w.replace(/ph/g, 'f').replace(/ck|q/g, 'k').replace(/[aeiouy]+/g, 'a').replace(/(.)\1+/g, '$1');
+
+/**
+ * How close a spoken or typed name is to an app's name when the spelling does not match: 0 = not close.
+ * Every word said must be near a word of the name (one or two letters off, or the same sound), and
+ * short words must match closely, so "word" never opens "WordPad" by accident here.
+ */
+export function nearName(said: string, name: string): number {
+  const words = said.split(' ').filter(Boolean);
+  const nameWords = name.split(' ').filter(Boolean);
+  if (!words.length || !nameWords.length) return 0;
+  let total = 0;
+  for (const w of words) {
+    let best = 0;
+    for (const n of nameWords) {
+      const max = w.length <= 3 ? 0 : w.length <= 6 ? 1 : 2;
+      const d = distance(w, n, max);
+      const close = d <= max ? 1 - d / (w.length + 1) : 0;
+      const alike = w.length >= 3 && sound(w) === sound(n) ? 0.8 : 0;
+      best = Math.max(best, close, alike);
+    }
+    if (best === 0) return 0;
+    total += best;
+  }
+  return total / words.length;
+}
+
+/** Shortcuts (.lnk) on the user's own desktop and the shared Public desktop, by their names. */
+export function desktopShortcuts(): StartApp[] {
+  if (process.platform !== 'win32') return [];
+  const home = os.homedir();
+  const dirs = [path.join(home, 'Desktop'), path.join(process.env.PUBLIC ?? 'C:\\Users\\Public', 'Desktop')];
+  try {
+    for (const d of fs.readdirSync(home)) if (/^OneDrive/i.test(d)) dirs.push(path.join(home, d, 'Desktop'));
+  } catch {
+    /* no OneDrive folders */
+  }
+  const out: StartApp[] = [];
+  for (const dir of dirs) {
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const f of names) if (/\.lnk$/i.test(f)) out.push({ name: f.replace(/\.lnk$/i, ''), appId: path.join(dir, f) });
+  }
+  return out.slice(0, 200);
+}
 
 /**
  * Windows' list of startable apps (Get-StartApps), with Store publishers. Reading the publishers
@@ -302,7 +401,9 @@ export function launchByAppId(appId: string): Promise<void> {
   return new Promise((resolve, reject) => {
     if (!validAppId(appId)) return reject(new Error('invalid app id'));
     const explorer = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
-    const p = spawn(explorer, [`shell:AppsFolder\\${appId}`], { detached: true, stdio: 'ignore', shell: false, windowsHide: false });
+    // A shortcut on the desktop opens like a double-click on it (only an existing .lnk file).
+    const shortcut = /^[a-z]:\\.+\.lnk$/i.test(appId) && fs.existsSync(appId);
+    const p = spawn(explorer, [shortcut ? appId : `shell:AppsFolder\\${appId}`], { detached: true, stdio: 'ignore', shell: false, windowsHide: false });
     p.once('error', reject);
     p.once('spawn', () => {
       p.unref();

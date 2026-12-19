@@ -221,7 +221,7 @@ describe('spoken replies', () => {
     }
   });
 
-  it('queued parts the window could not say are said by Windows one at a time, in order, without stopping the window', async () => {
+  it('queued parts the window could not say are skipped, never said in Windows’ voice over the next part', async () => {
     const order: string[] = [];
     h = makeHarness({
       deps: {
@@ -240,7 +240,8 @@ describe('spoken replies', () => {
     }) as never);
     const speak = (t: string) => (h.services as unknown as { voiceSpeak(t: string, q: boolean): Promise<void> }).voiceSpeak(t, true);
     await Promise.all([speak('One.'), speak('Two.')]);
-    expect(order).toEqual(['start One.', 'end One.', 'start Two.', 'end Two.']);
+    // The window has moved on to the next part in Keo's voice: a second voice would talk over it.
+    expect(order).toEqual([]);
     expect(types).not.toContain('stop_speaking');
   });
 });
