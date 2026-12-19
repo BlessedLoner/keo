@@ -23,6 +23,7 @@ import { SFX, type SfxKind } from '../studio/sfx';
 import { Mp4Reader } from '../studio/mp4';
 import { kindOfFile, StudioError, type StudioService } from '../studio/studioService';
 import { errorMessage } from '../util/errors';
+import { CRITIQUE_PASS, critiqueScores, critiqueStalled } from './critique';
 import { CapabilityError, defineCapability, type AnyCapability, type CapabilityContext } from './types';
 import { mentions } from './video';
 
@@ -341,13 +342,29 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     },
   });
 
-  // The art director's critique leads to rounds of changes: at most two per video in a short while.
+  // The art director's critique leads to rounds of changes until every score reaches the bar, within a
+  // generous safety limit per video.
+  const CRITIQUES_PER_VIDEO = 8;
   const critiques = new Map<string, number[]>();
+  const critiqueLows = new Map<string, number[]>();
   const mayCritique = (id: string, now = Date.now()) => {
-    const recent = (critiques.get(id) ?? []).filter((t) => now - t < 20 * 60_000);
-    if (recent.length >= 2) return false;
+    const recent = (critiques.get(id) ?? []).filter((t) => now - t < 3 * 60 * 60_000);
+    if (recent.length >= CRITIQUES_PER_VIDEO) return false;
     critiques.set(id, [...recent, now]);
     return true;
+  };
+  /** What to do after a review: keep improving until every score reaches the bar. */
+  const critiqueNext = (id: string, answer: string): string => {
+    const sc = critiqueScores(answer);
+    if (!sc) return `Make the creative director’s changes, check the frames again, then studio__look with critique: true again until every score is ${CRITIQUE_PASS} or more.`;
+    const past = [...(critiqueLows.get(id) ?? []), sc.lowest];
+    critiqueLows.set(id, past);
+    const list = Object.entries(sc.scores).map(([k, v]) => `${k} ${v}`).join(', ');
+    if (sc.lowest >= CRITIQUE_PASS) return `The creative director passed it (${list}). Make any small fixes it still lists, then export or show it to the user.`;
+    const weak = Object.entries(sc.scores).filter(([, v]) => v < CRITIQUE_PASS).map(([k]) => k).join(', ');
+    return critiqueStalled(past)
+      ? `Not there yet (${list}; needs ${CRITIQUE_PASS} in every one) and small changes have stopped helping. Rethink what holds it back (${weak}): a bolder title and graphics idea (studio__design / motion pieces of your own), a stronger grade and type, better pacing and transitions — change the edit properly, then studio__look with critique: true again. Do not stop or hand it over at this score.`
+      : `Not there yet (${list}; needs ${CRITIQUE_PASS} in every one). Make the creative director’s changes for ${weak}, then studio__look with critique: true again. Do not stop or hand it over at this score.`;
   };
 
   const look = defineCapability({
@@ -355,11 +372,11 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     version: '1.0.0',
     title: 'Look at the video',
     description:
-      'Draw frames of the Studio timeline at the given seconds (exactly as the export will look) and have them described, to check your own work: is the text readable and inside the frame, does it cover faces, are captions in sync, is anything black or cut off. Ask a specific question. With critique: true a creative director judges the frames instead (originality, typography, composition, colour, graphics, energy against the video\'s art direction) and lists the changes that would make it extraordinary — use it once the edit works, then apply the changes (at most two critiques per video).',
+      'Draw frames of the Studio timeline at the given seconds (exactly as the export will look) and have them described, to check your own work: is the text readable and inside the frame, does it cover faces, are captions in sync, is anything black or cut off. Ask a specific question. With critique: true a creative director judges the frames instead (originality, typography, composition, colour, graphics, energy against the video\'s art direction) and lists the changes that would make it extraordinary — use it once the edit works, apply the changes and critique again until every score is 8 or more (next says when it passes; when small changes stop helping, rethink boldly).',
     input: z
       .object({ projectId: ProjectId.optional(), times: z.array(z.number().min(0).max(86400)).min(1).max(6), question: z.string().trim().min(3).max(400).default('Describe each frame and point out anything that looks wrong for a finished video.'), critique: z.boolean().default(false) })
       .strict(),
-    output: z.object({ times: z.array(z.number()), answer: z.string() }),
+    output: z.object({ times: z.array(z.number()), answer: z.string(), next: z.string().optional() }),
     risk: 'low',
     approval: 'never',
     permissions: [],
@@ -388,13 +405,19 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
       const at = frames.map((f) => `${f.time.toFixed(2)} s`).join(', ');
       const prompt = critique
         ? `You are the creative director of an award-winning video studio. These are ${frames.length} frames of a ${p.width}x${p.height} video “${p.name}” at ${at}${dir ? `, made in the art direction “${dir.name}” (${dir.mood})` : ''}. Be honest and demanding. Score 1–10: originality (does it look like a template?), typography, composition, colour and grade, graphics and motion design, energy and pacing as far as frames show. Then the 3–5 most important changes, each concrete enough to do in an editor (what, where, when, how). Reply as JSON: {"scores":{"originality":n,"typography":n,"composition":n,"colour":n,"graphics":n,"energy":n},"changes":["..."],"problems":["..."]}.`
-        : `These are ${frames.length} frames of a ${p.width}x${p.height} video being edited, at ${at}. ${i.question}${i.critique ? ' (The creative director already reviewed this video twice just now: check it as an editor; finish the changes from those notes.)' : ''} Reply as JSON: {"frames":[{"time":seconds,"description":"..."}],"problems":["..."]}.`;
+        : `These are ${frames.length} frames of a ${p.width}x${p.height} video being edited, at ${at}. ${i.question}${i.critique ? ` (The creative director has already reviewed this video ${CRITIQUES_PER_VIDEO} times in the last few hours: check it as an editor; finish the changes from those notes.)` : ''} Reply as JSON: {"frames":[{"time":seconds,"description":"..."}],"problems":["..."]}.`;
       const answer = await d.askVision(
         frames.map((f) => f.png),
         prompt,
         ctx.signal,
       );
-      return { times: frames.map((f) => f.time), answer: answer.slice(0, 4000) };
+      const low = critiqueLows.get(p.id)?.at(-1);
+      const next = critique
+        ? critiqueNext(p.id, answer)
+        : i.critique
+          ? `The creative director has reviewed this video ${CRITIQUES_PER_VIDEO} times in the last few hours${low !== undefined ? ` (lowest score last time: ${low}/10)` : ''}: finish the changes from those notes, then show it to the user. Tell them honestly where it stands — the scores, what still holds it back — and offer to keep polishing; never call it finished if a score is below ${CRITIQUE_PASS}.`
+          : undefined;
+      return { times: frames.map((f) => f.time), answer: answer.slice(0, 4000), ...(next ? { next } : {}) };
     },
   });
 

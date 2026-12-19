@@ -32,7 +32,7 @@ interface Setup {
   transcribed: number[];
 }
 
-function setup(): Setup {
+function setup(visionAnswers: string[] = []): Setup {
   const dir = tempDir('keo-studio-tools-');
   const photo = path.join(dir, 'beach.png');
   const song = path.join(dir, 'song.mp3');
@@ -46,6 +46,7 @@ function setup(): Setup {
     script: (req: ChatRequest) => {
       if (req.correlationId.startsWith('video_')) {
         vision.push(req);
+        if (visionAnswers.length) return reply(visionAnswers.shift()!);
         return reply(JSON.stringify({ frames: [{ time: 1, description: 'A beach with the title in the middle' }], problems: [] }));
       }
       return reply('ok');
@@ -163,6 +164,22 @@ describe('Keo Studio tools', () => {
     const sent = s.vision.at(-1)!.messages[0]!.content;
     expect(sent.filter((b) => b.type === 'image')).toHaveLength(2);
     expect(JSON.stringify(sent)).toContain('Is the title readable?');
+  });
+
+  it('keeps polishing a video until every creative-director score reaches 8', async () => {
+    const sc = (o: number, t: number) => JSON.stringify({ scores: { originality: o, typography: t, composition: 8, colour: 8, graphics: 8, energy: 8 }, changes: ['Bigger title'], problems: [] });
+    const s = setup([sc(5, 6), sc(6, 7), sc(6, 6), sc(8, 9)]);
+    await run(s, 'studio.open', { create: { name: 'Polish', format: 'vertical' }, show: false });
+    await run(s, 'studio.add_media', { paths: [s.photo], placeOnTimeline: true });
+    const look = async () => (await run(s, 'studio.look', { times: [1], critique: true })).step!.result as { next?: string };
+    const first = await look();
+    expect(first.next).toMatch(/Not there yet \(originality 5, typography 6, composition 8[^)]*; needs 8 in every one\)\. Make the creative director’s changes for originality, typography,/);
+    expect(first.next).toMatch(/Do not stop or hand it over/);
+    await look();
+    expect((await look()).next).toMatch(/small changes have stopped helping/);
+    expect((await look()).next).toMatch(/passed it/);
+    // Every one of the four was a real review (not cut off after two).
+    expect(s.vision.filter((r) => JSON.stringify(r.messages).includes('creative director of an award-winning video studio'))).toHaveLength(4);
   });
 
   it('show the checklist in Studio', async () => {

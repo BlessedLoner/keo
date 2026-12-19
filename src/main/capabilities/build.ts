@@ -42,8 +42,13 @@ export interface BuildDeps {
   model3d?: { make: (prompt: string, signal: AbortSignal) => Promise<Buffer>; unavailable: () => string | null; costLabel: string };
 }
 
-const CRITIQUES_PER_WINDOW = 2;
-const CRITIQUE_WINDOW_MS = 20 * 60_000;
+import { CRITIQUE_PASS, critiqueScores, critiqueStalled } from './critique';
+export { CRITIQUE_PASS };
+/** A generous safety limit on reviews of one build in a while: polishing goes on until it passes, never forever. */
+const CRITIQUES_PER_WINDOW = 8;
+const CRITIQUE_WINDOW_MS = 3 * 60 * 60_000;
+
+export { critiqueScores } from './critique';
 
 const fail = (code: string, message: string) => new CapabilityError(code, message, { dispatched: 'no' });
 const run = <T>(f: () => T): T => {
@@ -70,7 +75,7 @@ const HOW_TO_BUILD = [
   '5. Backend (websites and apps that keep data and show it back: accounts, orders, bookings with availability, dashboards…): api/index.js written like a Cloudflare Worker — export default { async fetch(request, env) { … } } routing on new URL(request.url).pathname under /api/…, answering with Response.json(...). The database is env.DB, like Cloudflare D1: await env.DB.prepare("SELECT … WHERE id = ?").bind(id).all() → { results }, .first(), .run() → { meta: { last_row_id } }, env.DB.batch([...]). Tables in api/schema.sql (CREATE TABLE IF NOT EXISTS …), made automatically. Hash passwords with crypto.subtle (PBKDF2), keep sessions in a table with a random token in an HttpOnly cookie. Pages call it with fetch("/api/…"). Settings go in build__update vars (env.NAME); secrets (payment keys) never in files: put them on the to-do list.',
   '6. Check your work: build__check loads a page like a visitor, reports errors, missing files and what it looks like. Fix everything it finds (build__edit for small changes), check again until clean. Check every page, and the API by using the pages.',
   '7. To-do list: things only the user can do (buy a domain, create a Paystack or Stripe account and add its secret key, an email service, a Cloudflare account, legal pages’ details, real photos or texts) go in build__update todo with how to do each. Never pretend those are done.',
-  '6b. Taste check (websites, landing pages, portfolios, shops, motion sites): once it works, build__check the home page with critique: true — an art director scores it and lists what would make it extraordinary. Apply the changes, and critique again if any score was below 8 (at most two rounds). A site that works but looks ordinary is not finished.',
+  '6b. Taste check (websites, landing pages, portfolios, shops, motion sites): once it works, build__check the home page with critique: true — an art director scores it and lists what would make it extraordinary. Apply the changes and critique again, round after round, until every score is 8 or more (build__check says when it passes; when small changes stop helping, change the design boldly). A site that works but looks ordinary is not finished.',
   '8. Finish: build__open shows it to the user in Keo’s preview. Tell them what you built, the pages and features, how to try it, and their to-do list. PUT-IT-ONLINE.md in the folder explains going online.',
   '',
   'Car and driving games (racing, police chases, taxi and delivery, open-world city driving): ALWAYS the "drive" library — a tested engine with realistic lighting, real cities, real car physics, traffic, police, races, passengers to pick up, travel between cities, a garage and a HUD. Never write a car game from scratch. Steps: build__start with libraries ["drive"]; build__read lib/drive/README.md once (the whole API on one page — never read the kit\'s other files); build__city for the real place (a US downtown fits street racing; the kit shows the credit line). For a game across several cities or countries, build__city once per city into its own file (path "assets/cities/<name>.json") and list them in cities: the player travels between them; a whole country as one map is not possible, so say so and offer its main cities. For realistic cars build__model each car (about one per class, it costs credits: ask how many the user wants if unclear; without credits the kit draws its own cars). Then index.html calling createDriveGame with the cars, races, cities and jobs, and your own js files for missions and story on the returned game object. Car specs are in real units (power in newtons, about 8000–16000; topSpeed in metres per second, about 60–100), never 0–1 ratings. Make the brand and car names up (real brands need a licence). Check with build__check, then build__open.',
@@ -487,14 +492,32 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     },
   });
 
-  // The art director's critique costs a picture read and leads to rounds of changes: at most two per
-  // build in a short while, so polishing never eats a whole request.
+  // The art director's critique costs a picture read and leads to rounds of changes: rounds go on until
+  // every score reaches the bar, within a generous safety limit per build.
   const critiques = new Map<string, number[]>();
+  /** The lowest score of each review of a build, oldest first (to see whether polishing still helps). */
+  const lows = new Map<string, number[]>();
   const mayCritique = (build: string, now = Date.now()) => {
     const recent = (critiques.get(build) ?? []).filter((t) => now - t < CRITIQUE_WINDOW_MS);
     if (recent.length >= CRITIQUES_PER_WINDOW) return false;
     critiques.set(build, [...recent, now]);
     return true;
+  };
+
+  /** What to do after a review: keep improving until every score reaches the bar. */
+  const critiqueNext = (build: string, looks: string | null): string => {
+    const s = critiqueScores(looks);
+    if (!s) return `Works. The art director’s notes are in looks: make the changes that lift it (bolder idea, type, composition, motion, real visuals) in as few edits as you can, then build__check with critique: true again until every score is ${CRITIQUE_PASS} or more.`;
+    const past = [...(lows.get(build) ?? []), s.lowest];
+    lows.set(build, past);
+    const list = Object.entries(s.scores).map(([k, v]) => `${k} ${v}`).join(', ');
+    if (s.lowest >= CRITIQUE_PASS) return `Works, and the art director passed it (${list}). Make any small fixes it still lists, check the pages still work (and mobile), then build__open it for the user.`;
+    const weak = Object.entries(s.scores).filter(([, v]) => v < CRITIQUE_PASS).map(([k]) => k).join(', ');
+    // The latest review beat neither of the two before it: tweaks are not enough.
+    const stuck = critiqueStalled(past);
+    return stuck
+      ? `Works, but not there yet (${list}; needs ${CRITIQUE_PASS} in every one) and small changes have stopped helping. Rethink what holds it back (${weak}): a bolder layout idea for the first screen, a stronger type pairing, art-directed visuals instead of placeholders, real motion — change the design properly (build__edit / build__write), check it works, then build__check with critique: true again. Do not stop or hand it over at this score.`
+      : `Works, but not there yet (${list}; needs ${CRITIQUE_PASS} in every one). Make the art director’s changes for ${weak} (the notes are in looks) in as few edits as you can, check it still works, then build__check with critique: true again. Do not stop or hand it over at this score.`;
   };
 
   const check = defineCapability({
@@ -580,10 +603,10 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
           : !used && interactive
             ? `It loads without errors, but nothing was tried yet: check again with actions that use the ${m.kind} (start it, hold the controls or fill the form, and measure that it responds) before telling the user it works.`
             : i.critique && !critique
-              ? 'Works. The art director already reviewed this build twice just now: finish the changes from those notes, check the pages still work, then build__open it and tell the user what you made.'
+              ? `Works. The art director has reviewed this build ${CRITIQUES_PER_WINDOW} times in the last few hours${lows.get(i.build)?.length ? ` (lowest score last time: ${lows.get(i.build)!.at(-1)}/10)` : ''}: finish the changes from those notes, check the pages still work, then build__open it. Tell the user honestly where it stands — the scores, what still holds it back — and offer to keep polishing; never call it finished art if a score is below ${CRITIQUE_PASS}.`
               : critique
-              ? 'Works. The art director’s notes are in looks: make the changes that lift it (bolder idea, type, composition, motion, real visuals) in as few edits as you can, then critique once more only if a score was below 8.'
-              : 'No errors. Compare the measured values and the look with what should have happened; fix anything wrong, check the other pages (and mobile), then build__open it for the user.',
+                ? critiqueNext(i.build, looks)
+                : 'No errors. Compare the measured values and the look with what should have happened; fix anything wrong, check the other pages (and mobile), then build__open it for the user.',
       };
     },
   });

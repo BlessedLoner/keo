@@ -266,21 +266,52 @@ describe('creative direction in the builder', () => {
 });
 
 describe('the art director’s critique', () => {
-  it('waits for entrance animations, and is limited to two per build so polishing never eats a request', async () => {
+  it('waits for entrance animations, and keeps polishing until every score reaches 8', async () => {
     const p = make();
     const m = p.create({ title: 'Studio', kind: 'website', direction: 'kinetic-swiss' });
     const modes: string[] = [];
     const settles: boolean[] = [];
+    const reviews = [
+      'SCORES originality 5, typography 6, composition 5, colour 7, imagery 4, motion 5\nThe hero looks like a template…',
+      'SCORES originality 6, typography 7, composition 6, colour 7, imagery 6, motion 6\nBetter, but…',
+      'SCORES originality 6, typography 7, composition 6, colour 7, imagery 5, motion 6\nStill safe…',
+      '**Scores:** Originality 8, Typography 9, Composition 8, Colour 8, Imagery 8, Motion 8\nStrong.',
+    ];
     const host = { open: async () => undefined, check: async (_id: string, _p?: string, o?: { settle?: boolean }) => (settles.push(!!o?.settle), { page: 'index.html', title: 'S', errors: [], warnings: [], missing: [], text: '', steps: [], screenshot: Buffer.from('png') }) };
-    const caps = buildCapabilities({ projects: p, host, look: async (_png: Buffer, brief: string, _s: AbortSignal, mode?: string) => (modes.push(`${mode}:${/Kinetic Swiss/.test(brief)}`), 'notes') } as never);
+    const caps = buildCapabilities({ projects: p, host, look: async (_png: Buffer, brief: string, _s: AbortSignal, mode?: string) => (modes.push(`${mode}:${/Kinetic Swiss/.test(brief)}`), mode === 'critique' ? reviews.shift()! : 'Looks right.') } as never);
     const check = caps.find((c) => c.id === 'build.check')!;
     const ctx = { signal: new AbortController().signal } as never;
     const run = async () => (await check.execute(check.input.parse({ build: m.id, critique: true }) as never, ctx)) as { next: string };
+    const first = await run();
+    expect(first.next).toMatch(/not there yet \(originality 5, typography 6, composition 5, colour 7, imagery 4, motion 5; needs 8 in every one\)/);
+    expect(first.next).toMatch(/Do not stop or hand it over at this score/);
     await run();
-    await run();
-    const third = await run();
-    expect(modes).toEqual(['critique:true', 'critique:true', 'check:true']);
-    expect(settles).toEqual([true, true, false]);
-    expect(third.next).toMatch(/reviewed this build twice/);
+    // The lowest score did not rise over two reviews: change the design boldly, not small tweaks.
+    expect((await run()).next).toMatch(/small changes have stopped helping/);
+    const passed = await run();
+    expect(passed.next).toMatch(/the art director passed it/);
+    expect(modes).toEqual(['critique:true', 'critique:true', 'critique:true', 'critique:true']);
+    expect(settles).toEqual([true, true, true, true]);
+  });
+
+  it('has a safety limit, and at it the user is told the honest scores', async () => {
+    const p = make();
+    const m = p.create({ title: 'Studio', kind: 'website' });
+    const host = { open: async () => undefined, check: async () => ({ page: 'index.html', title: 'S', errors: [], warnings: [], missing: [], text: '', steps: [], screenshot: Buffer.from('png') }) };
+    const modes: string[] = [];
+    const caps = buildCapabilities({ projects: p, host, look: async (_png: Buffer, _b: string, _s: AbortSignal, mode?: string) => (modes.push(String(mode)), 'SCORES originality 6, typography 6') } as never);
+    const check = caps.find((c) => c.id === 'build.check')!;
+    const ctx = { signal: new AbortController().signal } as never;
+    let last = { next: '' };
+    for (let k = 0; k < 9; k++) last = (await check.execute(check.input.parse({ build: m.id, critique: true }) as never, ctx)) as { next: string };
+    expect(modes.filter((x) => x === 'critique')).toHaveLength(8);
+    expect(last.next).toMatch(/reviewed this build 8 times[\s\S]*lowest score last time: 6\/10[\s\S]*honestly[\s\S]*offer to keep polishing/);
+  });
+
+  it('reads the scores in the forms the art director writes them', async () => {
+    const { critiqueScores } = await import('../src/main/capabilities/build');
+    expect(critiqueScores('SCORES originality 6, typography 7, composition and hierarchy 5, colour 8, imagery 4, motion 6, reference 5')).toEqual({ scores: { originality: 6, typography: 7, 'composition and hierarchy': 5, colour: 8, imagery: 4, motion: 6, reference: 5 }, lowest: 4 });
+    expect(critiqueScores('Originality: 7/10 — fine\n**Typography:** 9/10\nColour — 8/10')?.lowest).toBe(7);
+    expect(critiqueScores('No numbers here.')).toBeNull();
   });
 });
