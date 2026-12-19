@@ -443,3 +443,37 @@ describe('Restructuring and Git history', () => {
     expect(fs.existsSync(path.join(root, 'new/one.ts'))).toBe(false);
   });
 });
+
+describe('Fewer tokens on code work', () => {
+  const hints = (text: string, codeProject = true) => ({ texts: [text], pictures: false, documents: false, pencil: false, recent: [], codeProject });
+
+  it('in a code project, everyday words are about the code and bring no desktop, screen, website or diagram tools', () => {
+    const review = chooseGroups(hints('Read it and explain what the project is all about and how it works. Then review the code and list the real bugs.'));
+    expect([...review].sort()).toEqual(['core', 'files', 'projects']);
+    const fix = chooseGroups(hints('Add a dark mode toggle to the settings page and fix the login bug, then build it'));
+    expect([...fix].sort()).toEqual(['core', 'files']);
+    // Named plainly, they still come.
+    expect(chooseGroups(hints('Explain it with a 3D diagram'))).toContain('explain');
+    expect(chooseGroups(hints('Open Chrome on my PC and try the login'))).toContain('desktop');
+    expect(chooseGroups(hints('Send the summary to Ada on WhatsApp'))).toContain('whatsapp');
+    expect(chooseGroups(hints('Make a presentation about this project'))).toContain('create');
+    // Outside a code project nothing changes.
+    expect(chooseGroups(hints('Explain how a jet engine works', false))).toContain('explain');
+  });
+
+  it('an old file read is shortened to what was read, so it can be read again exactly', async () => {
+    const { summariseResult } = await import('../src/main/agent/workPlan');
+    const s = summariseResult(JSON.stringify({ status: 'executed', result: { path: 'src/main/agent/agentService.ts', startLine: 1200, endLine: 1520, totalLines: 1558, nextLine: 1521, hash: 'a1b2c3d4e5f6a7b8', text: 'x'.repeat(14_000) } }));
+    expect(s).toMatch(/path: "src\/main\/agent\/agentService.ts", startLine: 1200, endLine: 1520, totalLines: 1558, nextLine: 1521, hash: "a1b2c3d4e5f6a7b8"; left out: text \(14,000 chars\)/);
+    expect(s.length).toBeLessThan(900);
+  });
+
+  it('old code edits are not sent again on every step', async () => {
+    const { shrinkOldCalls } = await import('../src/main/agent/workPlan');
+    const big = 'y'.repeat(5000);
+    const step = (name: string) => ({ role: 'assistant' as const, content: [{ type: 'tool_call' as const, id: name, name, input: { files: [{ path: 'a.ts', content: big }] } }] });
+    const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'go' }] }, step('files__change'), step('files__read'), step('files__read'), step('files__read')];
+    expect(shrinkOldCalls(messages as never, 0)).toBe(1);
+    expect(JSON.stringify(messages[1])).toMatch(/Sent earlier: 5000 characters/);
+  });
+});

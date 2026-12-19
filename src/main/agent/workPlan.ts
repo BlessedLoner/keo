@@ -199,8 +199,22 @@ export function summariseResult(content: string): string {
     const o = JSON.parse(content) as Record<string, unknown>;
     const keep: string[] = [];
     for (const k of ['status', 'code', 'error', 'verification', 'verificationDetail']) if (o[k] !== undefined && o[k] !== null) keep.push(`${k}: ${String(o[k]).slice(0, 200)}`);
-    const rest = o.result === undefined ? '' : JSON.stringify(o.result);
-    head = `${keep.join('; ')}${rest ? `; result starts: ${rest}` : ''}`;
+    const r = o.result;
+    if (r && typeof r === 'object' && !Array.isArray(r)) {
+      // The small facts whole (which file, which lines, its hash, counts), the long parts named only:
+      // an old file read says what was read, so it can be read again exactly if needed.
+      const small: string[] = [];
+      const left: string[] = [];
+      for (const [k, v] of Object.entries(r as Record<string, unknown>)) {
+        const j = JSON.stringify(v) ?? '';
+        if (j.length <= 160) small.push(`${k}: ${j}`);
+        else left.push(Array.isArray(v) ? `${k} (${v.length} items)` : typeof v === 'string' ? `${k} (${v.length.toLocaleString('en-US')} chars)` : k);
+      }
+      head = `${keep.join('; ')}${keep.length ? '; ' : ''}result: ${small.join(', ')}${left.length ? `; left out: ${left.join(', ')}` : ''}`;
+    } else {
+      const rest = r === undefined ? '' : JSON.stringify(r);
+      head = `${keep.join('; ')}${rest ? `; result starts: ${rest}` : ''}`;
+    }
   } catch {
     /* not JSON: keep the beginning as it is */
   }
@@ -234,7 +248,7 @@ export function compactTurn(messages: NeutralMessage[], turnStart: number, budge
 }
 
 /** Tools whose inputs carry whole files or long edits (resent on every later step otherwise). */
-const BULKY_CALLS = /^(build__(write|append|edit)|files__write|create__\w+|studio__edit|picture__edit)$/;
+const BULKY_CALLS = /^(build__(write|append|edit)|files__(write|edit|change)|create__\w+|studio__edit|picture__edit)$/;
 const BULKY_FIELD_CHARS = 1500;
 
 /**

@@ -401,8 +401,30 @@ describe('Keo Cloud gateway', () => {
     expect(claude.messages[1]!.content).toEqual([{ type: 'text', text: 'hi', cache_control: { type: 'ephemeral' } }]);
     const long = withPromptCache('anthropic/claude-sonnet-5.5', { messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'first' }, { role: 'assistant', content: 'a' }, { role: 'user', content: 'second' }, { role: 'assistant', content: null, tool_calls: [] }, { role: 'tool', content: 'result' }] }) as { messages: Array<{ content: unknown }> };
     expect(long.messages[1]!.content).toBe('first');
-    expect(long.messages[3]!.content).toEqual([{ type: 'text', text: 'second', cache_control: { type: 'ephemeral' } }]);
-    expect(long.messages[5]!.content).toBe('result');
+    // Inside a task the step results carry the marks (the latest and the one before), not the user's message.
+    expect(long.messages[3]!.content).toBe('second');
+    expect(long.messages[5]!.content).toEqual([{ type: 'text', text: 'result', cache_control: { type: 'ephemeral' } }]);
+    const task = withPromptCache('anthropic/claude-sonnet-5.5', {
+      messages: [
+        { role: 'system', content: 's' },
+        { role: 'user', content: 'review my code' },
+        { role: 'assistant', content: null, tool_calls: [{}] },
+        { role: 'tool', content: 'r1' },
+        { role: 'assistant', content: null, tool_calls: [{}, {}] },
+        { role: 'tool', content: 'r2a' },
+        { role: 'tool', content: 'r2b' },
+        { role: 'assistant', content: null, tool_calls: [{}] },
+        { role: 'tool', content: 'r3' },
+        { role: 'user', content: 'Checklist: 2 of 5 done' },
+      ],
+    }) as { messages: Array<{ content: unknown }> };
+    const marked = task.messages.map((m, i) => (JSON.stringify(m.content).includes('cache_control') ? i : -1)).filter((i) => i >= 0);
+    expect(marked).toEqual([0, 6, 8]);
+    // At most four marks in all (the AI service's limit).
+    expect(marked.length).toBeLessThanOrEqual(4);
+    // Without step marks (the fallback), the older behaviour.
+    const old = withPromptCache('anthropic/claude-sonnet-5.5', { messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'q' }, { role: 'tool', content: 'r' }] }, false) as { messages: Array<{ content: unknown }> };
+    expect(old.messages[2]!.content).toBe('r');
     expect(withPromptCache('openai/gpt-6-luna', body)).toBe(body);
   });
 

@@ -137,6 +137,21 @@ const OWN_NAMES: Partial<Record<(typeof TOOL_GROUPS)[number], RegExp>> = {
   video: /\b(template video|folder of (clips|videos)|video template)\b/,
 };
 
+/**
+ * In a code project, everyday words are about the code: "explain how it works", "fix the login",
+ * "the settings page", "build it", "review", "schedule jobs". Those groups come only when asked for
+ * in words that cannot be about the code (and Keo can still load any group itself with tools__load).
+ */
+const CODE_PROJECT_NAMES: Partial<Record<(typeof TOOL_GROUPS)[number], RegExp>> = {
+  desktop: /\b(on my (pc|computer|laptop|desktop)|full control|open (vs ?code|notepad|chrome|edge|firefox|file explorer|explorer|paint|word|excel)|click (on|the)|in the app window|try it (out )?(on|in) the app)\b/,
+  screen: /\b(my screen|on (the|my) screen|look at (the|my) screen|screenshot of (the|my) screen|what am i (looking|seeing))\b/,
+  webapps: /\b(google (docs?|slides|sheets|forms)|ebay|amazon|jumia|etsy|in (the|keo'?s) browser|keo agents?|post on|portal)\b/,
+  explain: /\b(3d|diagram|cutaway|x-?ray|exploded|draw (me|it|a)|visual(ly)? explain|animated explanation)\b/,
+  research: /\b(research|look up|search (the web|online|for docs)|on the web|online docs|latest version|documentation for|find out (online|on the web))\b/,
+  calendar: /\b(calendar|meeting|appointment|invite|my schedule)\b/,
+  create: /\b(presentation|slides?|deck|powerpoint|pptx|docx|word document|spreadsheet|excel|xlsx|pdf|new (website|web ?site|site|app|game|landing page)|keo'?s builder)\b/,
+};
+
 export interface GroupHints {
   /** The newest user messages (most recent last). */
   texts: string[];
@@ -175,6 +190,11 @@ export function chooseGroups(h: GroupHints): Set<ToolGroup> {
     for (const g of ['whatsapp', 'webapps', 'email', 'video', ...(out.has('studio') ? (['pictures'] as const) : [])] as Array<(typeof TOOL_GROUPS)[number]>) {
       if (out.has(g) && OWN_NAMES[g] && !OWN_NAMES[g]!.test(text)) out.delete(g);
     }
+  if (h.codeProject)
+    for (const [g, names] of Object.entries(CODE_PROJECT_NAMES) as Array<[(typeof TOOL_GROUPS)[number], RegExp]>) {
+      if (out.has(g) && !names.test(text)) out.delete(g);
+    }
+  if (h.codeProject && !out.has('create')) out.delete('assets');
   if (h.pictures) out.add('pictures');
   for (const g of h.recent) out.add(g);
   if (h.pendingTool) out.add(groupOf(h.pendingTool));

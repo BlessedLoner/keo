@@ -482,7 +482,7 @@ export function cutOffCost(m: ModelRow, inputTokens: number, outputChars: number
  * Claude models: mark Keo's long, unchanging start of each request (instructions and tool list)
  * for caching, so the following steps read it at a fraction of the price.
  */
-export function withPromptCache(upstream: string, body: Record<string, unknown>): Record<string, unknown> {
+export function withPromptCache(upstream: string, body: Record<string, unknown>, stepMarks = true): Record<string, unknown> {
   if (!upstream.startsWith('anthropic/') || !Array.isArray(body.messages)) return body;
   let marked = false;
   const messages = (body.messages as Array<Record<string, unknown>>).map((m) => {
@@ -493,6 +493,21 @@ export function withPromptCache(upstream: string, body: Record<string, unknown>)
     parts[parts.length - 1] = { ...parts[parts.length - 1], cache_control: { type: 'ephemeral' } };
     return { ...m, content: parts };
   });
+  // Inside a long task: the end of the latest step's results and of the step before. The app shortens
+  // the previous step's results once the task grows, so the mark one step back is the one the next step
+  // still finds; the changing checklist that rides after the results is never part of a mark.
+  const ends: number[] = [];
+  if (stepMarks) for (let i = 0; i < messages.length; i++) if (messages[i]!.role === 'tool' && messages[i + 1]?.role !== 'tool') ends.push(i);
+  if (ends.length) {
+    for (const i of ends.slice(-2)) {
+      const m = messages[i]!;
+      const parts = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : Array.isArray(m.content) ? [...(m.content as Array<Record<string, unknown>>)] : null;
+      if (!parts?.length) continue;
+      parts[parts.length - 1] = { ...parts[parts.length - 1], cache_control: { type: 'ephemeral' } };
+      messages[i] = { ...m, content: parts };
+    }
+    return { ...body, messages };
+  }
   // And the conversation so far, up to the user's latest message: a long task re-sends it on every
   // step, and reads it back at a fraction of the price.
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -1071,6 +1086,11 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       if (up.status === 402 && maxOut > 4096) {
         maxOut = 4096;
         up = await toOpenRouter('/chat/completions', { ...upstreamBody, max_tokens: maxOut }, a.user.id);
+      }
+      // Should the AI service ever refuse the cache marks on step results, the request goes again with
+      // the older marks only (instructions and the user's message), so a task never fails over a saving.
+      if (up.status === 400 && model.upstream.startsWith('anthropic/') && Array.isArray(body.messages) && (body.messages as Array<{ role?: string }>).some((m) => m.role === 'tool')) {
+        up = await toOpenRouter('/chat/completions', { ...upstreamBody, ...withPromptCache(model.upstream, body, false), model: model.upstream, max_tokens: maxOut }, a.user.id);
       }
       if (!up.ok || !up.body) {
         // Count the attempt (no cost), so a failing loop still uses up the day's steps — unless the
