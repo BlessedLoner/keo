@@ -579,14 +579,8 @@ html.control-root, html.control-root body { background: transparent !important; 
 .kp-ask .pencil-send { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 14px; }
 .kp-ask .pencil-send .spinner { border-top-color: #0a0a0c; }
 
-/* The call (2026-12-19): a real-time call — words as you talk, Keo's words as it speaks, mute, type, end. */
+/* The call: a real-time call — the sphere, one word, mute, type, end (no transcript on screen). */
 .callview .cv-hintline { font-size: 13px; color: var(--text-3); min-height: 1.3em; }
-.callview .cv-captions { display: flex; flex-direction: column; gap: 6px; width: min(600px, 100%); min-height: 3.4em; }
-.cv-cap { font-size: 14px; line-height: 1.5; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity 0.25s; }
-.cv-cap.on { opacity: 1; }
-.cv-cap b { font: 600 10.5px/1 var(--display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-3); margin-right: 8px; }
-.cv-cap.you.live { color: #fff; }
-.cv-cap.keo { color: #f4f4f2; }
 .callview .cv-center { bottom: 160px; }
 .callview .cv-dock { gap: 26px; }
 .cv-round { width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--hair-2); background: rgba(255, 255, 255, 0.06); color: #fff; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(14px); transition: background 0.2s; }

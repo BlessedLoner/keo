@@ -24,8 +24,6 @@ export function CallSession({ onClose }: { onClose: () => void }) {
   const inset = useSafeAreaInsets();
   const [mode, setModeState] = useState<Mode>('connecting');
   const [hearing, setHearing] = useState('');
-  const [heard, setHeard] = useState('');
-  const [said, setSaid] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [needSettings, setNeedSettings] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -149,7 +147,6 @@ export function CallSession({ onClose }: { onClose: () => void }) {
       const bytes = await audio;
       if (!bytes || !alive.current || cut.current === myTurn) return;
       setMode('speaking');
-      setSaid(part);
       saying.current = part;
       await play(bytes);
       if (!alive.current || cut.current === myTurn) return;
@@ -195,8 +192,6 @@ export function CallSession({ onClose }: { onClose: () => void }) {
   const handle = async (text: string) => {
     if (!chat) return;
     const myTurn = ++turn.current;
-    setHeard(text);
-    setSaid('');
     setMode('thinking');
     try {
       let reply!: (m: { status: string; content: string; meta: Record<string, unknown> }) => void;
@@ -279,7 +274,6 @@ export function CallSession({ onClose }: { onClose: () => void }) {
   const word = mode === 'connecting' ? 'Calling…' : muted ? 'Muted' : hearing && mode !== 'speaking' ? 'Listening' : mode === 'listening' ? 'Listening' : mode === 'speaking' ? 'Keo is speaking' : 'Thinking';
   const hint =
     mode === 'connecting' ? 'Connecting to Keo.' : muted ? 'Keo can’t hear you. Unmute to talk.' : mode === 'speaking' ? 'Just talk to interrupt.' : mode === 'thinking' ? 'Talk to change or add something.' : 'Talk normally. Keo answers when you stop.';
-  const you = hearing || heard;
   const ring = level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] });
   const breathe = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.06] });
 
@@ -305,20 +299,6 @@ export function CallSession({ onClose }: { onClose: () => void }) {
             {word}
           </Text>
           <Text style={[type.small, { textAlign: 'center', color: color.text3 }]}>{hint}</Text>
-          <View style={styles.captions}>
-            {you ? (
-              <Text style={[type.small, { textAlign: 'center', color: hearing ? color.text : color.text2 }]} numberOfLines={3}>
-                <Text style={styles.who}>YOU </Text>
-                {you}
-              </Text>
-            ) : null}
-            {said && (mode === 'speaking' || mode === 'listening') ? (
-              <Text style={[type.body, { textAlign: 'center' }]} numberOfLines={5}>
-                <Text style={styles.who}>KEO </Text>
-                {said}
-              </Text>
-            ) : null}
-          </View>
           {error ? <Text style={[type.small, { color: color.bad, textAlign: 'center' }]}>{error}</Text> : null}
           {needSettings ? (
             <Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()} style={styles.settingsBtn}>
@@ -374,8 +354,6 @@ const styles = StyleSheet.create({
   face: { width: 220, height: 220, alignItems: 'center', justifyContent: 'center' },
   ring: { position: 'absolute', width: 180, height: 180, borderRadius: 90, borderWidth: 2, borderColor: '#ffffff' },
   state: { fontFamily: font.semibold, fontSize: 24, color: color.text, letterSpacing: -0.5, textAlign: 'center' },
-  captions: { gap: space.sm, minHeight: 90, alignSelf: 'stretch', justifyContent: 'flex-start', marginTop: space.sm },
-  who: { fontFamily: font.semibold, fontSize: 11, letterSpacing: 1.2, color: color.text3 },
   settingsBtn: { alignSelf: 'center', marginTop: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 999, borderWidth: 1, borderColor: color.hair2 },
   typeRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginBottom: space.lg, paddingLeft: space.lg, paddingRight: 6, height: 48, borderRadius: 999, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass2 },
   input: { flex: 1, color: color.text, fontFamily: font.regular, fontSize: 15 },

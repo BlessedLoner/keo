@@ -9,8 +9,8 @@ import { useApp } from '../state/AppState';
 
 /**
  * A call with Keo: the voice sphere fills the view, a hands-free voice conversation runs while the
- * call is on, and captions show what was heard and said. This window is the one that records and
- * speaks, so the sphere reads the real audio level directly.
+ * call is on, and one word says what is happening (no transcript on screen). This window records
+ * and speaks, so the sphere reads the real audio level directly.
  */
 const TINT: Partial<Record<EmblemState, [number, number, number]>> = {
   idle: [0.86, 0.9, 1],
@@ -116,9 +116,6 @@ export function CallView() {
             : realtime
               ? 'Talk normally. Keo answers when you stop.'
               : 'Talk now. Keo answers when you stop.';
-  // Captions: the user's words as they talk, then what Keo is saying.
-  const you = inCall ? (hearing || (vm!.heard ?? '')) : '';
-  const keo = inCall && (mode === 'speaking' || mode === 'confirming') ? (vm!.said ?? '') : '';
 
   const [typing, setTyping] = useState(false);
   const [draft, setDraft] = useState('');
@@ -157,27 +154,6 @@ export function CallView() {
           {word}
         </div>
         <div className="cv-hintline">{hint}</div>
-        <Wave active={inCall && !muted && (mode === 'listening' || mode === 'speaking' || !!hearing)} />
-        <div className="cv-captions">
-          <div className={`cv-cap you ${you ? 'on' : ''} ${hearing ? 'live' : ''}`} title={you || undefined}>
-            {you ? (
-              <>
-                <b>You</b> {you}
-              </>
-            ) : (
-              ' '
-            )}
-          </div>
-          <div className={`cv-cap keo ${keo ? 'on' : ''}`} title={keo || undefined}>
-            {keo ? (
-              <>
-                <b>Keo</b> {keo}
-              </>
-            ) : (
-              ' '
-            )}
-          </div>
-        </div>
       </div>
       {realtime && typing && (
         <form
@@ -209,37 +185,6 @@ export function CallView() {
           </button>
         )}
       </footer>
-    </div>
-  );
-}
-
-/** The voice as bars: they follow the real audio level while Keo listens or speaks, and rest otherwise. */
-function Wave({ active }: { active: boolean }) {
-  const holder = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = holder.current;
-    if (!el) return;
-    const bars = [...el.children] as HTMLElement[];
-    let raf = 0;
-    const tick = () => {
-      const t = performance.now() / 1000;
-      const lv = active ? Math.min(1, levelBus.get() * 1.8) : 0;
-      bars.forEach((b, i) => {
-        const shape = 0.55 + 0.45 * Math.sin(i * 0.9 + t * 6);
-        const mid = 1 - Math.abs(i - (bars.length - 1) / 2) / (bars.length / 2);
-        const h = 0.08 + (active ? 0.12 + lv * 0.9 * shape * (0.4 + mid * 0.6) : 0.04 * shape);
-        b.style.transform = `scaleY(${Math.min(1, h)})`;
-      });
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [active]);
-  return (
-    <div className={`cv-wave ${active ? 'on' : ''}`} ref={holder} aria-hidden="true">
-      {Array.from({ length: 28 }, (_, i) => (
-        <i key={i} />
-      ))}
     </div>
   );
 }
