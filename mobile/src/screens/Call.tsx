@@ -6,11 +6,11 @@ import { useKeo } from '../keo';
 import { color, font, space, type } from '../theme';
 import { KeoFace, Screen } from '../ui';
 import { AccountButton } from './Account';
-import { Voice } from './Voice';
+import { CallSession } from './CallSession';
 
 /**
- * Call Keo: a hands-free talk, like a phone call. Keo listens, answers out loud and listens again
- * until you end the call (or say “hang up”). Each call is saved as a chat, so it is in Chat and on
+ * Call Keo: a real call. The microphone stays on, Keo answers when you stop talking, and you can
+ * talk over it to interrupt, until you end the call (or say “hang up”). Each call is saved as a chat, so it is in Chat and on
  * the PC too.
  */
 export function Call() {
@@ -25,14 +25,14 @@ export function Call() {
       <View style={styles.center}>
         <KeoFace size={120} />
         <Text style={[type.title, { textAlign: 'center' }]}>Talk to Keo</Text>
-        <Text style={[type.body, { textAlign: 'center', color: color.text2 }]}>A hands-free call: speak, and Keo answers out loud, then listens again. Say “hang up” or tap End call when you’re done.</Text>
+        <Text style={[type.body, { textAlign: 'center', color: color.text2 }]}>Like a phone call: just talk, and Keo answers when you stop. Talk over it to interrupt. Say “hang up” or tap End call when you’re done.</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Call Keo" onPress={start} disabled={!chat} style={({ pressed }) => [styles.call, pressed && { transform: [{ scale: 0.95 }] }, !chat && { opacity: 0.5 }]}>
           <Ionicons name="call" size={34} color="#fff" />
         </Pressable>
         <Text style={[type.small, { color: color.text3, fontFamily: font.medium }]}>{chat ? 'Call Keo' : 'Sign in to call Keo'}</Text>
         <Text style={[type.small, { textAlign: 'center', color: color.text3 }]}>Each call is saved in Chat, so you can read it later here or on your PC.</Text>
       </View>
-      {on && <Voice call conversationId={null} onClose={() => setOn(false)} onConversation={() => undefined} />}
+      {on && <CallSession onClose={() => setOn(false)} />}
     </Screen>
   );
 }
