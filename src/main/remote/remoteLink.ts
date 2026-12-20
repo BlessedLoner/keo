@@ -5,6 +5,10 @@ import type { AgentEvent, Conversation, Message, Task } from '../../shared/domai
 import {
   FILE_CHUNK_BYTES,
   FILE_MAX_BYTES,
+  FILE_MAX_BYTES_PIECES,
+  fileCheckFor,
+  pieceDigestsJoined,
+  takesBigFiles,
   PICTURE_MAX_CHARS,
   REMOTE_PROTOCOL,
   type RemoteDevice,
@@ -227,7 +231,8 @@ export class RemoteLink {
         const c = this.credential();
         if (!token || !c) throw new Error('Sign in to your Keo account first.');
         const url = `${this.d.gatewayUrl.replace(/^http/, 'ws')}/remote/connect`;
-        const ws = new this.d.WebSocket(url, [REMOTE_PROTOCOL, `keo-auth.${token}`, `keo-device.${c.deviceId}.${c.secret}`]);
+        const version = /^[0-9][0-9A-Za-z.+-]{0,39}$/.test(this.d.device.appVersion) ? [`keo-version.${this.d.device.appVersion}`] : [];
+        const ws = new this.d.WebSocket(url, [REMOTE_PROTOCOL, `keo-auth.${token}`, `keo-device.${c.deviceId}.${c.secret}`, ...version]);
         this.ws = ws;
         ws.onopen = () => {
           this.lastHeard = this.now();
@@ -625,21 +630,39 @@ export class RemoteLink {
     const me = this.credential()?.deviceId;
     if (!me || f.toDeviceId !== me || f.status !== 'ready' || this.fetching.has(f.transferId)) return;
     this.fetching.add(f.transferId);
+    let file: string | null = null;
+    let fd: number | null = null;
     try {
-      const parts: Buffer[] = [];
-      for (let n = 0; n < f.chunks; n++) parts.push(Buffer.from(await (await this.deviceHttp(`files/${f.transferId}/${n}`)).arrayBuffer()));
-      const bytes = Buffer.concat(parts);
-      if (bytes.length !== f.size || crypto.createHash('sha256').update(bytes).digest('hex') !== f.sha256) throw new Error('The file arrived damaged.');
+      // Written to disk piece by piece and checked as it comes (big files never sit whole in memory).
       fs.mkdirSync(this.d.filesDir, { recursive: true });
-      const file = freeName(this.d.filesDir, f.name);
-      fs.writeFileSync(file, bytes);
-      await this.deviceHttp(`files/${f.transferId}/received`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: `Saved on the PC in ${file}` }) });
+      file = freeName(this.d.filesDir, f.name);
+      fd = fs.openSync(file, 'wx');
+      const whole = crypto.createHash('sha256');
+      const pieces: string[] = [];
+      let size = 0;
+      for (let n = 0; n < f.chunks; n++) {
+        const piece = Buffer.from(await (await this.deviceHttp(`files/${f.transferId}/${n}`)).arrayBuffer());
+        if (f.check === 'pieces') pieces.push(crypto.createHash('sha256').update(piece).digest('hex'));
+        else whole.update(piece);
+        fs.writeSync(fd, piece);
+        size += piece.length;
+      }
+      fs.closeSync(fd);
+      fd = null;
+      const sha = f.check === 'pieces' ? crypto.createHash('sha256').update(pieceDigestsJoined(pieces)).digest('hex') : whole.digest('hex');
+      if (size !== f.size || sha !== f.sha256) throw new Error('The file arrived damaged.');
+      const saved = file;
+      file = null;
+      await this.deviceHttp(`files/${f.transferId}/received`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: `Saved on the PC in ${saved}` }) });
       const from = this.devices.find((x) => x.id === f.fromDeviceId)?.name ?? 'your phone';
       this.d.log.info('remote.file_received', { size: f.size });
-      this.d.fileReceived?.({ name: path.basename(file), path: file, from });
+      this.d.fileReceived?.({ name: path.basename(saved), path: saved, from });
     } catch (e) {
       this.d.log.warn('remote.file_failed', { error: e instanceof Error ? e.message : String(e) });
     } finally {
+      if (fd !== null) fs.closeSync(fd);
+      // A half-written or damaged file is not left behind in Downloads\Keo.
+      if (file) fs.rmSync(file, { force: true });
       this.fetching.delete(f.transferId);
     }
   }
@@ -656,20 +679,44 @@ export class RemoteLink {
     if (!phone) throw new Error('No phone is connected to this Keo account yet. Sign in to the Keo app on the phone first.');
     const stat = fs.statSync(file);
     if (!stat.isFile()) throw new Error('That is not a file.');
-    if (stat.size > FILE_MAX_BYTES) throw new Error(`Files up to ${FILE_MAX_BYTES / 1024 / 1024} MB can be sent to the phone.`);
+    if (stat.size > FILE_MAX_BYTES_PIECES) throw new Error(`Files up to ${FILE_MAX_BYTES_PIECES / 1024 / 1024} MB can be sent to the phone.`);
     if (stat.size === 0) throw new Error('That file is empty.');
-    const bytes = fs.readFileSync(file);
-    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-    const name = path.basename(file);
-    const created = (await (await this.deviceHttp('files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: phone.id, name, mime: mimeOf(name), size: bytes.length, sha256 }) })).json()) as RemoteFile;
-    for (let n = 0; n < created.chunks; n++) {
-      const piece = bytes.subarray(n * FILE_CHUNK_BYTES, Math.min(bytes.length, (n + 1) * FILE_CHUNK_BYTES));
-      await this.deviceHttp(`files/${created.transferId}/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(piece) });
-      onProgress?.(Math.min(bytes.length, (n + 1) * FILE_CHUNK_BYTES));
+    const check = fileCheckFor(stat.size);
+    if (check === 'pieces' && !takesBigFiles(phone)) throw new Error(`Files over ${FILE_MAX_BYTES / 1024 / 1024} MB need the latest Keo app on ${phone.name}. Update it, open it once, then send again.`);
+    const size = stat.size;
+    const chunks = Math.ceil(size / FILE_CHUNK_BYTES);
+    // Read from disk one piece at a time: hashed first, then sent (a 200 MB video never sits whole in memory).
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.alloc(FILE_CHUNK_BYTES);
+      const piece = (n: number) => {
+        const len = Math.min(FILE_CHUNK_BYTES, size - n * FILE_CHUNK_BYTES);
+        const got = fs.readSync(fd, buf, 0, len, n * FILE_CHUNK_BYTES);
+        if (got !== len) throw new Error('The file changed while it was being sent. Send it again.');
+        return buf.subarray(0, len);
+      };
+      const whole = crypto.createHash('sha256');
+      const pieces: string[] = [];
+      for (let n = 0; n < chunks; n++) {
+        const p = piece(n);
+        if (check === 'pieces') pieces.push(crypto.createHash('sha256').update(p).digest('hex'));
+        else whole.update(p);
+      }
+      const sha256 = check === 'pieces' ? crypto.createHash('sha256').update(pieceDigestsJoined(pieces)).digest('hex') : whole.digest('hex');
+      const name = path.basename(file);
+      const created = (await (
+        await this.deviceHttp('files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: phone.id, name, mime: mimeOf(name), size, sha256, ...(check === 'pieces' ? { check } : {}) }) })
+      ).json()) as RemoteFile;
+      for (let n = 0; n < created.chunks; n++) {
+        await this.deviceHttp(`files/${created.transferId}/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(piece(n)) });
+        onProgress?.(Math.min(size, (n + 1) * FILE_CHUNK_BYTES));
+      }
+      await this.deviceHttp(`files/${created.transferId}/done`, { method: 'POST' });
+      this.d.log.info('remote.file_sent', { size });
+      return { name, size, phone: phone.name };
+    } finally {
+      fs.closeSync(fd);
     }
-    await this.deviceHttp(`files/${created.transferId}/done`, { method: 'POST' });
-    this.d.log.info('remote.file_sent', { size: bytes.length });
-    return { name, size: bytes.length, phone: phone.name };
   }
 }
 

@@ -8,7 +8,7 @@ import { RemoteLink } from '../src/main/remote/remoteLink';
 import { Logger } from '../src/main/logging/logger';
 import { RemoteClient, type WsLike } from '../mobile/src/lib/remoteClient';
 import { phoneCapabilities } from '../src/main/capabilities/phone';
-import { FILE_CHUNK_BYTES } from '../src/shared/remoteProtocol';
+import { FILE_CHUNK_BYTES, FILE_MAX_BYTES } from '../src/shared/remoteProtocol';
 
 const GATEWAY = 'https://cloud.test/v1';
 const until = async (ok: () => boolean) => {
@@ -44,7 +44,8 @@ function world() {
         this.readyState = 1;
         sockets.push({ deviceId: id, ws: this, send: (d) => this.onmessage?.({ data: d }), close: (c) => this.close(c) });
         this.onopen?.({});
-        for (const m of await core.connected(id)) this.onmessage?.({ data: JSON.stringify(m) });
+        const version = protocols.find((p) => p.startsWith('keo-version.'))?.slice('keo-version.'.length);
+        for (const m of await core.connected(id, version)) this.onmessage?.({ data: JSON.stringify(m) });
       })();
     }
     send(d: string) {
@@ -83,8 +84,8 @@ function world() {
   return { core, FakeWs, http };
 }
 
-describe('Files between Keo Mobile and the PC', () => {
-  it('sends a photo from the phone into the PC’s Downloads\\Keo, and a file from the PC to the phone (after approval)', async () => {
+/** A PC and a phone on one account, both connected, running the given Keo versions. */
+async function pair(pcVersion = '1.27.1', phoneVersion = '0.2.0') {
     const w = world();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-files-'));
     const filesDir = path.join(dir, 'Downloads', 'Keo');
@@ -97,7 +98,7 @@ describe('Files between Keo Mobile and the PC', () => {
       fetch: w.http,
       WebSocket: w.FakeWs,
       gatewayUrl: GATEWAY,
-      device: { name: 'Home PC', platform: 'win32', appVersion: '1.24.0' },
+      device: { name: 'Home PC', platform: 'win32', appVersion: pcVersion },
       handledFile: path.join(dir, 'h.json'),
       filesDir,
       fileReceived: (f) => void received.push(f),
@@ -114,12 +115,18 @@ describe('Files between Keo Mobile and the PC', () => {
       gatewayUrl: GATEWAY,
       auth: { token: async () => 'tok', userId: () => 'u-ana' },
       secret: { get: async () => phoneSecret, set: async (v) => void (phoneSecret = v), delete: async () => void (phoneSecret = null) },
-      device: { name: 'Pixel 8', platform: 'android', appVersion: '1.0.0' },
+      device: { name: 'Pixel 8', platform: 'android', appVersion: phoneVersion },
       sha256: async (b) => crypto.createHash('sha256').update(b).digest('hex'),
     });
     await phone.start();
     await until(() => phone.current().connected && pc.status().connected);
     const pcId = phone.current().snapshot.devices.find((d) => d.kind === 'desktop')!.id;
+    return { w, dir, filesDir, received, pc, phone, pcId };
+}
+
+describe('Files between Keo Mobile and the PC', () => {
+  it('sends a photo from the phone into the PC’s Downloads\\Keo, and a file from the PC to the phone (after approval)', async () => {
+    const { dir, filesDir, received, pc, phone, pcId } = await pair();
 
     // Phone → PC: a photo bigger than one piece.
     const photo = new Uint8Array(FILE_CHUNK_BYTES * 2 + 77).map((_, i) => (i * 7) % 256);
@@ -151,6 +158,83 @@ describe('Files between Keo Mobile and the PC', () => {
     expect(Buffer.from(await phone.downloadFile(f)).toString()).toBe('fake mp4 bytes');
     await phone.fileReceived(f.transferId, 'Saved on the phone.');
     await until(() => phone.current().snapshot.files.find((x) => x.transferId === f.transferId)?.status === 'delivered');
+    phone.stop();
+    pc.stop();
+  });
+
+  it('sends big files both ways piece by piece, saved straight to disk and checked', async () => {
+    const { received, pc, phone, pcId, dir } = await pair();
+    // Phone → PC: a 26 MB video, read piece by piece (never handed over whole).
+    const video = new Uint8Array(FILE_MAX_BYTES + FILE_CHUNK_BYTES + 123).map((_, i) => (i * 31 + (i >> 11)) % 251);
+    let reads = 0;
+    const read = async (o: number, l: number) => (reads++, video.slice(o, o + l));
+    const pcDevice = phone.current().snapshot.devices.find((d) => d.id === pcId)!;
+    expect(pcDevice.appVersion).toBe('1.27.1');
+    await phone.sendFile(pcId, { name: 'trip.mp4', mime: 'video/mp4', size: video.length, read }, undefined, pcDevice);
+    expect(reads).toBeGreaterThan(50);
+    await until(() => received.length === 1);
+    expect(crypto.createHash('sha256').update(fs.readFileSync(received[0]!.path)).digest('hex')).toBe(crypto.createHash('sha256').update(video).digest('hex'));
+    expect(phone.current().snapshot.files[0]).toMatchObject({ check: 'pieces' });
+
+    // PC → phone: a 27 MB export, written piece by piece on the phone.
+    const out = path.join(dir, 'export.mp4');
+    const exportBytes = Buffer.alloc(FILE_MAX_BYTES + 2 * FILE_CHUNK_BYTES + 5, 9);
+    exportBytes[FILE_CHUNK_BYTES * 3] = 1;
+    fs.writeFileSync(out, exportBytes);
+    const sentProgress: number[] = [];
+    await pc.sendFile(out, undefined, (n) => void sentProgress.push(n));
+    expect(sentProgress.at(-1)).toBe(exportBytes.length);
+    await until(() => phone.current().snapshot.files.some((f) => f.name === 'export.mp4' && f.status === 'ready'));
+    const f = phone.current().snapshot.files.find((x) => x.name === 'export.mp4')!;
+    const parts: Uint8Array[] = [];
+    await phone.downloadTo(f, async (p) => void parts.push(p));
+    expect(parts.every((p) => p.byteLength <= FILE_CHUNK_BYTES)).toBe(true);
+    expect(Buffer.concat(parts).equals(exportBytes)).toBe(true);
+    phone.stop();
+    pc.stop();
+  });
+
+  it('says to update when the other device’s Keo is too old for big files, and still sends small ones', async () => {
+    const { pc, phone, pcId, dir } = await pair('1.27.0', '0.1.0');
+    const out = path.join(dir, 'long.mp4');
+    fs.writeFileSync(out, Buffer.alloc(FILE_MAX_BYTES + 1, 3));
+    await expect(pc.sendFile(out)).rejects.toThrow(/over 25 MB need the latest Keo app on Pixel 8/);
+    const pcDevice = phone.current().snapshot.devices.find((d) => d.id === pcId)!;
+    const big = new Uint8Array(FILE_MAX_BYTES + 1);
+    await expect(phone.sendFile(pcId, { name: 'v.mp4', mime: 'video/mp4', bytes: big }, undefined, pcDevice)).rejects.toThrow(/over 25 MB need the latest Keo on Home PC/);
+    // Small files go the way every Keo version understands (checked whole).
+    const small = path.join(dir, 'note.txt');
+    fs.writeFileSync(small, 'hello');
+    await pc.sendFile(small);
+    await until(() => phone.current().snapshot.files.some((f) => f.name === 'note.txt' && f.status === 'ready'));
+    const f = phone.current().snapshot.files.find((x) => x.name === 'note.txt')!;
+    expect(f.check).toBeUndefined();
+    expect(Buffer.from(await phone.downloadFile(f)).toString()).toBe('hello');
+    phone.stop();
+    pc.stop();
+  });
+
+  it('leaves nothing half-written on the PC when a file arrives damaged', async () => {
+    const { w, received, pc, phone, pcId, filesDir } = await pair();
+    // A phone that lies about the fingerprint: Keo Cloud refuses it before the PC ever sees it.
+    const bytes = new Uint8Array(FILE_MAX_BYTES + 10).fill(4);
+    let oddSecret: string | null = null;
+    const fake = new RemoteClient({
+      fetch: w.http,
+      WebSocket: w.FakeWs,
+      gatewayUrl: GATEWAY,
+      auth: { token: async () => 'tok', userId: () => 'u-ana' },
+      secret: { get: async () => oddSecret, set: async (v) => void (oddSecret = v), delete: async () => void (oddSecret = null) },
+      device: { name: 'Odd phone', platform: 'android', appVersion: '0.2.0' },
+      sha256: async () => 'f'.repeat(64),
+    });
+    await fake.start();
+    await until(() => fake.current().connected);
+    await expect(fake.sendFile(pcId, { name: 'bad.mp4', mime: 'video/mp4', bytes })).rejects.toThrow(/damaged/);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(received).toHaveLength(0);
+    expect(fs.existsSync(filesDir) ? fs.readdirSync(filesDir) : []).toEqual([]);
+    fake.stop();
     phone.stop();
     pc.stop();
   });

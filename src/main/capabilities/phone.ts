@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { FILE_MAX_BYTES_PIECES } from '../../shared/remoteProtocol';
 import { CapabilityError, defineCapability, type AnyCapability } from './types';
 
 /**
@@ -21,7 +22,7 @@ export function phoneCapabilities(d: PhoneDeps): AnyCapability[] {
       id: 'phone.send_file',
       version: '1.0.0',
       title: 'Send a file to your phone',
-      description: 'Send a file on this PC (up to 25 MB: a picture, an exported video, a document) to the user’s phone, where it shows in the Keo app to save or share. Use it when the user asks for a file on their phone ("send me the video", "put it on my phone").',
+      description: 'Send a file on this PC (up to 200 MB: a picture, an exported video, a document) to the user’s phone, where it shows in the Keo app to save or share. Use it when the user asks for a file on their phone ("send me the video", "put it on my phone").',
       input: z.object({ file: z.string().min(1).max(1000) }).strict(),
       output: z.object({ name: z.string(), size: z.number(), phone: z.string() }),
       risk: 'medium',
@@ -39,7 +40,7 @@ export function phoneCapabilities(d: PhoneDeps): AnyCapability[] {
       precheck: (i) => {
         const f = path.resolve(i.file);
         if (!fs.existsSync(f) || !fs.statSync(f).isFile()) return 'That file does not exist.';
-        if (fs.statSync(f).size > 25 * 1024 * 1024) return 'Files up to 25 MB can be sent to the phone.';
+        if (fs.statSync(f).size > FILE_MAX_BYTES_PIECES) return `Files up to ${FILE_MAX_BYTES_PIECES / 1024 / 1024} MB can be sent to the phone.`;
         return null;
       },
       preview: (i) => ({ summary: `Send ${path.basename(i.file)} to your phone`, target: d.phoneName(), consequences: [`${path.resolve(i.file)}`, 'It waits in Keo Cloud until your phone takes it (at most 24 hours), then is deleted there.'], dataExport: 'The file goes through Keo Cloud to your phone.' }),

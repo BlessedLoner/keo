@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RelayCore, type RelayStorage } from '../src/remote/relayCore';
-import { FILE_CHUNK_BYTES } from '../../src/shared/remoteProtocol';
+import { FILE_CHUNK_BYTES, pieceDigestsJoined } from '../../src/shared/remoteProtocol';
 
 const sha = async (b: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', b as Uint8Array<ArrayBuffer>))].map((x) => x.toString(16).padStart(2, '0')).join('');
 
@@ -55,10 +55,12 @@ describe('Files between the phone and the PC (Keo Cloud)', () => {
     await core.putChunk(phone.device.id, phone.secret, f.transferId, 0, bytes);
     await expect(core.finishFile(phone.device.id, phone.secret, f.transferId)).rejects.toThrow(/damaged/);
     expect((await core.snapshot()).files[0]!.status).toBe('failed');
-    await expect(core.createFile(phone.device.id, phone.secret, { to: pc.device.id, name: 'big.mp4', size: 26 * 1024 * 1024, sha256: 'b'.repeat(64) })).rejects.toThrow(/up to 25 MB/);
+    await expect(core.createFile(phone.device.id, phone.secret, { to: pc.device.id, name: 'big.mp4', size: 26 * 1024 * 1024, sha256: 'b'.repeat(64) })).rejects.toThrow(/over 25 MB need the latest Keo/);
+    await expect(core.createFile(phone.device.id, phone.secret, { to: pc.device.id, name: 'huge.mp4', size: 201 * 1024 * 1024, sha256: 'b'.repeat(64), check: 'pieces' })).rejects.toThrow(/up to 200 MB/);
     await expect(core.createFile(phone.device.id, phone.secret, { to: phone.device.id, name: 'x', size: 1, sha256: 'c'.repeat(64) })).rejects.toThrow(/not on your account/);
     await expect(core.createFile(phone.device.id, 'wrong-secret', { to: pc.device.id, name: 'x', size: 1, sha256: 'c'.repeat(64) })).rejects.toThrow(/not connected/);
-    for (let i = 0; i < 4; i++) await core.createFile(phone.device.id, phone.secret, { to: pc.device.id, name: `v${i}.mp4`, size: 24 * 1024 * 1024, sha256: 'd'.repeat(64) });
+    for (let i = 0; i < 2; i++) await core.createFile(phone.device.id, phone.secret, { to: pc.device.id, name: `v${i}.mp4`, size: 200 * 1024 * 1024, sha256: 'd'.repeat(64), check: 'pieces' });
+    await core.createFile(phone.device.id, phone.secret, { to: pc.device.id, name: 'v2.mp4', size: 95 * 1024 * 1024, sha256: 'd'.repeat(64), check: 'pieces' });
     await expect(core.createFile(phone.device.id, phone.secret, { to: pc.device.id, name: 'one more.mp4', size: 10 * 1024 * 1024, sha256: 'e'.repeat(64) })).rejects.toThrow(/Too many files are waiting/);
   });
 
@@ -77,5 +79,51 @@ describe('Files between the phone and the PC (Keo Cloud)', () => {
     await core.putChunk(pc.device.id, pc.secret, g.transferId, 0, bytes);
     await core.revoke(phone.device.id);
     expect((await core.snapshot()).files.find((x) => x.transferId === g.transferId)).toMatchObject({ status: 'expired', note: 'The device was removed from your account.' });
+  });
+
+  describe('big files, checked piece by piece', () => {
+    const big = (pieces: number, extra = 777) => new Uint8Array(pieces * FILE_CHUNK_BYTES + extra).map((_, i) => (i * 7 + (i >> 13)) % 253);
+    const piecesSha = async (b: Uint8Array) => {
+      const hs: string[] = [];
+      for (let o = 0; o < b.length; o += FILE_CHUNK_BYTES) hs.push(await sha(b.slice(o, o + FILE_CHUNK_BYTES)));
+      return sha(pieceDigestsJoined(hs));
+    };
+
+    it('takes a big file without joining it, gives every piece back, then deletes pieces and fingerprints', async () => {
+      const { core, data, pc, phone } = await setup();
+      const bytes = big(3);
+      const f = await core.createFile(pc.device.id, pc.secret, { to: phone.device.id, name: 'export.mp4', mime: 'video/mp4', size: bytes.length, sha256: await piecesSha(bytes), check: 'pieces' });
+      expect(f).toMatchObject({ check: 'pieces', chunks: 4 });
+      for (let n = 0; n < 3; n++) await core.putChunk(pc.device.id, pc.secret, f.transferId, n, bytes.slice(n * FILE_CHUNK_BYTES, (n + 1) * FILE_CHUNK_BYTES));
+      await expect(core.finishFile(pc.device.id, pc.secret, f.transferId)).rejects.toThrow(/Piece 4 of 4 has not arrived/);
+      await core.putChunk(pc.device.id, pc.secret, f.transferId, 3, bytes.slice(3 * FILE_CHUNK_BYTES));
+      expect((await core.finishFile(pc.device.id, pc.secret, f.transferId)).status).toBe('ready');
+      const back = new Uint8Array(bytes.length);
+      for (let n = 0; n < 4; n++) back.set(await core.getChunk(phone.device.id, phone.secret, f.transferId, n), n * FILE_CHUNK_BYTES);
+      expect(await piecesSha(back)).toBe(f.sha256);
+      await core.receivedFile(phone.device.id, phone.secret, f.transferId, 'Saved on the phone.');
+      expect([...data.keys()].some((k) => k.startsWith('fc:') || k.startsWith('fh:'))).toBe(false);
+    });
+
+    it('refuses a big file when one piece was changed on the way', async () => {
+      const { core, data, pc, phone } = await setup();
+      const bytes = big(1);
+      const f = await core.createFile(pc.device.id, pc.secret, { to: phone.device.id, name: 'cut.mp4', size: bytes.length, sha256: await piecesSha(bytes), check: 'pieces' });
+      const bad = bytes.slice(FILE_CHUNK_BYTES);
+      bad[5] = bad[5]! ^ 1;
+      await core.putChunk(pc.device.id, pc.secret, f.transferId, 0, bytes.slice(0, FILE_CHUNK_BYTES));
+      await core.putChunk(pc.device.id, pc.secret, f.transferId, 1, bad);
+      await expect(core.finishFile(pc.device.id, pc.secret, f.transferId)).rejects.toThrow(/damaged/);
+      expect((await core.snapshot()).files[0]!.status).toBe('failed');
+      expect([...data.keys()].some((k) => k.startsWith('fc:') || k.startsWith('fh:'))).toBe(false);
+    });
+
+    it('keeps the version a device reports when it connects', async () => {
+      const { core, pc } = await setup();
+      await core.connected(pc.device.id, '1.27.1');
+      expect((await core.snapshot()).devices.find((d) => d.id === pc.device.id)!.appVersion).toBe('1.27.1');
+      await core.connected(pc.device.id, 'not a version!');
+      expect((await core.snapshot()).devices.find((d) => d.id === pc.device.id)!.appVersion).toBe('1.27.1');
+    });
   });
 });

@@ -14,10 +14,12 @@ import {
   COMMAND_TTL_MS,
   FILE_CHUNK_BYTES,
   FILE_MAX_BYTES,
+  FILE_MAX_BYTES_PIECES,
   FILE_TTL_MS,
   FILES_PENDING_MAX_BYTES,
   MAX_DEVICES,
   parseClientMessage,
+  pieceDigestsJoined,
   TERMINAL_REMOTE_TASK,
   validPin,
   type ClientMessage,
@@ -263,11 +265,13 @@ export class RelayCore {
   // -- connections ------------------------------------------------------------
 
   /** A device connected: it gets the whole current state (never assumes it saw every event). */
-  async connected(deviceId: string): Promise<ServerMessage[]> {
+  async connected(deviceId: string, appVersion?: string): Promise<ServerMessage[]> {
     await this.sweep();
     const s = await this.store.get<StoredDevice>(`device:${deviceId}`);
     if (!s || s.revokedAt) return [{ type: 'revoked' }];
     s.lastSeenAt = this.iso();
+    // The version it runs now (it is only told once at sign-in otherwise, and apps update).
+    if (appVersion && /^[0-9][0-9A-Za-z.+-]{0,39}$/.test(appVersion)) s.appVersion = appVersion;
     await this.store.put(`device:${s.id}`, s);
     const out: ServerMessage[] = [{ type: 'welcome', device: this.view(s), seq: await this.seq(), snapshot: await this.snapshot() }];
     if (s.kind === 'desktop') {
@@ -458,7 +462,10 @@ export class RelayCore {
 
   /** Deletes a file's bytes (its record stays, for the history). */
   private async dropFile(f: RemoteFile, status: RemoteFile['status'], note: string | null): Promise<void> {
-    for (let n = 0; n < f.chunks; n++) await this.store.delete(`fc:${f.transferId}:${n}`);
+    for (let n = 0; n < f.chunks; n++) {
+      await this.store.delete(`fc:${f.transferId}:${n}`);
+      if (f.check === 'pieces') await this.store.delete(`fh:${f.transferId}:${n}`);
+    }
     await this.setFile({ ...f, status, note: note ?? f.note });
   }
 
@@ -474,11 +481,14 @@ export class RelayCore {
     const sha256 = String(body.sha256 ?? '').toLowerCase();
     const mime = /^[\w.+-]+\/[\w.+-]+$/.test(String(body.mime ?? '')) ? String(body.mime) : 'application/octet-stream';
     if (!name || !Number.isInteger(size) || size <= 0 || !/^[0-9a-f]{64}$/.test(sha256)) throw new RelayError(400, 'bad_request', 'Say the file’s name, size and SHA-256.');
-    if (size > FILE_MAX_BYTES) throw new RelayError(413, 'too_big', `Files can be up to ${FILE_MAX_BYTES / 1024 / 1024} MB.`);
+    // Big files are checked piece by piece (Keo 1.27.1 and later); older Keo checks the whole file.
+    const check = body.check === 'pieces' ? ('pieces' as const) : undefined;
+    const max = check ? FILE_MAX_BYTES_PIECES : FILE_MAX_BYTES;
+    if (size > max) throw new RelayError(413, 'too_big', check ? `Files can be up to ${max / 1024 / 1024} MB.` : `Files over ${max / 1024 / 1024} MB need the latest Keo on both devices.`);
     const waiting = (await this.fileList()).filter((f) => f.status === 'uploading' || f.status === 'ready').reduce((t, f) => t + f.size, 0);
     if (waiting + size > FILES_PENDING_MAX_BYTES) throw new RelayError(507, 'files_full', 'Too many files are waiting to be picked up. Open Keo on the other device first.');
     const now = this.d.now();
-    return this.setFile({ transferId: crypto.randomUUID(), fromDeviceId: by.id, toDeviceId: to.id, name, mime, size, sha256, chunks: Math.ceil(size / FILE_CHUNK_BYTES), status: 'uploading', createdAt: this.iso(now), expiresAt: this.iso(now + FILE_TTL_MS), note: null });
+    return this.setFile({ transferId: crypto.randomUUID(), fromDeviceId: by.id, toDeviceId: to.id, name, mime, size, sha256, ...(check ? { check } : {}), chunks: Math.ceil(size / FILE_CHUNK_BYTES), status: 'uploading', createdAt: this.iso(now), expiresAt: this.iso(now + FILE_TTL_MS), note: null });
   }
 
   async putChunk(byId: string, bySecret: string, transferId: string, n: number, bytes: Uint8Array): Promise<void> {
@@ -490,6 +500,8 @@ export class RelayCore {
     const want = n === f.chunks - 1 ? f.size - n * FILE_CHUNK_BYTES : FILE_CHUNK_BYTES;
     if (bytes.byteLength !== want) throw new RelayError(400, 'bad_chunk', `This piece should be ${want} bytes.`);
     await this.store.put(`fc:${transferId}:${n}`, bytes);
+    // Each piece's own SHA-256, so the finished file is checked without joining it in memory.
+    if (f.check === 'pieces') await this.store.put(`fh:${transferId}:${n}`, await hex(new Uint8Array(bytes)));
   }
 
   /** The sender has sent every piece: it is checked (size and SHA-256) and the other device is told. */
@@ -498,6 +510,19 @@ export class RelayCore {
     const f = await this.store.get<RemoteFile>(`file:${transferId}`);
     if (!f || f.fromDeviceId !== by.id) throw new RelayError(404, 'not_found', 'No such file from this device.');
     if (f.status !== 'uploading') return f;
+    if (f.check === 'pieces') {
+      const pieces: string[] = [];
+      for (let n = 0; n < f.chunks; n++) {
+        const h = await this.store.get<string>(`fh:${transferId}:${n}`);
+        if (!h) throw new RelayError(409, 'missing_chunk', `Piece ${n + 1} of ${f.chunks} has not arrived. Send it again.`);
+        pieces.push(h);
+      }
+      if ((await hex(pieceDigestsJoined(pieces) as Uint8Array<ArrayBuffer>)) !== f.sha256) {
+        await this.dropFile(f, 'failed', 'The file arrived damaged. Send it again.');
+        throw new RelayError(422, 'damaged', 'The file arrived damaged. Send it again.');
+      }
+      return this.fileReady(f);
+    }
     const all = new Uint8Array(f.size);
     let at = 0;
     for (let n = 0; n < f.chunks; n++) {
@@ -510,6 +535,10 @@ export class RelayCore {
       await this.dropFile(f, 'failed', 'The file arrived damaged. Send it again.');
       throw new RelayError(422, 'damaged', 'The file arrived damaged. Send it again.');
     }
+    return this.fileReady(f);
+  }
+
+  private async fileReady(f: RemoteFile): Promise<RemoteFile> {
     const ready = await this.setFile({ ...f, status: 'ready' });
     const to = await this.store.get<StoredDevice>(`device:${f.toDeviceId}`);
     if (to?.kind === 'phone') await this.notify('answers', 'Your PC sent you a file', f.name, `keo://file/${f.transferId}`);

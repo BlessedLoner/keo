@@ -6,6 +6,7 @@
  *
  * Sign-in and device secret travel as WebSocket sub-protocols (never in the URL, which gets logged):
  *   keo.remote.v1, keo-auth.<access token>, keo-device.<device id>.<device secret>
+ *   and, from Keo 1.27.1, keo-version.<app version> (so the other device knows what it understands).
  */
 
 import { REMOTE_PROTOCOL, type ServerMessage } from '../../../src/shared/remoteProtocol';
@@ -187,7 +188,8 @@ export class KeoRelay {
     const [client, server] = [pair[0], pair[1]];
     this.state.acceptWebSocket(server, [device.id]);
     server.serializeAttachment({ deviceId: device.id } satisfies Attachment);
-    for (const m of await this.core.connected(device.id)) server.send(JSON.stringify(m));
+    const version = protocols.find((p) => p.startsWith('keo-version.'))?.slice('keo-version.'.length);
+    for (const m of await this.core.connected(device.id, version)) server.send(JSON.stringify(m));
     return new Response(null, { status: 101, webSocket: client, headers: { 'sec-websocket-protocol': REMOTE_PROTOCOL } } as ResponseInit);
   }
 

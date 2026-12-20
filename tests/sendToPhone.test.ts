@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { describeForSending, filesInFolder, sendBatch, type BatchProgress } from '../src/main/remote/sendBatch';
-import { FILE_MAX_BYTES } from '../src/shared/remoteProtocol';
+import { FILE_MAX_BYTES_PIECES } from '../src/shared/remoteProtocol';
 import { INVOKE_CHANNELS, pushChannels } from '../src/shared/channels';
 
 // Settings → Phone → "Send to your phone". No network: the phone link is a fake that records what it was given.
@@ -37,12 +37,12 @@ describe('Send to your phone', () => {
     const empty = file('empty.txt', 0);
     const big = path.join(dir, 'film.mp4');
     fs.writeFileSync(big, '');
-    fs.truncateSync(big, FILE_MAX_BYTES + 1);
+    fs.truncateSync(big, FILE_MAX_BYTES_PIECES + 1);
     const items = describeForSending([ok, ok.toUpperCase(), empty, big, path.join(dir, 'gone.png')]);
     expect(items.map((i) => [i.name, i.problem ?? null])).toEqual([
       ['deck.pdf', null],
       ['empty.txt', 'The file is empty.'],
-      ['film.mp4', 'Too big: files up to 25 MB can go to the phone.'],
+      ['film.mp4', 'Too big: files up to 200 MB can go to the phone.'],
       ['gone.png', 'It no longer exists.'],
     ]);
     expect(items[0]!.size).toBe(2048);

@@ -107,7 +107,7 @@ export function SendToPhone({ phones, connected }: { phones: RemoteDevice[]; con
       style={dragging ? { outline: '2px dashed var(--accent, #F0B43C)', outlineOffset: 4 } : undefined}
     >
       <h2>Send to your phone</h2>
-      <p className="muted small">Pick documents, pictures, videos or a whole folder — or drop them here. They go through Keo Cloud and show in the Keo app on your phone under My PC → Files, ready to save or share. Up to 25 MB per file; each waits in Keo Cloud until your phone takes it (at most 24 hours).</p>
+      <p className="muted small">Pick documents, pictures, videos or a whole folder — or drop them here. They go through Keo Cloud and show in the Keo app on your phone under My PC → Files, ready to save or share. Up to 200 MB per file (files over 25 MB need the latest Keo app on the phone); each waits in Keo Cloud until your phone takes it (at most 24 hours).</p>
 
       {!phones.length ? (
         <p className="small">No phone is connected yet. Sign in to the Keo app on your phone with this account first.</p>

@@ -20,12 +20,43 @@ export const MAX_DEVICES = 10;
 /** Largest approval picture (a JPEG data URL), in characters: about 180 KB. */
 export const PICTURE_MAX_CHARS = 250_000;
 
-/** Files between the phone and the PC: sent in pieces of this size, at most this big, kept this long. */
+/** Files between the phone and the PC: sent in pieces of this size, kept this long. */
 export const FILE_CHUNK_BYTES = 512 * 1024;
-export const FILE_MAX_BYTES = 25 * 1024 * 1024;
 export const FILE_TTL_MS = 24 * 60 * 60 * 1000;
+/**
+ * Largest file checked as a whole (`check` absent): every Keo version understands these. Bigger files
+ * use `check: 'pieces'`, so no device and no Keo Cloud request ever holds the whole file in memory.
+ */
+export const FILE_MAX_BYTES = 25 * 1024 * 1024;
+/** Largest file of all (checked piece by piece). */
+export const FILE_MAX_BYTES_PIECES = 200 * 1024 * 1024;
 /** Most bytes of files waiting for a device, per account. */
-export const FILES_PENDING_MAX_BYTES = 100 * 1024 * 1024;
+export const FILES_PENDING_MAX_BYTES = 500 * 1024 * 1024;
+
+/** Whether a device's Keo takes files checked piece by piece (PC 1.27.1+, Keo Mobile 0.2.0+). */
+export function takesBigFiles(d: { kind: DeviceKind; appVersion: string }): boolean {
+  const [a = 0, b = 0, c = 0] = d.appVersion.split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const [x, y, z] = d.kind === 'phone' ? [0, 2, 0] : [1, 27, 1];
+  return a !== x ? a > x : b !== y ? b > y : c >= z;
+}
+
+/** How a file of this size is checked: whole (every Keo version) or piece by piece (big files). */
+export function fileCheckFor(size: number): 'whole' | 'pieces' {
+  return size > FILE_MAX_BYTES ? 'pieces' : 'whole';
+}
+
+/**
+ * For `check: 'pieces'`: the bytes whose SHA-256 is the file's `sha256` — every piece's own SHA-256
+ * (32 bytes each, in order) joined together. Each side hashes the result with its own SHA-256.
+ */
+export function pieceDigestsJoined(pieceHex: string[]): Uint8Array {
+  const out = new Uint8Array(pieceHex.length * 32);
+  pieceHex.forEach((h, i) => {
+    if (!/^[0-9a-f]{64}$/.test(h)) throw new Error('Not a SHA-256.');
+    for (let b = 0; b < 32; b++) out[i * 32 + b] = parseInt(h.slice(b * 2, b * 2 + 2), 16);
+  });
+  return out;
+}
 
 /** A file picked in Settings → Phone to send to the phone, checked before anything leaves the PC. */
 export interface SendItem {
@@ -51,8 +82,13 @@ export interface RemoteFile {
   name: string;
   mime: string;
   size: number;
-  /** SHA-256 of the whole file (hex): checked when it is complete, and again by the receiver. */
+  /**
+   * SHA-256 (hex), checked when it is complete and again by the receiver: of the whole file, or with
+   * `check: 'pieces'`, of its pieces' own SHA-256s joined (see pieceDigestsJoined).
+   */
   sha256: string;
+  /** 'pieces' for big files (Keo 1.27.1 and later); absent: the whole file. */
+  check?: 'pieces';
   chunks: number;
   status: 'uploading' | 'ready' | 'delivered' | 'expired' | 'failed';
   createdAt: string;

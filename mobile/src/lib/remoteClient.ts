@@ -2,6 +2,11 @@ import {
   DEFAULT_PUSH_PREFS,
   FILE_CHUNK_BYTES,
   FILE_MAX_BYTES,
+  FILE_MAX_BYTES_PIECES,
+  fileCheckFor,
+  pieceDigestsJoined,
+  takesBigFiles,
+  type DeviceKind,
   type RemoteFile,
   REMOTE_PROTOCOL,
   type PhoneMessage,
@@ -137,7 +142,7 @@ export class RemoteClient {
       const token = await this.d.auth.token();
       if (!token) throw new Error('Sign in to your Keo account first.');
       const c = await this.credential();
-      const ws = new this.d.WebSocket(`${this.d.gatewayUrl.replace(/^http/, 'ws')}/remote/connect`, [REMOTE_PROTOCOL, `keo-auth.${token}`, `keo-device.${c.deviceId}.${c.secret}`]);
+      const ws = new this.d.WebSocket(`${this.d.gatewayUrl.replace(/^http/, 'ws')}/remote/connect`, [REMOTE_PROTOCOL, `keo-auth.${token}`, `keo-device.${c.deviceId}.${c.secret}`, ...(/^[0-9][0-9A-Za-z.+-]{0,39}$/.test(this.d.device.appVersion) ? [`keo-version.${this.d.device.appVersion}`] : [])]);
       this.ws = ws;
       ws.onopen = () => {
         this.seenAt = Date.now();
@@ -319,32 +324,90 @@ export class RemoteClient {
     return r;
   }
 
-  /** Sends a file to the PC through Keo Cloud (it waits there until the PC takes it, at most 24 hours). */
-  async sendFile(pcId: string, file: { name: string; mime: string; bytes: Uint8Array }, progress?: (done: number) => void): Promise<RemoteFile> {
-    if (!this.d.sha256) throw new Error('This phone cannot check files.');
-    if (!file.bytes.byteLength) throw new Error('That file is empty.');
-    if (file.bytes.byteLength > FILE_MAX_BYTES) throw new Error(`Files up to ${FILE_MAX_BYTES / 1024 / 1024} MB can be sent to the PC.`);
-    const sha256 = await this.d.sha256(file.bytes);
-    const created = (await (await this.deviceHttp('files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: pcId, name: file.name, mime: file.mime, size: file.bytes.byteLength, sha256 }) })).json()) as RemoteFile;
+  /**
+   * Sends a file to the PC through Keo Cloud (it waits there until the PC takes it, at most 24 hours).
+   * `read` gives one piece at a time, so a big video never sits whole in the phone's memory; small
+   * files may pass `bytes`. Files over 25 MB are checked piece by piece and need Keo 1.27.1 on the PC.
+   */
+  async sendFile(
+    pcId: string,
+    file: { name: string; mime: string; bytes?: Uint8Array; size?: number; read?: (offset: number, length: number) => Promise<Uint8Array<ArrayBuffer>> },
+    progress?: (done: number) => void,
+    receiver?: { kind: DeviceKind; appVersion: string; name?: string },
+  ): Promise<RemoteFile> {
+    const sha = this.d.sha256;
+    if (!sha) throw new Error('This phone cannot check files.');
+    const bytes = file.bytes;
+    const size = bytes ? bytes.byteLength : (file.size ?? 0);
+    const read = bytes ? async (o: number, l: number) => bytes.slice(o, o + l) : file.read;
+    if (!read) throw new Error('Nothing to send.');
+    if (!size) throw new Error('That file is empty.');
+    if (size > FILE_MAX_BYTES_PIECES) throw new Error(`Files up to ${FILE_MAX_BYTES_PIECES / 1024 / 1024} MB can be sent to the PC.`);
+    const check = fileCheckFor(size);
+    if (check === 'pieces' && receiver && !takesBigFiles(receiver)) throw new Error(`Files over ${FILE_MAX_BYTES / 1024 / 1024} MB need the latest Keo on ${receiver.name ?? 'your PC'}. Update it, then send again.`);
+    const chunks = Math.ceil(size / FILE_CHUNK_BYTES);
+    const piece = async (n: number) => {
+      const len = Math.min(FILE_CHUNK_BYTES, size - n * FILE_CHUNK_BYTES);
+      const p = await read(n * FILE_CHUNK_BYTES, len);
+      if (p.byteLength !== len) throw new Error('The file changed while it was being sent. Send it again.');
+      return p;
+    };
+    let sha256: string;
+    if (check === 'pieces') {
+      const pieces: string[] = [];
+      for (let n = 0; n < chunks; n++) pieces.push(await sha(await piece(n)));
+      sha256 = await sha(pieceDigestsJoined(pieces));
+    } else {
+      // Up to 25 MB: checked as a whole, as every Keo version expects.
+      const all = new Uint8Array(size);
+      for (let n = 0; n < chunks; n++) all.set(await piece(n), n * FILE_CHUNK_BYTES);
+      sha256 = await sha(all);
+    }
+    const created = (await (
+      await this.deviceHttp('files', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: pcId, name: file.name, mime: file.mime, size, sha256, ...(check === 'pieces' ? { check } : {}) }) })
+    ).json()) as RemoteFile;
     for (let n = 0; n < created.chunks; n++) {
-      const piece = file.bytes.slice(n * FILE_CHUNK_BYTES, Math.min(file.bytes.byteLength, (n + 1) * FILE_CHUNK_BYTES));
-      await this.deviceHttp(`files/${created.transferId}/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: piece });
+      await this.deviceHttp(`files/${created.transferId}/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: await piece(n) });
       progress?.((n + 1) / created.chunks);
     }
     return (await (await this.deviceHttp(`files/${created.transferId}/done`, { method: 'POST' })).json()) as RemoteFile;
+  }
+
+  /**
+   * Downloads a file the PC sent, one piece at a time into `write` (so big files never sit whole in
+   * memory), checked against its SHA-256 at the end. The caller deletes what it wrote if this throws.
+   */
+  async downloadTo(f: RemoteFile, write: (piece: Uint8Array) => Promise<void>, progress?: (done: number) => void): Promise<void> {
+    const sha = this.d.sha256;
+    const pieces: string[] = [];
+    // Files checked as a whole are at most 25 MB: kept to hash at the end.
+    const whole = f.check === 'pieces' ? null : new Uint8Array(f.size);
+    let at = 0;
+    for (let n = 0; n < f.chunks; n++) {
+      const piece = new Uint8Array(await (await this.deviceHttp(`files/${f.transferId}/${n}`)).arrayBuffer());
+      if (at + piece.byteLength > f.size) throw new Error('The file arrived damaged. Try again.');
+      if (whole) whole.set(piece, at);
+      else if (sha) pieces.push(await sha(piece));
+      await write(piece);
+      at += piece.byteLength;
+      progress?.((n + 1) / f.chunks);
+    }
+    const got = !sha ? f.sha256 : whole ? await sha(whole) : await sha(pieceDigestsJoined(pieces));
+    if (at !== f.size || got !== f.sha256) throw new Error('The file arrived damaged. Try again.');
   }
 
   /** Downloads a file the PC sent (checked against its SHA-256), for the app to keep. */
   async downloadFile(f: RemoteFile, progress?: (done: number) => void): Promise<Uint8Array> {
     const all = new Uint8Array(f.size);
     let at = 0;
-    for (let n = 0; n < f.chunks; n++) {
-      const piece = new Uint8Array(await (await this.deviceHttp(`files/${f.transferId}/${n}`)).arrayBuffer());
-      all.set(piece, at);
-      at += piece.byteLength;
-      progress?.((n + 1) / f.chunks);
-    }
-    if (at !== f.size || (this.d.sha256 && (await this.d.sha256(all)) !== f.sha256)) throw new Error('The file arrived damaged. Try again.');
+    await this.downloadTo(
+      f,
+      async (p) => {
+        all.set(p, at);
+        at += p.byteLength;
+      },
+      progress,
+    );
     return all;
   }
 

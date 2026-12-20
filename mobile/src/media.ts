@@ -1,4 +1,4 @@
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library';
 import * as Sharing from 'expo-sharing';
 
@@ -73,6 +73,45 @@ export async function keepBytes(name: string, bytes: Uint8Array): Promise<string
   for (let i = 2; f.exists && i < 1000; i++) f = new File(folder(), safe.replace(/(\.[^.]*)?$/, ` (${i})$1`));
   await f.write(bytes);
   return f.uri;
+}
+
+/**
+ * A file the PC sent, written into Keo's own folder one piece at a time (big videos never sit whole
+ * in memory). `done` closes it and gives its address; `discard` removes a half-written file.
+ */
+export function keepPieces(name: string): { write: (piece: Uint8Array) => Promise<void>; done: () => string; discard: () => void } {
+  const safe = name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) || 'file';
+  let f = new File(folder(), safe);
+  for (let i = 2; f.exists && i < 1000; i++) f = new File(folder(), safe.replace(/(\.[^.]*)?$/, ` (${i})$1`));
+  f.create();
+  const h = f.open(FileMode.WriteOnly);
+  let open = true;
+  const close = () => {
+    if (open) h.close();
+    open = false;
+  };
+  return {
+    write: (piece) => h.writeBytes(piece),
+    done: () => (close(), f.uri),
+    discard: () => {
+      close();
+      if (f.exists) f.delete();
+    },
+  };
+}
+
+/** A file picked on the phone, read one piece at a time (for sending big videos). */
+export function piecesOfFile(uri: string): { size: number; read: (offset: number, length: number) => Promise<Uint8Array<ArrayBuffer>>; close: () => void } {
+  const h = new File(uri).open(FileMode.ReadOnly);
+  const size = h.size ?? 0;
+  return {
+    size,
+    read: async (offset, length) => {
+      h.offset = offset;
+      return h.readBytes(length);
+    },
+    close: () => h.close(),
+  };
 }
 
 /** The bytes of a file picked on the phone. */

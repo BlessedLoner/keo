@@ -4,7 +4,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useState } from 'react';
 import type { RemoteFile } from '../../../src/shared/remoteProtocol';
-import { bytesOfFile, keepBytes, saveToGallery, share } from '../media';
+import { keepPieces, piecesOfFile, saveToGallery, share } from '../media';
 import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TERMINAL_REMOTE_TASK, type RemoteTask } from '../../../src/shared/remoteProtocol';
@@ -236,8 +236,14 @@ function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
     for (const [i, file] of picked.entries()) {
       try {
         setSending({ name: file.name, done: 0, n: i + 1, of: picked.length });
-        const bytes = await bytesOfFile(file.uri);
-        await client.sendFile(pcId, { name: file.name, mime: file.mime, bytes }, (done) => setSending({ name: file.name, done, n: i + 1, of: picked.length }));
+        // Read from storage one piece at a time, so a long video does not fill the phone's memory.
+        const src = piecesOfFile(file.uri);
+        try {
+          const pc = remote.snapshot.devices.find((d) => d.id === pcId);
+          await client.sendFile(pcId, { name: file.name, mime: file.mime, size: src.size, read: src.read }, (done) => setSending({ name: file.name, done, n: i + 1, of: picked.length }), pc);
+        } finally {
+          src.close();
+        }
       } catch (e) {
         failed.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -249,8 +255,16 @@ function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
   const keep = async (f: RemoteFile) => {
     setBusy(f.transferId);
     try {
-      const bytes = await client.downloadFile(f);
-      const uri = await keepBytes(f.name, bytes);
+      // Written to storage as it arrives (big videos never sit whole in memory); removed if it fails.
+      const out = keepPieces(f.name);
+      let uri: string;
+      try {
+        await client.downloadTo(f, out.write);
+        uri = out.done();
+      } catch (e) {
+        out.discard();
+        throw e;
+      }
       setKept((k) => ({ ...k, [f.transferId]: uri }));
       await client.fileReceived(f.transferId, 'Saved on the phone.');
     } catch (e) {
@@ -271,7 +285,7 @@ function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
           <Button kind="ghost" label="Document" disabled={!!sending} onPress={() => void send('document')} />
         </View>
       </View>
-      <Text style={[type.small, { marginTop: space.xs }]}>{sending ? `Sending ${sending.of > 1 ? `${sending.n} of ${sending.of}: ` : ''}“${sending.name}”… ${Math.round(sending.done * 100)}%` : `Pick one or several (up to 10). They go to ${pcName}’s Downloads\\Keo folder; up to 25 MB each.`}</Text>
+      <Text style={[type.small, { marginTop: space.xs }]}>{sending ? `Sending ${sending.of > 1 ? `${sending.n} of ${sending.of}: ` : ''}“${sending.name}”… ${Math.round(sending.done * 100)}%` : `Pick one or several (up to 10). They go to ${pcName}’s Downloads\\Keo folder; up to 200 MB each.`}</Text>
       {files.map((f) => (
         <View key={f.transferId} style={styles.item}>
           <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={1}>

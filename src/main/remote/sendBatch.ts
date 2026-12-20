@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { FILE_MAX_BYTES, type SendItem, type SendOutcome } from '../../shared/remoteProtocol';
+import { FILE_MAX_BYTES_PIECES, type SendItem, type SendOutcome } from '../../shared/remoteProtocol';
 
 export type { SendItem, SendOutcome };
 
@@ -47,7 +47,7 @@ export function describeForSending(paths: string[], max = SEND_MAX_FILES): SendI
       return;
     }
     if (!st.isFile()) return;
-    const problem = st.size === 0 ? 'The file is empty.' : st.size > FILE_MAX_BYTES ? `Too big: files up to ${FILE_MAX_BYTES / 1024 / 1024} MB can go to the phone.` : undefined;
+    const problem = st.size === 0 ? 'The file is empty.' : st.size > FILE_MAX_BYTES_PIECES ? `Too big: files up to ${FILE_MAX_BYTES_PIECES / 1024 / 1024} MB can go to the phone.` : undefined;
     items.push(problem ? { path: full, name, size: st.size, problem } : { path: full, name, size: st.size });
   };
   for (const p of paths) add(p);
