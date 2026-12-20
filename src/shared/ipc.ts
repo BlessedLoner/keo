@@ -222,6 +222,9 @@ export const invokeSchemas = {
   'remote:setPin': z.object({ pin: z.string().regex(/^\d{4,8}$/) }).strict(),
   'remote:revoke': z.object({ deviceId: z.string().uuid() }).strict(),
   'remote:rename': z.object({ deviceId: z.string().uuid(), name: z.string().trim().min(1).max(60) }).strict(),
+  'remote:pickToSend': z.object({ kind: z.enum(['files', 'folder']) }).strict(),
+  'remote:checkToSend': z.object({ paths: z.array(z.string().min(1).max(1000)).max(200) }).strict(),
+  'remote:sendFiles': z.object({ paths: z.array(z.string().min(1).max(1000)).min(1).max(50), phoneId: z.string().uuid().optional() }).strict(),
   'sync:status': z.object({}).strict(),
   'sync:now': z.object({}).strict(),
   'account:signUp': z.object({ email: z.string().trim().email().max(254), password: z.string().min(8).max(200) }).strict(),
@@ -783,6 +786,9 @@ export interface InvokeOutputs {
   'remote:setPin': { ok: true };
   'remote:revoke': { ok: true };
   'remote:rename': { ok: true };
+  'remote:pickToSend': import('./remoteProtocol').SendItem[];
+  'remote:checkToSend': import('./remoteProtocol').SendItem[];
+  'remote:sendFiles': import('./remoteProtocol').SendOutcome;
   'sync:status': import('./chatSync').ChatSyncStatus;
   'sync:now': import('./chatSync').ChatSyncStatus;
   'account:signUp': { needsConfirmation: boolean; status: AccountStatus };

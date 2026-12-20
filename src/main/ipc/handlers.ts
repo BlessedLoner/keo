@@ -25,6 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isCalendarLink } from '../briefing/briefing';
 import { plainToOpen } from '../capabilities/findFiles';
+import { describeForSending, sendBatch } from '../remote/sendBatch';
 
 export type Handler<C extends InvokeChannel> = (input: ParsedInput<C>) => Promise<InvokeOutputs[C]> | InvokeOutputs[C];
 export type HandlerMap = { [C in InvokeChannel]: Handler<C> };
@@ -34,6 +35,8 @@ export interface HostHooks {
   showInFolder?(p: string): void;
   /** Windows' file picker for chat attachments (several files). */
   pickFiles?(): Promise<string[]>;
+  /** Windows' file picker for any kind of file (several), with this title. */
+  pickAnyFiles?(title: string): Promise<string[]>;
   /** Windows' file picker for Keo Studio: videos, pictures and sound (several files). */
   pickMedia?(): Promise<string[]>;
   /** Windows' file picker for a colour LUT (.cube). */
@@ -499,6 +502,12 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     'remote:setPin': async ({ pin }) => (await s.remote.setPin(pin), { ok: true as const }),
     'remote:revoke': async ({ deviceId }) => (await s.remote.revoke(deviceId), { ok: true as const }),
     'remote:rename': async ({ deviceId, name }) => (await s.remote.rename(deviceId, name), { ok: true as const }),
+    'remote:pickToSend': async ({ kind }) => {
+      const picked = kind === 'folder' ? [await host.pickFolder?.('Choose a folder to send to your phone')] : await host.pickAnyFiles?.('Choose files to send to your phone');
+      return describeForSending((picked ?? []).filter((p): p is string => !!p));
+    },
+    'remote:checkToSend': ({ paths }) => describeForSending(paths),
+    'remote:sendFiles': ({ paths, phoneId }) => sendBatch(paths, (file, progress) => s.remote.sendFile(file, phoneId, progress), (p) => s.emit('remote:sendProgress', p)),
     'sync:status': () => s.chatSync.status(),
     'sync:now': async () => {
       await s.chatSync.sync();

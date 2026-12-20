@@ -650,7 +650,7 @@ export class RemoteLink {
   }
 
   /** Sends a file on this PC to the user's phone (through Keo Cloud, kept there until the phone takes it, at most 24 hours). */
-  async sendFile(file: string, phoneId?: string): Promise<{ name: string; size: number; phone: string }> {
+  async sendFile(file: string, phoneId?: string, onProgress?: (done: number) => void): Promise<{ name: string; size: number; phone: string }> {
     if (!this.enabled || !this.connected) throw new Error('Keo Remote is not connected. Turn it on in Settings → Phone.');
     const phone = phoneId ? this.phones().find((p) => p.id === phoneId) : this.phones()[0];
     if (!phone) throw new Error('No phone is connected to this Keo account yet. Sign in to the Keo app on the phone first.');
@@ -665,6 +665,7 @@ export class RemoteLink {
     for (let n = 0; n < created.chunks; n++) {
       const piece = bytes.subarray(n * FILE_CHUNK_BYTES, Math.min(bytes.length, (n + 1) * FILE_CHUNK_BYTES));
       await this.deviceHttp(`files/${created.transferId}/${n}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(piece) });
+      onProgress?.(Math.min(bytes.length, (n + 1) * FILE_CHUNK_BYTES));
     }
     await this.deviceHttp(`files/${created.transferId}/done`, { method: 'POST' });
     this.d.log.info('remote.file_sent', { size: bytes.length });

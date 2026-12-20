@@ -27,6 +27,22 @@ export const FILE_TTL_MS = 24 * 60 * 60 * 1000;
 /** Most bytes of files waiting for a device, per account. */
 export const FILES_PENDING_MAX_BYTES = 100 * 1024 * 1024;
 
+/** A file picked in Settings → Phone to send to the phone, checked before anything leaves the PC. */
+export interface SendItem {
+  path: string;
+  name: string;
+  size: number;
+  /** Why it cannot be sent (too big, empty, missing); absent when it can. */
+  problem?: string;
+}
+
+/** What happened to a batch sent to the phone. */
+export interface SendOutcome {
+  sent: { name: string; size: number }[];
+  failed: { name: string; error: string }[];
+  phone: string | null;
+}
+
 /** A file on its way between two of the account's devices (kept in Keo Cloud until it arrives, at most 24 hours). */
 export interface RemoteFile {
   transferId: string;

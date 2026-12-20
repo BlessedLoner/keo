@@ -32,6 +32,7 @@ export interface PushPayloads {
   'presence:level': { level: number; source: 'mic' | 'playback' | null };
   'account:changed': import('../shared/cloud').AccountStatus;
   'remote:changed': import('../shared/remoteProtocol').RemoteStatus;
+  'remote:sendProgress': { n: number; of: number; name: string; done: number; size: number };
   'sync:changed': import('../shared/chatSync').ChatSyncStatus;
   'app:switching': { mode: 'account' | 'local' | 'signed-out' };
   'app:recovered': { message: string };

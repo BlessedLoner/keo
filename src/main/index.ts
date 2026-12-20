@@ -919,6 +919,10 @@ app.whenReady().then(() => {
           return r.canceled ? null : (r.filePaths[0] ?? null);
         },
         showInFolder: (p) => shell.showItemInFolder(p),
+        pickAnyFiles: async (title) => {
+          const r = await dialog.showOpenDialog(mainWindow ?? undefined!, { title, properties: ['openFile', 'multiSelections'] });
+          return r.canceled ? [] : r.filePaths;
+        },
         pickFiles: async () => {
           const r = await dialog.showOpenDialog(mainWindow ?? undefined!, {
             title: 'Attach photos or files',

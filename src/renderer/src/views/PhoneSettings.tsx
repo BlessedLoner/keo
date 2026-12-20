@@ -5,6 +5,7 @@ import type { Settings } from '@shared/settings';
 import { Icon } from '../components/Icon';
 import { Toggle, useUi } from '../components/ui';
 import { errText, invoke, subscribe } from '../lib/api';
+import { SendToPhone } from './SendToPhone';
 
 /**
  * Settings → Phone: Keo Remote. This PC connects out to Keo Cloud so the user's phone can follow
@@ -98,6 +99,8 @@ export function PhoneSettings({ s, patch }: { s: Settings; patch: (p: Record<str
         )}
       </section>
 
+      {st.signedIn && st.deviceId && st.enabled && <SendToPhone phones={(state?.devices ?? []).filter((d) => d.kind === 'phone' && !d.revokedAt)} connected={st.connected} />}
+
       {st.signedIn && (
         <section className="card">
           <h2>Chat sync</h2>
@@ -159,7 +162,7 @@ export function PhoneSettings({ s, patch }: { s: Settings; patch: (p: Record<str
               </li>
             ))}
           </ul>
-          {!others.some((d) => d.kind === 'phone') && <p className="muted small">No phone yet. The Keo Mobile app is coming soon; when you sign in on it with this account, your phone shows up here.</p>}
+          {!others.some((d) => d.kind === 'phone') && <p className="muted small">No phone yet. Install the Keo app on your phone and sign in with this account; your phone then shows up here.</p>}
         </section>
       )}
     </>
