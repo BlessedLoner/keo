@@ -7,7 +7,9 @@ import type { LiveHandlers, LiveSession } from './liveSpeech';
  * and neither does Keo's own voice coming back through the microphone).
  */
 export interface CallEarDeps {
-  speech: { start(o: { language?: string } & LiveHandlers): Promise<LiveSession> };
+  speech: { start(o: { language?: string; hints?: string[] } & LiveHandlers): Promise<LiveSession> };
+  /** Names to listen for (the user's name, apps, names just said): read each time the line opens. */
+  hints?: () => string[];
   /** What Keo is doing now: talking over it interrupts it. */
   busy(): 'speaking' | 'thinking' | null;
   /** What Keo is saying now (its voice may come back through the microphone). */
@@ -73,8 +75,15 @@ export class CallEar {
   }
 
   private open(): Promise<LiveSession> {
+    let hints: string[];
+    try {
+      hints = this.d.hints?.() ?? [];
+    } catch {
+      hints = [];
+    }
     return this.d.speech.start({
       language: this.language,
+      ...(hints.length ? { hints } : {}),
       onPartial: (t) => this.onPartial(t),
       onFinal: (t) => this.onFinal(t),
       onEnd: () => this.schedule(this.d.graceMs ?? 700),

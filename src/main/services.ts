@@ -10,6 +10,7 @@ import { EditDnaService } from './studio/editDna';
 import type { DnaVisionModel } from '../shared/editDna';
 import type { ProviderId } from '../shared/domain';
 import crypto from 'node:crypto';
+import { mergeHints, namesIn } from './voice/hintWords';
 import { StudioError, StudioService, type ProbeResult, type RenderJob, type Transcriber } from './studio/studioService';
 import type { CaptionLine } from './studio/captions';
 import { clipEnd as studioClipEnd, findClip as findStudioClip, projectDuration, replaceWords, timelineWords, sourceSpan as studioSourceSpan, type Asset as StudioAsset, type EditOp, type MediaClip as StudioMediaClip, type Project as StudioProject, type TextStyle } from '../shared/studio';
@@ -1745,6 +1746,7 @@ export class Services {
       saying: () => (this.voiceMode.get().state === 'speaking' ? this.voiceMode.get().said : null),
       interrupt: () => this.voiceMode.interrupt(),
       hearing: (text) => this.voiceMode.setCall({ hearing: text }),
+      hints: () => this.nameHints(),
       log: { info: (e, x) => this.log.info(e, x), warn: (e, x) => this.log.warn(e, x) },
     });
     let lastWake = JSON.stringify(this.settings.get().wake);
@@ -2118,8 +2120,7 @@ export class Services {
   private async liveHints(): Promise<string[]> {
     // Live is starting: Windows' list of apps is read now, so "open …" does not wait for it later.
     void this.apps.list().catch(() => undefined);
-    const s = this.settings.get();
-    const words = new Set<string>(['Keo', 'WhatsApp', 'Chrome', 'Notepad', ...s.permissions.allowedApps.map((a) => a.label), ...s.permissions.launchableApps.map((a) => a.label)]);
+    const words = new Set<string>(this.nameHints(30));
     try {
       const a = await this.desktop.backend.userActivity();
       if (a.foreground) {
@@ -4689,13 +4690,35 @@ export class Services {
   }
 
   /**
+   * Names the speech service should listen for (it would otherwise mishear them): Keo's own words, the
+   * user's name (My details), their apps, and the names in the latest conversation.
+   */
+  nameHints(max = 50): string[] {
+    const s = this.settings.get();
+    const apps = [...s.permissions.allowedApps.map((a) => a.label), ...s.permissions.launchableApps.map((a) => a.label)];
+    let me: string[] = [];
+    try {
+      const full = (this.myDetails.get().fullName ?? '').trim();
+      if (full) me = [full, full.split(/\s+/)[0]!];
+    } catch {
+      /* no details saved */
+    }
+    let recent = '';
+    try {
+      const latest = this.conversations.list()[0];
+      if (latest) recent = this.conversations.recentMessages(latest.id, 4).filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => m.content.slice(0, 600)).join('\n');
+    } catch {
+      /* no conversation yet */
+    }
+    return mergeHints([['Keo', 'Keo Studio', 'WhatsApp', 'Gmail', 'Notepad', 'Chrome'], me, apps.slice(0, 20), namesIn(recent)], max);
+  }
+
+  /**
    * Words the user is likely to say next, for the speech model: Keo's own words, the user's apps,
    * and the end of the latest conversation (what Keo just asked, names just mentioned).
    */
   speechHints(): string {
-    const s = this.settings.get();
-    const apps = [...s.permissions.allowedApps.map((a) => a.label), ...s.permissions.launchableApps.map((a) => a.label)];
-    const parts = [`Keo, Keo Studio, WhatsApp, Gmail, Notepad, Chrome${apps.length ? `, ${[...new Set(apps)].slice(0, 20).join(', ')}` : ''}.`];
+    const parts = [`${this.nameHints(30).join(', ')}.`];
     try {
       const latest = this.conversations.list()[0];
       if (latest) {

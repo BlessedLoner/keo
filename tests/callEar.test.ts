@@ -197,3 +197,34 @@ describe('The call stops talking when interrupted', () => {
     expect(c.spoken[0]).toMatch(/hang up/);
   });
 });
+
+describe('Names the call listens for', () => {
+  it('the line opens with the user’s names and apps as hints (read again when it reopens)', async () => {
+    const opened: Array<string[] | undefined> = [];
+    let names = ['Keo', 'Ada'];
+    const e = new CallEar({
+      speech: { start: async (x) => (opened.push(x.hints), { provider: 'deepgram', send: () => undefined, stop: async () => 0 }) },
+      busy: () => null,
+      saying: () => null,
+      interrupt: () => undefined,
+      hearing: () => undefined,
+      hints: () => names,
+      log,
+    });
+    await e.start();
+    expect(opened[0]).toEqual(['Keo', 'Ada']);
+    e.stop();
+    names = ['Keo', 'Tunde'];
+    await e.start();
+    expect(opened[1]).toEqual(['Keo', 'Tunde']);
+    e.stop();
+  });
+
+  it('finds names in what was said, not ordinary sentence words', async () => {
+    const { namesIn, mergeHints } = await import('../src/main/voice/hintWords');
+    expect(namesIn('Send it to Tunde Bakare on WhatsApp. Then open Canva. I think Monday works.')).toEqual(['Tunde Bakare', 'WhatsApp', 'Canva']);
+    expect(namesIn('The file is ready. Here it is.')).toEqual([]);
+    expect(mergeHints([['Keo', 'WhatsApp'], ['whatsapp', ' Ada  Obi ', '', null, 'x'], ['Canva']], 3)).toEqual(['Keo', 'WhatsApp', 'Ada Obi']);
+  });
+});
+
