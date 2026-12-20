@@ -145,6 +145,14 @@ class LazyMap<V> extends Map<string, V> {
 /** The most undo history kept on disk per project (newest kept first). */
 const HISTORY_BYTES = 24 * 1024 * 1024;
 
+/** A speech-to-text service for Studio: word times, text alone, or timed words when it can. */
+export type Transcriber = {
+  words?: (wav: Buffer, signal: AbortSignal) => Promise<Word[]>;
+  text?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
+  /** Words with their times when the service can give them, else the text alone (spread over the speech). */
+  timed?: (wav: Buffer, signal: AbortSignal) => Promise<{ text: string; words?: Word[] }>;
+};
+
 export class StudioService {
   // Undo and redo survive a restart: kept beside the project (history/<id>.json), read when first needed.
   private readonly undo = new LazyMap<Project[]>((id) => this.loadHistory(id));
@@ -1215,12 +1223,12 @@ export class StudioService {
    */
   async transcribe(
     id: string,
-    t: { words?: (wav: Buffer, signal: AbortSignal) => Promise<Word[]>; text?: (wav: Buffer, signal: AbortSignal) => Promise<string> },
+    t: Transcriber,
     o: { force?: boolean; signal: AbortSignal; progress?: (done: number, total: number) => void },
   ): Promise<{ project: Project; transcribed: number; words: number; exact: boolean; skipped: number; fixed: WordFix[]; failed: string[] }> {
     let p = this.get(id);
     const fixed: WordFix[] = [];
-    const exact = !!t.words;
+    let exact = !!t.words || !!t.timed;
     const used = p.assets.filter((a) => a.hasAudio && a.kind !== 'image' && p.tracks.some((tr) => tr.clips.some((c) => isAV(c) && c.assetId === a.id)));
     // A transcript saved before loops were caught ("the um, the um…"): done again.
     const looped = used.filter((a) => a.words?.length && dropLoops(a.words, (w) => w.text).length < a.words.length * 0.9);
@@ -1255,8 +1263,11 @@ export class StudioService {
       const sound = await this.assetSound(id, a.id);
       const spans = sound ? voicedSpans(sound.samples, sound.rate) : [];
       const words: Word[] = [];
-      // Word times: pieces of up to 10 minutes (the service's file limit). Text only: short pieces.
-      const groups = sound ? pieces(spans, exact ? 600 : 14) : [];
+      let timedHere = !!t.words || !!t.timed;
+      // Word times: pieces of up to 10 minutes (the service's file limit); Keo Cloud's timed words a
+      // minute at a time (its upload limit, and a short text to spread when times do not come). Text
+      // only: short pieces.
+      const groups = sound ? pieces(spans, t.words ? 600 : t.timed ? 60 : 14) : [];
       let done = 0;
       let missed = 0;
       for (const g of groups) {
@@ -1270,6 +1281,17 @@ export class StudioService {
           if (!got) missed++;
           const said = (got ?? []).filter((w) => w.text.trim());
           for (const w of dropLoops(said, (x) => x.text, voiced)) words.push({ text: w.text.trim().slice(0, 80), start: round3(from + w.start), end: round3(from + Math.max(w.start, w.end)) });
+        } else if (t.timed) {
+          const got = await piece(() => t.timed!(wav, o.signal), from);
+          if (!got) missed++;
+          else if (got.words?.length) {
+            for (const w of dropLoops(got.words.filter((x) => x.text.trim()), (x) => x.text, voiced)) words.push({ text: w.text.trim().slice(0, 80), start: round3(from + w.start), end: round3(from + Math.max(w.start, w.end)) });
+          } else {
+            // No times this time: the words are spread over the speech, like text-only listening.
+            timedHere = false;
+            const text = dropLoops(got.text.trim().split(/\s+/).filter(Boolean), (x) => x, voiced).join(' ');
+            if (text) words.push(...spreadWords(text, g).map((w) => ({ ...w, text: w.text.slice(0, 80) })));
+          }
         } else if (t.text) {
           const got = await piece(() => t.text!(wav, o.signal), from);
           if (got === null) missed++;
@@ -1283,7 +1305,8 @@ export class StudioService {
       if (groups.length && missed === groups.length) throw new StudioError(lastError ? `the speech service refused every part of it: ${lastError}` : 'the speech service did not answer for any part of it. Try again in a minute.');
       skipped += missed;
       count += words.length;
-      p = this.learn(id, a.id, { speech: spans, words, wordsExact: exact });
+      if (!timedHere) exact = false;
+      p = this.learn(id, a.id, { speech: spans, words, wordsExact: timedHere });
       // Misheard names and words put right before anything uses them (captions, cuts, titles).
       if (this.d.proofread && words.length) {
         const fixes = await this.d.proofread(words.map((w) => w.text).join(' '), this.names(p), o.signal).catch((e: unknown) => {
@@ -1341,7 +1364,7 @@ export class StudioService {
    */
   async captions(
     id: string,
-    t: { words?: (wav: Buffer, signal: AbortSignal) => Promise<Word[]>; text?: (wav: Buffer, signal: AbortSignal) => Promise<string> },
+    t: Transcriber,
     o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal: AbortSignal; progress?: (done: number, total: number) => void },
   ): Promise<{ project: Project; lines: CaptionLine[]; words: number; exact: boolean; skipped: number; fixed: WordFix[]; failed: string[] }> {
     if (projectDuration(this.get(id)) === 0) throw new StudioError('The timeline is empty: add a video with speech first.');
@@ -2622,7 +2645,7 @@ export class StudioService {
       if (this.exports.has(exportId)) this.abortExport(exportId);
       if (this.running.get(id) === exportId) this.running.delete(id);
       const kept = this.resumable(id);
-      if (kept && !this.cancelled.has(exportId)) throw new StudioError(`${e instanceof Error ? e.message : 'The export stopped.'} What was made so far (${Math.round((kept.done / Math.max(1, kept.total)) * 100)}%) is kept: Resume carries on from there.`);
+      if (kept && !this.cancelled.has(exportId)) throw new StudioError(`${e instanceof Error ? e.message : 'The export stopped.'} What was made so far (${Math.round((kept.done / Math.max(1, kept.total)) * 100)}%) is kept: Resume (or asking for the same export again) carries on from there.`);
       throw e;
     } finally {
       this.exportNames.delete(exportId);
@@ -2671,6 +2694,27 @@ export class StudioService {
       return null;
     }
     return { done: frames, total: Math.max(frames, Math.ceil(projectDuration(p) * r.size.fps - 1e-6)), name: path.basename(r.file), changed: projectFingerprint(p) !== r.fingerprint };
+  }
+
+  /**
+   * Whether an export asked for now is the same as the one that stopped (same video, size, frame rate,
+   * quality, codec, file type and name), so carrying it on gives exactly the file that was asked for.
+   */
+  resumeFits(id: string, opts: Partial<ExportOptions> = {}): boolean {
+    const r = this.readResume(id);
+    const kept = this.resumable(id);
+    if (!r || !kept || kept.changed) return false;
+    const o = ExportOptions.parse(opts);
+    if (o.format !== 'mp4' && o.format !== 'mov') return false;
+    if (path.extname(r.file).toLowerCase() !== `.${o.format}`) return false;
+    const want = { ...exportSize(this.get(id), o), quality: o.quality, video: exportVideoCodec(o) };
+    if (!sameSize(want, r.size)) return false;
+    if (o.name) {
+      // eslint-disable-next-line no-control-regex -- control characters are not allowed in Windows file names
+      const base = o.name.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ').trim().slice(0, 80);
+      if (!path.basename(r.file, path.extname(r.file)).startsWith(base)) return false;
+    }
+    return true;
   }
 
   /** Carries on a stopped export from its last key frame (the frames before it are not made again). */
@@ -2915,6 +2959,11 @@ export function realCameraOps(clip: string, duration: number): EditOp[] {
 }
 
 /** A stopped export that can carry on: where its part file and journal are, and what it was making. */
+/** Two export sizes are the same (width, height, frame rate, quality and codec). */
+function sameSize(a: { width: number; height: number; fps: number; quality: string; video?: string }, b: { width: number; height: number; fps: number; quality: string; video?: string }): boolean {
+  return a.width === b.width && a.height === b.height && a.fps === b.fps && a.quality === b.quality && (a.video ?? 'h264') === (b.video ?? 'h264');
+}
+
 interface ResumeRecord {
   exportId: string;
   projectId: string;

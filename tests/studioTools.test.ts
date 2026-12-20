@@ -64,7 +64,7 @@ function setup(visionAnswers: string[] = []): Setup {
         ];
       },
       // The render window: measuring, frames and exports are answered at once.
-      studioProbe: async (file) => (file.endsWith('.mp3') ? { kind: 'audio', duration: 30, width: 0, height: 0, hasAudio: true } : { kind: 'image', duration: 0, width: 800, height: 600, hasAudio: false }),
+      studioProbe: async (file) => (file.endsWith('.mp3') ? { kind: 'audio', duration: 30, width: 0, height: 0, hasAudio: true } : file.endsWith('.mp4') ? { kind: 'video', duration: 8, width: 1080, height: 1920, hasAudio: true } : { kind: 'image', duration: 0, width: 800, height: 600, hasAudio: false }),
       studioJob: (jobId, job) => {
         jobs.push(job);
         setTimeout(() => {
@@ -227,3 +227,58 @@ describe('Keo Studio tools', () => {
     expect(s.jobs.some((j) => j.kind === 'export')).toBe(false);
   });
 });
+
+describe('Captions already in the picture', () => {
+  const inPicture = JSON.stringify({ captions: true, where: 'bottom', sample: 'and some of you already know' });
+
+  async function talkingVideo(s: Setup) {
+    const clip = path.join(s.dir, 'talk.mp4');
+    fs.writeFileSync(clip, 'x');
+    h!.services.conversations.addMessage({ conversationId: s.conversationId, role: 'user', content: `Edit ${clip} with captions`, status: 'complete' });
+    await run(s, 'studio.open', { create: { name: 'Talk', format: 'vertical' }, show: false });
+    await run(s, 'studio.add_media', { paths: [clip], placeOnTimeline: true });
+  }
+
+  it('footage that already shows captions: none are added, and Keo says so', async () => {
+    const s = setup([inPicture]);
+    await talkingVideo(s);
+    const r = await run(s, 'studio.captions', {});
+    expect(r.step!.state).toBe('succeeded');
+    expect(r.step!.result).toMatchObject({ lines: 0, alreadyInPicture: { where: 'bottom', sample: 'and some of you already know' } });
+    expect((r.step!.result as { note: string }).note).toMatch(/NOT added/);
+    expect(s.transcribed).toHaveLength(0);
+    expect(h!.services.studio.resolve().tracks.find((t) => t.name === 'Captions')).toBeUndefined();
+    // It looked at the footage itself (three frames of the clip, not the timeline with Keo's text).
+    expect(s.jobs.filter((j) => j.kind === 'frames').at(-1)).toMatchObject({ times: expect.arrayContaining([expect.any(Number)]) });
+    expect(JSON.stringify(s.vision.at(-1)!.messages)).toContain('burned into the picture');
+  });
+
+  it('when the user still wants them, they are added (and nobody asks the vision model again)', async () => {
+    const s = setup([inPicture]);
+    await talkingVideo(s);
+    const asked = s.vision.length;
+    const r = await run(s, 'studio.captions', { evenIfInPicture: true });
+    expect(r.step!.state).toBe('succeeded');
+    expect((r.step!.result as { lines: number }).lines).toBeGreaterThan(0);
+    expect(s.vision.length).toBe(asked);
+  });
+
+  it('clean footage gets its captions as usual', async () => {
+    const s = setup([JSON.stringify({ captions: false, where: null, sample: null })]);
+    await talkingVideo(s);
+    const r = await run(s, 'studio.captions', {});
+    expect((r.step!.result as { lines: number }).lines).toBeGreaterThan(0);
+  });
+});
+
+describe('Reading the captions check', () => {
+  it('only a clear yes counts', async () => {
+    const { readCheck, checkTimes } = await import('../src/main/studio/burnedCaptions');
+    expect(readCheck('{"captions": true, "where": "bottom", "sample": "hello"}')).toEqual({ found: true, where: 'bottom', sample: 'hello' });
+    expect(readCheck('Yes there are captions')).toEqual({ found: false, where: null, sample: null });
+    expect(readCheck('{"captions": "maybe"}').found).toBe(false);
+    expect(checkTimes({ duration: 10, speech: [{ start: 1, end: 2 }, { start: 4, end: 5 }, { start: 7, end: 9 }] } as never)).toEqual([1.5, 4.5, 8]);
+    expect(checkTimes({ duration: 10 } as never)).toEqual([2, 5, 8]);
+  });
+});
+

@@ -753,7 +753,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     // The user's click after seeing the shots and the price.
     'studio:aiVideoMake': async ({ plan, stage }) => s.aiVideoCreate(plan, new AbortController().signal, { background: true, stage }).catch(studioErr),
     // The user's clicks, on buttons that showed the price.
-    'studio:aiFilm': async ({ id, assets, test }) => s.aiVideoFilm(id, { test, ...(assets ? { assets } : {}) }, new AbortController().signal).catch(studioErr),
+    'studio:aiFilm': async ({ id, assets, test, draft }) => s.aiVideoFilm(id, { test, ...(draft ? { draft } : {}), ...(assets ? { assets } : {}) }, new AbortController().signal).catch(studioErr),
     'studio:aiRedoFrame': async ({ id, asset }) => s.aiVideoRedoFrame(id, asset, new AbortController().signal).catch(studioErr),
     'studio:aiJobs': ({ id }) =>
       s.aiVideo

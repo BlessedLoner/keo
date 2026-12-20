@@ -9,6 +9,7 @@
 
 import { audioSeconds } from './audioLength';
 import { MODEL_3D_USD } from '../../src/shared/aiPrices';
+import { DRAFT_ENDPOINT, DRAFT_USD_PER_SECOND } from '../../src/shared/aiPrices';
 import { fail, json, type Env, type Fetch, type Plan, type Supabase } from './gateway';
 
 /** 1 credit is 1 US cent to the user and covers half a cent of fal.ai's price. */
@@ -72,6 +73,14 @@ const ENDPOINTS: Record<string, Pricer> = {
     const audio = i.generate_audio === true;
     const aspect = ['9:16', '16:9', 'auto'].includes(String(i.aspect_ratio)) ? String(i.aspect_ratio) : 'auto';
     return { input: { prompt: String(i.prompt ?? '').slice(0, 2500), image_url: i.image_url, duration: `${seconds}s`, aspect_ratio: aspect, resolution: '720p', generate_audio: audio }, credits: credits(seconds * (audio ? 0.15 : 0.1)) };
+  },
+  // A rough draft (LTX Video, 480p, no sound): fal.ai bills $0.02 a second at 24 frames a second.
+  [DRAFT_ENDPOINT]: (i) => {
+    const frames = Number(i.num_frames);
+    if (!Number.isInteger(frames) || frames < 73 || frames > 241 || (frames - 1) % 8) return 'A draft is 3 to 10 seconds.';
+    if (!falFile(i.image_url)) return 'Upload the picture first.';
+    const aspect = ['9:16', '16:9', '1:1', 'auto'].includes(String(i.aspect_ratio)) ? String(i.aspect_ratio) : 'auto';
+    return { input: { prompt: String(i.prompt ?? '').slice(0, 2500), image_url: i.image_url, num_frames: frames, frame_rate: 24, resolution: '480p', aspect_ratio: aspect, enable_detail_pass: false }, credits: credits((frames / 24) * DRAFT_USD_PER_SECOND) };
   },
   // Character swap: fal.ai bills every 16 frames of the video. The frames are counted from the
   // uploaded file itself when Keo can read it; else from what the app says (never less).

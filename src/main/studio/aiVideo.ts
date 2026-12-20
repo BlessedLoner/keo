@@ -1,3 +1,4 @@
+import { DRAFT_ENDPOINT, draftFrames } from '../../shared/aiPrices';
 import crypto from 'node:crypto';
 import type { Asset } from '../../shared/studio';
 import type { PictureAspect } from '../../shared/studioCharacterPictures';
@@ -20,6 +21,8 @@ export interface AiVideoModel {
   seconds: number[];
   /** About this many US dollars a second (fal.ai's list price when this was written: check fal.ai/pricing). */
   perSecond: { silent: number; audio: number };
+  /** The model makes no sound (a clip asked for with sound comes back silent). */
+  silentOnly?: true;
   input(o: { prompt: string; image: string; seconds: number; audio: boolean; aspect: '9:16' | '16:9' | '1:1' }): Record<string, unknown>;
 }
 
@@ -39,6 +42,16 @@ export const AI_VIDEO_MODELS = {
     seconds: [4, 6, 8],
     perSecond: { silent: 0.1, audio: 0.15 },
     input: (o) => ({ prompt: o.prompt, image_url: o.image, duration: `${o.seconds}s`, aspect_ratio: o.aspect === '1:1' ? 'auto' : o.aspect, resolution: '720p', generate_audio: o.audio }),
+  },
+  // A rough draft for a few cents: 480p, no sound, to see the movement before paying for the real shot.
+  // fal.ai bills $0.02 a second at 24 frames a second (frames / 24, so 5 s is 121 frames: a hair over 5 s).
+  'ltx-draft': {
+    label: 'LTX Video draft (480p, rough, no sound)',
+    endpoint: DRAFT_ENDPOINT,
+    seconds: [3, 4, 5, 6, 8, 10],
+    perSecond: { silent: 0.021, audio: 0.021 },
+    silentOnly: true,
+    input: (o) => ({ prompt: o.prompt, image_url: o.image, num_frames: draftFrames(o.seconds), frame_rate: 24, resolution: '480p', aspect_ratio: o.aspect, enable_detail_pass: false }),
   },
 } satisfies Record<string, AiVideoModel>;
 export type AiVideoModelId = keyof typeof AI_VIDEO_MODELS;

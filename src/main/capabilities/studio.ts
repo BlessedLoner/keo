@@ -48,6 +48,8 @@ export interface StudioToolDeps {
   userTexts: (conversationId: string) => string[];
   /** Where captions' sound goes (null: no speech-to-text available). */
   captionSource: () => { destination: string; exact: boolean } | null;
+  /** Whether the footage already shows captions in the picture (null: could not look). */
+  captionsInPicture?: (projectId: string, signal: AbortSignal) => Promise<{ found: boolean; where: string | null; sample: string | null } | null>;
   /** Lines of text in another language by the user's AI model (same count, same order). */
   translate?: (lines: string[], language: string, signal: AbortSignal) => Promise<string[]>;
   transcribe: (projectId: string, o: { force: boolean; signal: AbortSignal }) => Promise<{ words: number; exact: boolean; skipped?: number; fixed?: Array<{ heard: string; meant: string }>; failed?: string[] }>;
@@ -572,9 +574,10 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
         maxWords: z.number().int().min(1).max(8).default(3),
         style: TextStyle.partial().optional().describe('Caption look; default bold white capitals with a black outline'),
         highlight: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('Colour of the word being spoken (null: none); default yellow'),
+        evenIfInPicture: z.boolean().default(false).describe('Add them even though the footage already shows captions in the picture (only when the user said so)'),
       })
       .strict(),
-    output: z.object({ lines: z.number(), words: z.number(), exactTiming: z.boolean(), firstLines: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })), proofread: z.array(z.object({ heard: z.string(), meant: z.string() })).optional(), note: z.string().optional() }),
+    output: z.object({ lines: z.number(), words: z.number(), exactTiming: z.boolean(), firstLines: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })), proofread: z.array(z.object({ heard: z.string(), meant: z.string() })).optional(), alreadyInPicture: z.object({ where: z.string().nullable(), sample: z.string().nullable() }).optional(), note: z.string().optional() }),
     risk: 'low',
     // The video's sound leaves the PC (to the speech-to-text service): the user approves each time.
     approval: 'always',
@@ -589,11 +592,25 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     autonomy: () => ({ tier: 'important', reason: 'the video’s sound is sent to a speech-to-text service' }),
     preview: () => {
       const src = d.captionSource();
-      return { summary: 'Add captions to the video', target: null, consequences: ['Adds caption lines on the Captions track (can be undone).'], dataExport: `The video’s sound is sent to ${src?.destination ?? 'the speech-to-text service'} to turn the speech into text.` };
+      const look = d.captionsInPicture && !d.visionBlocked() ? ` Three frames of the footage are sent to ${d.visionDestination()} to check it has no captions already.` : '';
+      return { summary: 'Add captions to the video', target: null, consequences: ['Adds caption lines on the Captions track (can be undone).'], dataExport: `The video’s sound is sent to ${src?.destination ?? 'the speech-to-text service'} to turn the speech into text.${look}` };
     },
-    auditView: (i) => ({ maxWords: i.maxWords }),
+    auditView: (i) => ({ maxWords: i.maxWords, evenIfInPicture: i.evenIfInPicture }),
     async execute(i, ctx) {
       const p = run(() => s.resolve(i.projectId));
+      // Footage with captions already in the picture would show two sets: the user decides first.
+      if (!i.evenIfInPicture && d.captionsInPicture && !d.visionBlocked()) {
+        const seen = await d.captionsInPicture(p.id, ctx.signal).catch(() => null);
+        if (seen?.found)
+          return {
+            lines: 0,
+            words: 0,
+            exactTiming: false,
+            firstLines: [],
+            alreadyInPicture: { where: seen.where, sample: seen.sample },
+            note: `NOT added: the footage already shows captions in the picture${seen.where ? ` (${seen.where})` : ''}${seen.sample ? `, e.g. “${seen.sample}”` : ''}, so Keo's captions would double them. Tell the user, and offer: keep the ones in the video, or add Keo's anyway (studio.captions evenIfInPicture true, placed where they do not overlap, or over a box that hides the old ones).`,
+          };
+      }
       const r = await d.captions(p.id, { maxWords: i.maxWords, ...(i.style ? { style: i.style } : {}), ...(i.highlight !== undefined ? { highlight: i.highlight } : {}), signal: ctx.signal }).catch((e: unknown) => {
         throw e instanceof StudioError ? fail('studio', e.message) : e;
       });
@@ -1509,7 +1526,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
       Object.entries(AI_VIDEO_MODELS)
         .map(([k, m]) => `${k} (${m.label}, ${m.seconds[0]}–${m.seconds.at(-1)} s, about $${m.perSecond.silent}/s, $${m.perSecond.audio}/s with sound)`)
         .join('; ') +
-      '. kling-3-pro is the everyday choice and keeps a character’s face steady; veo-3.1-fast for cheap drafts. prompt: what moves and how the camera moves, in plain words (e.g. "she turns to the camera and smiles, slow push in, soft daylight"); never ask for real people who have not agreed, or for anything sexual or violent. Every clip costs the user money: say the price and ask before making more than one; when the movement is uncertain, offer a 3-second motion test first (seconds 3, silent: a fraction of the price) and make the full clip only once it looks right; prefer 4–5 second clips (long ones drift and cost more); warn before shots that usually fail (hands up close, crowds, words in the picture, fast action); reuse clips already made (the same request is never paid twice). The clip is marked as AI-made: remind the user to turn on the AI label when they post.',
+      '. kling-3-pro is the everyday choice and keeps a character’s face steady; veo-3.1-fast for clips with their own sound; ltx-draft is a rough 480p preview with no sound for a few cents (another model, so the real shot can move differently): offer it when the user wants to see the idea cheaply first. prompt: what moves and how the camera moves, in plain words (e.g. "she turns to the camera and smiles, slow push in, soft daylight"); never ask for real people who have not agreed, or for anything sexual or violent. Every clip costs the user money: say the price and ask before making more than one; when the movement is uncertain, offer a 3-second motion test first (seconds 3, silent: a fraction of the price) and make the full clip only once it looks right; prefer 4–5 second clips (long ones drift and cost more); warn before shots that usually fail (hands up close, crowds, words in the picture, fast action); reuse clips already made (the same request is never paid twice). The clip is marked as AI-made: remind the user to turn on the AI label when they post.',
     input: z
       .object({
         projectId: ProjectId.optional(),
@@ -1537,7 +1554,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     preview: (i) => {
       const m = AI_VIDEO_MODELS[i.model];
       const via = d.aiVia?.() ?? 'own';
-      const cost = studioPrice(estimateCost(i.model, i.seconds, i.audio), via);
+      const cost = studioPrice(estimateCost(i.model, i.seconds, i.audio && !('silentOnly' in m)), via);
       return {
         summary: `Make a ${modelSeconds(i.model, i.seconds)}-second AI clip with ${m.label} (about ${cost})`,
         target: null,
@@ -1550,7 +1567,8 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
       const blocked = d.aiShotBlocked();
       if (blocked) throw fail('ai_video_unavailable', blocked);
       const p = run(() => s.resolve(i.projectId));
-      const r = await d.aiShot(p.id, { assetId: i.assetId, prompt: i.prompt, model: i.model, seconds: i.seconds, audio: i.audio, at: i.at }, ctx.signal).catch((e: unknown) => {
+      const silent = 'silentOnly' in AI_VIDEO_MODELS[i.model];
+      const r = await d.aiShot(p.id, { assetId: i.assetId, prompt: i.prompt, model: i.model, seconds: i.seconds, audio: i.audio && !silent, at: i.at }, ctx.signal).catch((e: unknown) => {
         throw e instanceof StudioError ? fail('studio', e.message) : e;
       });
       // Still being made at fal.ai: it arrives on the timeline by itself (Keo checks every minute).
@@ -2380,7 +2398,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     id: 'studio.export',
     version: '1.0.0',
     title: 'Export the video',
-    description: 'Make the finished MP4 (H.264 with AAC sound) from the Studio project into the user’s Videos\\Keo folder (a new file; existing files are never replaced) and check it. Look at the video (studio__look) before exporting.',
+    description: 'Make the finished MP4 (H.264 with AAC sound) from the Studio project into the user’s Videos\\Keo folder (a new file; existing files are never replaced) and check it. Look at the video (studio__look) before exporting. When an export stopped part way (a crash, the PC slept or ran out of memory) and the video has not changed since, asking for the same export again carries on from where it stopped instead of starting over (long and 4K videos); startOver true makes it from the beginning.',
     input: z
       .object({
         projectId: ProjectId.optional(),
@@ -2389,9 +2407,10 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
         quality: z.enum(['standard', 'high', 'best']).default('high'),
         format: z.enum(['mp4', 'mov', 'webm', 'gif', 'wav']).default('mp4').describe('mp4: the video; mov: the same as a QuickTime .mov (when the user asks for MOV, or for Final Cut / Premiere); webm: VP9 + Opus, for websites (when the user asks for WebM); gif: an animated GIF (up to 480 px wide, 15 fps, at most 60 s) for chats and sites; wav: the sound alone (a voice-over or podcast)'),
         name: z.string().trim().min(1).max(80).optional().describe('File name without the extension; default: the project name'),
+        startOver: z.boolean().default(false).describe('true: throw away a stopped export of this video and make it from the beginning (only when the user asks)'),
       })
       .strict(),
-    output: z.object({ file: z.string(), durationSec: z.number(), frames: z.number(), bytes: z.number() }),
+    output: z.object({ file: z.string(), durationSec: z.number(), frames: z.number(), bytes: z.number(), carriedOn: z.boolean().optional() }),
     risk: 'low',
     approval: 'always',
     permissions: [],
@@ -2412,13 +2431,29 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
         // No project: the action fails with its own message.
       }
       const kind = i.format === 'gif' ? 'GIF' : i.format === 'wav' ? 'WAV sound' : 'MP4';
-      return { summary: `Save the ${i.format === 'wav' ? 'sound' : i.format === 'gif' ? 'GIF' : 'video'}${what}`, target: d.outputRoot(), consequences: [`Creates a new ${kind} file; existing files are never replaced.`], dataExport: null };
+      // A stopped export of the same video carries on.
+      let kept: { done: number; total: number } | null = null;
+      try {
+        const { projectId: _p, startOver: _s, ...opts } = i;
+        if (!i.startOver && s.resumeFits(s.resolve(i.projectId).id, opts)) kept = s.resumable(s.resolve(i.projectId).id);
+      } catch {
+        kept = null;
+      }
+      const carry = kept ? [`Carries on the export that stopped: ${Math.round((kept.done / Math.max(1, kept.total)) * 100)}% is already made.`] : [];
+      return { summary: `${kept ? 'Finish saving' : 'Save'} the ${i.format === 'wav' ? 'sound' : i.format === 'gif' ? 'GIF' : 'video'}${what}`, target: d.outputRoot(), consequences: [...carry, `Creates a new ${kind} file; existing files are never replaced.`], dataExport: null };
     },
     auditView: () => ({}),
     async execute(i) {
       const p = run(() => s.resolve(i.projectId));
       if (projectDuration(p) === 0) throw fail('empty', 'The timeline is empty: add media first.');
-      const { projectId: _id, ...opts } = i;
+      const { projectId: _id, startOver, ...opts } = i;
+      // The same export stopped part way and the video is unchanged: it carries on (the frames already
+      // made are not made again).
+      if (!startOver && s.resumeFits(p.id, opts)) {
+        return { ...(await s.resumeExport(p.id).catch((e: unknown) => {
+          throw e instanceof StudioError ? fail('studio', e.message) : e;
+        })), carriedOn: true };
+      }
       return await s.exportVideo(p.id, opts).catch((e: unknown) => {
         throw e instanceof StudioError ? fail('studio', e.message) : e;
       });

@@ -26,15 +26,16 @@ describe('captions when the user’s OpenAI key is out of credit', () => {
     const s = h.services as unknown as {
       videoTranscribe: unknown;
       secrets: { set(k: string, v: string): void };
-      account: { signedIn(): boolean; transcribe(wav: Buffer, lang: string, signal: AbortSignal): Promise<string> };
+      account: { signedIn(): boolean; transcribeTimed(wav: Buffer, lang: string, signal: AbortSignal): Promise<{ text: string; words?: unknown[] }> };
       providers: { openai: { transcribeWords(...a: unknown[]): Promise<unknown> } };
-      studioTranscriber(): { destination: string; words?: (wav: Buffer, s: AbortSignal) => Promise<Array<{ text: string }>>; text?: unknown } | null;
+      studioTranscriber(): { destination: string; words?: (wav: Buffer, s: AbortSignal) => Promise<Array<{ text: string }>>; timed?: unknown } | null;
     };
     s.videoTranscribe = null;
     s.secrets.set('openai', 'sk-test');
     s.account.signedIn = () => true;
     let keoCalls = 0;
-    s.account.transcribe = async () => (keoCalls++, 'hello there friend');
+    // Keo Cloud's word times did not come this time: the text is spread over the sound.
+    s.account.transcribeTimed = async () => (keoCalls++, { text: 'hello there friend' });
     s.providers.openai.transcribeWords = async () => {
       throw new ProviderError('quota', 'OpenAI reports the account quota is exhausted.');
     };
@@ -46,7 +47,7 @@ describe('captions when the user’s OpenAI key is out of credit', () => {
     // Next time the dead key is skipped.
     const next = s.studioTranscriber()!;
     expect(next.destination).toBe('Keo Cloud');
-    expect(typeof next.text).toBe('function');
+    expect(typeof next.timed).toBe('function');
   });
 
   it('another kind of failure is not hidden behind the fallback', async () => {

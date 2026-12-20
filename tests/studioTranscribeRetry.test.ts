@@ -70,3 +70,40 @@ describe('Studio speech-to-text when the speech service fails on a piece', () =>
     expect(call).toBe(1);
   });
 });
+
+describe('Studio speech-to-text with Keo Cloud word times', () => {
+  it('puts every word at the time the service heard it (pieces of up to a minute)', async () => {
+    const { s, id } = await talkingProject();
+    const sent: number[] = [];
+    const r = await s.transcribe(
+      id,
+      {
+        timed: async (wav) => {
+          sent.push(wav.length);
+          return { text: 'Meet Keo.', words: [{ text: 'Meet', start: 0.2, end: 0.5 }, { text: 'Keo.', start: 0.6, end: 1.1 }] };
+        },
+      },
+      { signal: new AbortController().signal },
+    );
+    expect(r.exact).toBe(true);
+    // 80 s of video, speech in four bursts: two pieces, each under a minute.
+    expect(sent.length).toBe(2);
+    const a = s.get(id).assets[0]!;
+    expect(a.wordsExact).toBe(true);
+    const first = a.words![0]!;
+    // Times from the start of the piece, put on the video's own clock.
+    expect(first.text).toBe('Meet');
+    expect(first.start).toBeGreaterThan(1);
+    expect(first.start).toBeLessThan(1.5);
+    expect(first.end - first.start).toBeCloseTo(0.3, 2);
+  });
+
+  it('when the times do not come, the text is spread over the speech and the captions say so', async () => {
+    const { s, id } = await talkingProject();
+    const r = await s.transcribe(id, { timed: async () => ({ text: 'hello there everyone' }) }, { signal: new AbortController().signal });
+    expect(r.exact).toBe(false);
+    expect(r.words).toBeGreaterThanOrEqual(3);
+    expect(s.get(id).assets[0]!.wordsExact).toBe(false);
+  });
+});
+

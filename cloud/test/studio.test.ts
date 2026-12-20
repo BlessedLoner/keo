@@ -163,6 +163,18 @@ describe('Studio credits (Keo’s fal.ai key, a fake fal.ai: nothing is paid)', 
     expect(w.fal.at(-1)!.body).toMatchObject({ num_images: 1 });
   });
 
+  it('a rough draft costs a few credits, priced by its frames (24 a second), always 480p and silent', async () => {
+    const draft = { endpoint: 'fal-ai/ltxv-13b-098-distilled/image-to-video', input: { prompt: 'she smiles', image_url: 'https://v3.fal.media/files/a.jpg', num_frames: 121, frame_rate: 24, resolution: '720p', aspect_ratio: '9:16', enable_detail_pass: true } };
+    const r = await call('POST', '/v1/studio/run', draft);
+    // 121 frames ÷ 24 = 5.04 s × $0.02 = $0.1008 → 21 credits.
+    expect(r.body).toMatchObject({ credits: 21, left: 1479 });
+    // The size and the costly detail pass are Keo's choice, not the request's.
+    expect(w.fal.at(-1)!.body).toEqual({ prompt: 'she smiles', image_url: 'https://v3.fal.media/files/a.jpg', num_frames: 121, frame_rate: 24, resolution: '480p', aspect_ratio: '9:16', enable_detail_pass: false });
+    // Lengths it does not make, and links that are not fal.ai uploads, are refused before anything is paid.
+    for (const n of [120, 60, 249, 1441]) expect((await call('POST', '/v1/studio/run', { ...draft, input: { ...draft.input, num_frames: n } })).status).toBe(400);
+    expect((await call('POST', '/v1/studio/run', { ...draft, input: { ...draft.input, image_url: 'https://evil.test/a.jpg' } })).status).toBe(400);
+  });
+
   it('a character swap is priced by its frames, 16 to a billed second', async () => {
     const swap = { endpoint: 'fal-ai/wan/v2.2-14b/animate/replace', input: { video_url: 'https://v3.fal.media/files/v.mp4', image_url: 'https://v3.fal.media/files/a.jpg', resolution: '480p' } };
     // 15 s at 16 fps = 15 billed seconds × $0.04 = $0.60 → 120 credits; at 30 fps almost twice.

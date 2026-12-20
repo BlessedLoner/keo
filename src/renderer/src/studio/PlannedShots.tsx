@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CHARACTER_PICTURE_USD, REAL_PICTURE_USD, studioPrice } from '@shared/aiPrices';
 import type { Asset, Project } from '@shared/studio';
-import { filmCost, SHOT_MODELS, shotRisks, TEST_SECONDS } from '@shared/studioAiVideo';
+import { DRAFT_SECONDS, draftCost, filmCost, SHOT_MODELS, shotRisks, TEST_SECONDS } from '@shared/studioAiVideo';
 import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
 import { errText, invoke } from '../lib/api';
@@ -53,14 +53,15 @@ export function PlannedShots({ project, onGo }: { project: Project; onGo: (t: nu
       setBusy(null);
     }
   };
-  const film = (assets: string[] | undefined, test: boolean, usd: number, label: string) =>
-    run(`${test ? 'test' : 'film'}:${assets?.join(',') ?? 'all'}`, async () => {
+  const film = (assets: string[] | undefined, test: boolean | 'draft', usd: number, label: string) =>
+    run(`${test === 'draft' ? 'draft' : test ? 'test' : 'film'}:${assets?.join(',') ?? 'all'}`, async () => {
       // Bigger spends are confirmed: the price is on the button, this says it once more.
       if (usdToBig(usd)) {
         const ok = await ui.confirm({ title: `${label}?`, body: `About ${price(usd)}. The clips land over their frames as they finish (usually a few minutes); keep working meanwhile.`, confirmLabel: `${label} (about ${price(usd)})` });
         if (!ok) throw new Cancelled();
       }
-      const r = await invoke('studio:aiFilm', { id: project.id, test, ...(assets ? { assets } : {}) });
+      const r = await invoke('studio:aiFilm', { id: project.id, test: !!test, ...(test === 'draft' ? { draft: true } : {}), ...(assets ? { assets } : {}) });
+      if (test === 'draft') return `Making a rough draft of ${r.shots} shot${r.shots === 1 ? '' : 's'}: play each one when it lands.`;
       return test ? `Testing the motion of ${r.shots} shot${r.shots === 1 ? '' : 's'}: play each test when it lands.` : `Filming ${r.shots} shot${r.shots === 1 ? '' : 's'}: they land over their frames as they finish.`;
     });
 
@@ -69,7 +70,7 @@ export function PlannedShots({ project, onGo }: { project: Project; onGo: (t: nu
       <div className="planned-head">
         <Icon name="film" size={14} />
         <strong>Check your frames, then film</strong>
-        <span className="small muted">Nothing is filmed or paid until you click. A motion test is short and silent; the full shot then takes its place.</span>
+        <span className="small muted">Nothing is filmed or paid until you click. A rough draft costs a few cents (a cheaper model at 480p); a motion test is short and silent with the real model; the full shot then takes its place.</span>
         <span className="grow" />
         {untested.length > 1 && (
           <button className="btn sm" disabled={!!busy} onClick={() => void film(undefined, true, testAllUsd, `Test all ${untested.length} shots`)}>
@@ -107,6 +108,11 @@ export function PlannedShots({ project, onGo }: { project: Project; onGo: (t: nu
                     <button className="btn sm ghost" disabled={!!busy} onClick={() => void run(`redo:${id}`, async () => (await invoke('studio:aiRedoFrame', { id: project.id, asset: id }), 'A new picture for this shot is on the timeline.'))} title="Make this picture again (same words and faces)">
                       {busy === `redo:${id}` ? <span className="spinner tiny" /> : <Icon name="retry" size={12} />} Redo picture · {price(redoUsd)}
                     </button>
+                    {s.plan.filmed === 'no' && (
+                      <button className="btn sm ghost" disabled={!!busy} onClick={() => void film([id], 'draft', draftCost(), 'Rough draft')} title={`${DRAFT_SECONDS} seconds at 480p, no sound, made by a cheaper model (LTX Video): see roughly how it moves for a few cents. The real shot is sharper and can move a little differently.`}>
+                        {busy === `draft:${id}` ? <span className="spinner tiny" /> : <Icon name="play" size={12} />} Rough draft · {price(draftCost())}
+                      </button>
+                    )}
                     {s.plan.filmed === 'no' && (
                       <button className="btn sm" disabled={!!busy} onClick={() => void film([id], true, testUsd, 'Test the motion')} title={`${TEST_SECONDS[s.plan.model]} seconds, silent: see if the movement works before paying for the full shot`}>
                         {busy === `test:${id}` ? <span className="spinner tiny" /> : <Icon name="play" size={12} />} Test {TEST_SECONDS[s.plan.model]} s · {price(testUsd)}

@@ -120,6 +120,11 @@ describe('Look first, then pay for motion (a fake fal.ai with the user’s own k
     // Kling 3 Pro: 3 s silent test vs 10 s with sound.
     expect(filmCost('kling-3-pro', 10, true, true)).toBeCloseTo(0.336, 3);
     expect(filmCost('kling-3-pro', 10, true)).toBeCloseTo(1.68, 3);
+    // A rough draft: 5 s of the cheap model (121 frames at 24 a second, $0.02 a second).
+    const { draftCost, draftFrames } = await import('../src/shared/studioAiVideo');
+    expect(draftFrames(5)).toBe(121);
+    expect(draftCost()).toBeCloseTo(0.101, 3);
+    expect(draftCost()).toBeLessThan(filmCost('kling-3-pro', 10, true, true) / 3);
   });
 
   it('makes only the frames, then tests one shot, films it in the test’s place with a real-camera finish, and makes a frame again', async () => {
@@ -179,6 +184,20 @@ describe('Look first, then pay for motion (a fake fal.ai with the user’s own k
       const p = h.services.studio.get(r.projectId);
       expect(p.assets.find((a) => a.id === redo.asset)!.aiPlan).toMatchObject({ index: 1, take: 1, filmed: 'no' });
       expect(p.tracks.flatMap((t) => t.clips).some((c) => c.type === 'media' && c.assetId === redo.asset)).toBe(true);
+      // A rough draft of shot 2 for a few cents: the cheap model at 480p, silent, no real-camera finish;
+      // "Shoot again" on it makes the real shot (its recipe is the planned one).
+      await h.services.aiVideoFilm(r.projectId, { assets: [redo.asset], test: false, draft: true }, new AbortController().signal);
+      await vi.waitFor(() => expect(h.services.studio.get(r.projectId).assets.find((a) => a.id === redo.asset)!.aiPlan!.filmed).toBe('test'), { timeout: 10_000 });
+      const sent = calls.filter((c) => c.url === 'https://queue.fal.run/fal-ai/ltxv-13b-098-distilled/image-to-video');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.body).toMatchObject({ num_frames: 121, frame_rate: 24, resolution: '480p', aspect_ratio: '9:16', enable_detail_pass: false });
+      expect(sent[0]!.body).not.toHaveProperty('generate_audio');
+      expect(film()).toHaveLength(2);
+      const draftClip = aiClips().find((c) => c.type === 'media' && c.start === p.tracks.flatMap((t) => t.clips).find((x) => x.type === 'media' && x.assetId === redo.asset)!.start)!;
+      expect(draftClip.type === 'media' && draftClip.loop).toBeFalsy();
+      const draftAsset = h.services.studio.get(r.projectId).assets.find((a) => draftClip.type === 'media' && a.id === draftClip.assetId)!;
+      expect(draftAsset.about).toMatch(/^Rough draft 2/);
+      expect(draftAsset.aiRecipe).toMatchObject({ model: 'kling-3-pro', seconds: 5 });
     } finally {
       await h.close();
     }

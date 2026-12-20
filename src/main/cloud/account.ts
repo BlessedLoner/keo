@@ -439,6 +439,16 @@ export class KeoAccount {
   }
 
   /** A WAV recording turned into text. */
+  /** Speech to text with each word's time (for captions); `words` is missing when the times could not be had. */
+  async transcribeTimed(wav: Uint8Array, language: string, signal: AbortSignal, hint = ''): Promise<{ text: string; words?: Array<{ text: string; start: number; end: number }> }> {
+    const r = await this.post('/transcribe', { audio: Buffer.from(wav).toString('base64'), format: 'wav', language, words: true, ...(hint ? { hint } : {}) }, signal);
+    const j = (await r.json().catch(() => ({}))) as { text?: string; words?: unknown };
+    const words = Array.isArray(j.words)
+      ? (j.words as Array<{ text?: unknown; start?: unknown; end?: unknown }>).flatMap((w) => (typeof w.text === 'string' && typeof w.start === 'number' && typeof w.end === 'number' ? [{ text: w.text, start: w.start, end: w.end }] : []))
+      : [];
+    return { text: j.text ?? '', ...(words.length ? { words } : {}) };
+  }
+
   async transcribe(wav: Uint8Array, language: string, signal: AbortSignal, hint = ''): Promise<string> {
     const r = await this.post('/transcribe', { audio: Buffer.from(wav).toString('base64'), format: 'wav', language, ...(hint ? { hint } : {}) }, signal);
     const j = (await r.json().catch(() => ({}))) as { text?: string };

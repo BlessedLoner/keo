@@ -97,8 +97,16 @@ describe('Carrying on an export that stopped part way', () => {
     await s.edit(p.id, [{ op: 'add_media', assetId: added[0]!.id, start: 0, duration: 4 }]);
 
     // It stops at frame 70: the part up to the key frame at 60 is kept.
-    await expect(s.exportVideo(p.id, { name: 'Long one' })).rejects.toThrow(/kept: Resume carries on/);
+    await expect(s.exportVideo(p.id, { name: 'Long one' })).rejects.toThrow(/kept: Resume \(or asking for the same export again\) carries on/);
     expect(s.resumable(p.id)).toMatchObject({ done: 60, total: 120, name: 'Long one.mp4', changed: false });
+    // Asking Keo for the same export again carries it on; another size, file type or name does not.
+    expect(s.resumeFits(p.id, { name: 'Long one' })).toBe(true);
+    expect(s.resumeFits(p.id, {})).toBe(true);
+    expect(s.resumeFits(p.id, { name: 'Long one', resolution: '720' })).toBe(false);
+    expect(s.resumeFits(p.id, { name: 'Long one', quality: 'best' })).toBe(false);
+    expect(s.resumeFits(p.id, { name: 'Long one', format: 'mov' })).toBe(false);
+    expect(s.resumeFits(p.id, { name: 'Long one', codec: 'h265' })).toBe(false);
+    expect(s.resumeFits(p.id, { name: 'Another name' })).toBe(false);
     expect(fs.readdirSync(videos)).toEqual(['Long one.mp4.part']);
 
     // Resume: only frames 60 on are made again; the finished file is whole.
@@ -118,6 +126,7 @@ describe('Carrying on an export that stopped part way', () => {
     failAt = 70;
     await expect(s.exportVideo(p.id, { name: 'Second' })).rejects.toThrow();
     await s.edit(p.id, [{ op: 'add_media', assetId: added[0]!.id, start: 4, duration: 1 }]);
+    expect(s.resumeFits(p.id, { name: 'Second' })).toBe(false);
     expect(s.resumable(p.id)?.changed).toBe(true);
     await expect(s.resumeExport(p.id)).rejects.toThrow(/changed/);
     s.discardResume(p.id);

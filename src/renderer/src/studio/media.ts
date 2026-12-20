@@ -466,7 +466,9 @@ export class ClipDecoder {
       // A frame later than the wanted time is decoded: the one before it is the right one.
       const later = this.queue.findIndex((f) => f.timestamp > us + 500);
       if (later >= 0 || (this.ended && this.decoder!.decodeQueueSize === 0)) {
-        const upto = later >= 0 ? later : this.queue.length;
+        // A video whose first frame is stored a little after 0:00 (common in phone videos): before
+        // it, that first frame shows — never nothing (a black first frame in the export).
+        const upto = later >= 0 ? Math.max(later, this.current ? 0 : 1) : this.queue.length;
         if (upto > 0) {
           this.current?.close();
           this.current = this.queue[upto - 1]!;

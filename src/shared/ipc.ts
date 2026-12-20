@@ -312,7 +312,7 @@ export const invokeSchemas = {
   // Real AI video from a description: the shot plan (Keo's model, nothing paid yet), then the video.
   'studio:aiVideoPlan': z.object({ description: z.string().trim().min(10).max(8000), seconds: z.number().int().min(5).max(60), model: z.enum(['kling-3-pro', 'veo-3.1-fast']), cast: z.array(CharacterId).max(3) }).strict(),
   'studio:aiVideoMake': z.object({ plan: AiVideoPlan, stage: z.enum(['frames', 'all']).default('frames') }).strict(),
-  'studio:aiFilm': z.object({ id: studioProjectId, assets: z.array(z.string().max(40)).max(12).optional(), test: z.boolean() }).strict(),
+  'studio:aiFilm': z.object({ id: studioProjectId, assets: z.array(z.string().max(40)).max(12).optional(), test: z.boolean(), draft: z.boolean().optional() }).strict(),
   'studio:aiRedoFrame': z.object({ id: studioProjectId, asset: z.string().max(40) }).strict(),
   /** AI requests still being made for a project (they survive closing Keo). */
   'studio:aiJobs': z.object({ id: studioProjectId }).strict(),

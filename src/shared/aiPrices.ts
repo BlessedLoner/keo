@@ -109,3 +109,21 @@ export const SFX_MAX_SECONDS = 30;
 export function sfxCost(seconds: number): number {
   return Math.ceil(Math.max(1, Math.ceil(seconds)) * SFX_PER_SECOND * 1000 - 1e-6) / 1000;
 }
+
+/**
+ * A rough draft: another, much cheaper model (LTX Video at 480p, no sound) films the frame for a few
+ * cents, so the user sees roughly how it moves before paying for the real shot. It is a preview,
+ * not the real model's take: the real shot can move differently.
+ */
+export const DRAFT_ENDPOINT = 'fal-ai/ltxv-13b-098-distilled/image-to-video';
+export const DRAFT_SECONDS = 5;
+/** fal.ai's price for the draft model: $0.02 a second, billed at 24 frames a second. */
+export const DRAFT_USD_PER_SECOND = 0.02;
+/** The frames the draft model is asked for: 24 a second, plus one (its lengths are 8n + 1 frames). */
+export function draftFrames(seconds: number): number {
+  return Math.max(3, Math.round(seconds)) * 24 + 1;
+}
+/** What one draft costs (US dollars, rounded up to the tenth of a cent). */
+export function draftCost(seconds = DRAFT_SECONDS): number {
+  return Math.ceil((draftFrames(seconds) / 24) * DRAFT_USD_PER_SECOND * 1000 - 1e-6) / 1000;
+}

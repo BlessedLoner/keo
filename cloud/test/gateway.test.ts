@@ -464,6 +464,44 @@ describe('Keo Cloud gateway', () => {
     expect((w.usage.get(`u-ana|${DAY}`)?.voice_seconds ?? 0) - before).toBe(2);
   });
 
+  it('gives every word its exact time for captions (and the text alone when that service fails)', async () => {
+    const { wav } = await import('../src/gateway');
+    const b64 = btoa(String.fromCharCode(...wav(new Uint8Array(32000 * 3), 16000))); // 3 s
+    const sent: Array<{ url: string; type: string | null; auth: string | null }> = [];
+    let deepgramUp = true;
+    const orig = w.fetch;
+    w.fetch = async (input: string, init: RequestInit = {}) => {
+      if (!input.startsWith('https://api.deepgram.com/')) return orig(input, init);
+      const h = new Headers(init.headers);
+      sent.push({ url: input, type: h.get('content-type'), auth: h.get('authorization') });
+      if (!deepgramUp) return new Response('{}', { status: 500 });
+      return new Response(JSON.stringify({ results: { channels: [{ alternatives: [{ transcript: 'Meet Keo, my assistant.', words: [{ word: 'meet', punctuated_word: 'Meet', start: 0.32, end: 0.5 }, { word: 'keo', punctuated_word: 'Keo,', start: 0.52, end: 0.81 }, { word: 'my', punctuated_word: 'my', start: 0.9, end: 1.0 }, { word: 'assistant', punctuated_word: 'assistant.', start: 1.02, end: 1.6 }] }] }] } }), { status: 200 });
+    };
+    env.DEEPGRAM_API_KEY = 'dg-secret';
+    try {
+      await w.settle();
+      const before = w.usage.get(`u-ana|${DAY}`)?.voice_seconds ?? 0;
+      const upstreamBefore = w.upstream.length;
+      const r = await w.call('/v1/transcribe', { token: 'tok-ana', body: { audio: b64, format: 'wav', language: 'en', words: true, hint: 'Keo, Keo Studio' } });
+      expect(await r.json()).toEqual({ text: 'Meet Keo, my assistant.', words: [{ text: 'Meet', start: 0.32, end: 0.5 }, { text: 'Keo,', start: 0.52, end: 0.81 }, { text: 'my', start: 0.9, end: 1 }, { text: 'assistant.', start: 1.02, end: 1.6 }] });
+      // The recording itself went once, with Keo's key in the header (never in the address), names as key terms.
+      expect(sent[0]!.type).toBe('audio/wav');
+      expect(sent[0]!.auth).toBe('Token dg-secret');
+      expect(sent[0]!.url).not.toContain('dg-secret');
+      expect(sent[0]!.url).toContain('keyterm=Keo%20Studio');
+      expect(w.upstream.length).toBe(upstreamBefore);
+      await w.settle();
+      expect((w.usage.get(`u-ana|${DAY}`)?.voice_seconds ?? 0) - before).toBe(3);
+      // The timing service is down: the text still comes back, from the AI model.
+      deepgramUp = false;
+      const r2 = await w.call('/v1/transcribe', { token: 'tok-ana', body: { audio: b64, format: 'wav', language: 'en', words: true } });
+      expect(await r2.json()).toEqual({ text: 'Open Notepad please.' });
+    } finally {
+      delete env.DEEPGRAM_API_KEY;
+      w.fetch = orig;
+    }
+  });
+
   it('listens for the meaning across accents, with the app’s context words', async () => {
     const { wav } = await import('../src/gateway');
     const b64 = btoa(String.fromCharCode(...wav(new Uint8Array(16000 * 2), 16000)));

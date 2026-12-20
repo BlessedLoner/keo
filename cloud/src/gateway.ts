@@ -17,6 +17,7 @@ import { handleDna } from './dna';
 import { handleWaitlist } from './waitlist';
 import { handleSites, serveSite } from './sites';
 import { acceptListen, chooseProvider, LISTEN_COST_PER_SECOND } from './listen';
+import { deepgramWords } from './wordTimes';
 import { handleRemote, type RemoteEnv } from './remote/relay';
 
 export interface Env {
@@ -1016,6 +1017,15 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       const listenHold = Math.max(0.002, seconds * HOLD.listenPerSecond);
       const h = await holdFor(a, listenHold, 'listen');
       if (h instanceof Response) return h;
+      // Captions ask for every word's time: the listening service answers with exact times (when it
+      // does not answer, the text alone comes back as before and the app spreads the words).
+      if (body.words === true && env.DEEPGRAM_API_KEY) {
+        const timed = await deepgramWords({ audio: b64ToBytes(audio), format, language, hint, key: env.DEEPGRAM_API_KEY, fetch: deps.fetch });
+        if (timed) {
+          done(a, h, { cost: Math.max(0.0005, seconds * LISTEN_COST_PER_SECOND.deepgram), voiceSeconds: seconds });
+          return json(200, { text: timed.text, words: timed.words });
+        }
+      }
       const sttBody = (model: string) => ({
           model,
           temperature: 0,

@@ -10,8 +10,8 @@ import { EditDnaService } from './studio/editDna';
 import type { DnaVisionModel } from '../shared/editDna';
 import type { ProviderId } from '../shared/domain';
 import crypto from 'node:crypto';
-import { StudioError, StudioService, type ProbeResult, type RenderJob } from './studio/studioService';
-import type { CaptionLine, Word as CaptionWord } from './studio/captions';
+import { StudioError, StudioService, type ProbeResult, type RenderJob, type Transcriber } from './studio/studioService';
+import type { CaptionLine } from './studio/captions';
 import { clipEnd as studioClipEnd, findClip as findStudioClip, projectDuration, replaceWords, timelineWords, sourceSpan as studioSourceSpan, type Asset as StudioAsset, type EditOp, type MediaClip as StudioMediaClip, type Project as StudioProject, type TextStyle } from '../shared/studio';
 import { describeBrand } from '../shared/studioBrand';
 import { facelessOps, lookOps, pictureSize, type SceneMedia, type Storyboard } from '../shared/studioFaceless';
@@ -144,10 +144,11 @@ import { ChatSync } from './sync/chatSync';
 import { KEO_CLOUD } from '../shared/cloud';
 import { LiveSpeech, type LiveSocket } from './voice/liveSpeech';
 import { CallEar } from './voice/callEar';
+import { CHECK_PROMPT, checkTimes, footageToCheck, readCheck, type CaptionCheck } from './studio/burnedCaptions';
 import { LiveMode, type LiveRunResult } from './voice/liveMode';
 import type { LiveCommand } from './voice/liveCommands';
 import { screenMap } from './desktop/fastHands';
-import { aiVideoCost, filmCost, parseShotPlan, SHOT_MODELS, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlan, type ShotModelId } from '../shared/studioAiVideo';
+import { aiVideoCost, DRAFT_SECONDS, draftCost, filmCost, parseShotPlan, SHOT_MODELS, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlan, type ShotModelId } from '../shared/studioAiVideo';
 
 export interface ServiceDeps {
   /** Where Keo's installed packages are (the builder's libraries); default: ./node_modules. */
@@ -1312,6 +1313,7 @@ export class Services {
           return t ? { destination: t.destination, exact: !!t.words } : null;
         },
         captions: (projectId, o) => this.studioCaptions(projectId, o),
+        captionsInPicture: (projectId, signal) => this.studioCaptionsInPicture(projectId, signal),
         transcribe: (projectId, o) => this.studioTranscribe(projectId, o),
         proofread: (projectId, o, signal) => this.studioProofread(projectId, o, signal),
         translate: (lines, language, signal) => this.translateLines(lines, language, signal),
@@ -3513,34 +3515,49 @@ export class Services {
    * (it takes the test's place). Each lands over its frame with a real-camera finish; shots fal.ai
    * is still making arrive by themselves. The price was shown and agreed on the button first.
    */
-  async aiVideoFilm(id: string, o: { assets?: string[]; test: boolean }, signal: AbortSignal): Promise<{ shots: number; costUsd: number }> {
+  async aiVideoFilm(id: string, o: { assets?: string[]; test: boolean; draft?: boolean }, signal: AbortSignal): Promise<{ shots: number; costUsd: number }> {
     if (!this.studioAiReady()) throw new StudioError('AI shots need your Keo account: sign in (Settings → Providers → Keo account).');
-    const todo = this.plannedShots(id, o.assets).filter((s) => (o.assets ? true : o.test ? s.plan.filmed === 'no' : s.plan.filmed !== 'final'));
-    if (!todo.length) throw new StudioError(o.test ? 'Every shot has been tested or filmed already.' : 'Every shot has been filmed already.');
-    const costUsd = Math.round(todo.reduce((t, s) => t + filmCost(s.plan.model, s.plan.seconds, s.plan.audio, o.test), 0) * 1000) / 1000;
-    await this.aiAfford(costUsd, o.test ? 'Testing the motion' : 'Filming these shots');
+    // A rough draft is a cheaper kind of test: another model, 480p, no sound.
+    const draft = !!o.draft;
+    const test = o.test || draft;
+    const todo = this.plannedShots(id, o.assets).filter((s) => (o.assets ? true : test ? s.plan.filmed === 'no' : s.plan.filmed !== 'final'));
+    if (!todo.length) throw new StudioError(test ? 'Every shot has been tested or filmed already.' : 'Every shot has been filmed already.');
+    const shotPrice = (s: (typeof todo)[number]) => (draft ? draftCost() : filmCost(s.plan.model, s.plan.seconds, s.plan.audio, test));
+    const costUsd = Math.round(todo.reduce((t, s) => t + shotPrice(s), 0) * 1000) / 1000;
+    await this.aiAfford(costUsd, draft ? 'Rough drafts' : test ? 'Testing the motion' : 'Filming these shots');
     for (const s of todo) {
       const jpeg = this.imageTools.jpeg?.(s.asset.path, 1280);
       if (!jpeg) throw new StudioError('Keo could not read a frame.');
-      const model = s.plan.model as AiVideoModelId;
-      const seconds = o.test ? TEST_SECONDS[s.plan.model] : s.plan.seconds;
-      const audio = o.test ? false : s.plan.audio;
+      const model: AiVideoModelId = draft ? 'ltx-draft' : (s.plan.model as AiVideoModelId);
+      const seconds = draft ? DRAFT_SECONDS : test ? TEST_SECONDS[s.plan.model] : s.plan.seconds;
+      const audio = test ? false : s.plan.audio;
       const request = { model, image: jpeg, prompt: `${s.plan.motion} ${REAL_MOTION}`.slice(0, 2400), seconds, audio, aspect: s.plan.aspect } as const;
-      const recipe = { model: s.plan.model, prompt: request.prompt, frame: s.asset.path, seconds: modelSeconds(model, seconds), audio, aspect: s.plan.aspect, take: 0 };
-      const about = `${o.test ? 'Motion test' : 'AI shot'} ${s.plan.index + 1} (${SHOT_MODELS[s.plan.model].label.split(':')[0]}): ${s.plan.motion}`.slice(0, 300);
-      const placement = { projectId: id, at: s.clip.start, about, trackName: 'AI shots', muted: !audio, recipe, finish: s.plan.realism !== 'draft', frameAsset: s.asset.id, filmed: o.test ? ('test' as const) : ('final' as const), ...(s.film ? { removeFirst: s.film } : {}) };
-      const price = filmCost(s.plan.model, s.plan.seconds, s.plan.audio, o.test);
+      // A draft's recipe is the real shot's, so "Shoot again" on it films the real thing.
+      const recipe = draft
+        ? { model: s.plan.model, prompt: request.prompt, frame: s.asset.path, seconds: modelSeconds(s.plan.model as AiVideoModelId, s.plan.seconds), audio: s.plan.audio, aspect: s.plan.aspect, take: 0 }
+        : { model: s.plan.model, prompt: request.prompt, frame: s.asset.path, seconds: modelSeconds(model, seconds), audio, aspect: s.plan.aspect, take: 0 };
+      const about = (draft ? `Rough draft ${s.plan.index + 1} (LTX Video, 480p): ${s.plan.motion}` : `${test ? 'Motion test' : 'AI shot'} ${s.plan.index + 1} (${SHOT_MODELS[s.plan.model].label.split(':')[0]}): ${s.plan.motion}`).slice(0, 300);
+      const placement = { projectId: id, at: s.clip.start, about, trackName: 'AI shots', muted: !audio, recipe, finish: !draft && s.plan.realism !== 'draft', frameAsset: s.asset.id, filmed: test ? ('test' as const) : ('final' as const), ...(s.film ? { removeFirst: s.film } : {}) };
+      const price = shotPrice(s);
       // Each one on its own: they film at the same time and land as they finish.
       void this.aiVideo
         .generate(request, signal, { waitMs: 60_000, context: placement })
         .then(async (made) => {
-          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: s.plan.model, seconds: made.seconds, costUsd: price, test: o.test } });
+          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model, seconds: made.seconds, costUsd: price, test } });
           await this.studio.addAiClip(id, made.file, { ...placement, seconds: made.seconds });
-          this.emit('studio:aiShot', { projectId: id, state: 'ready', message: o.test ? `The motion test of shot ${s.plan.index + 1} is ready: play it, then film the full shot if the movement is right.` : `Shot ${s.plan.index + 1} is filmed.` });
+          this.emit('studio:aiShot', {
+            projectId: id,
+            state: 'ready',
+            message: draft
+              ? `The rough draft of shot ${s.plan.index + 1} is ready: play it to see roughly how it moves (the real shot is sharper and can move a little differently), then film the full shot.`
+              : test
+                ? `The motion test of shot ${s.plan.index + 1} is ready: play it, then film the full shot if the movement is right.`
+                : `Shot ${s.plan.index + 1} is filmed.`,
+          });
         })
         .catch((e: unknown) => {
           if (e instanceof AiVideoPending) {
-            this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: s.plan.model, seconds, costUsd: price, test: o.test } });
+            this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model, seconds, costUsd: price, test } });
             return;
           }
           this.emit('studio:aiShot', { projectId: id, state: 'failed', message: `Shot ${s.plan.index + 1} could not be filmed: ${e instanceof Error ? e.message : String(e)}` });
@@ -3719,11 +3736,21 @@ export class Services {
     );
   }
 
-  studioTranscriber(): { destination: string; words?: (wav: Buffer, signal: AbortSignal) => Promise<CaptionWord[]>; text?: (wav: Buffer, signal: AbortSignal) => Promise<string> } | null {
+  /** Names the speaker is likely to say (brand kit, @handle, project): the speech service listens for them. */
+  private studioSpeechHint(): string {
+    const id = this.studio.current;
+    try {
+      return id ? this.studio.names(this.studio.get(id)).join(', ') : '';
+    } catch {
+      return '';
+    }
+  }
+
+  studioTranscriber(): ({ destination: string } & Transcriber) | null {
     const language = this.settings.get().wake.culture.split('-')[0]!.toLowerCase();
     const own = this.videoTranscribe;
     if (own) return { destination: 'the test transcriber', words: async (wav, signal) => (await own(wav, signal)).map((w) => ({ text: w.text, start: w.startSec, end: w.endSec })) };
-    const keo = this.account.signedIn() ? (wav: Buffer, signal: AbortSignal) => this.account.transcribe(wav, language, signal) : null;
+    const keo = this.account.signedIn() ? (wav: Buffer, signal: AbortSignal) => this.account.transcribeTimed(wav, language, signal, this.studioSpeechHint()) : null;
     // The user's own OpenAI key gives word-by-word times. When that key is out of credit or refused,
     // a signed-in Keo account carries on (and the key is left alone for an hour) instead of failing.
     if (this.secrets.has('openai') && Date.now() >= this.openaiSpeechDownUntil)
@@ -3736,11 +3763,13 @@ export class Services {
             if (!keo || !(e instanceof ProviderError) || !['quota', 'auth'].includes(e.kind)) throw e;
             this.openaiSpeechDownUntil = Date.now() + 60 * 60_000;
             this.log.warn('studio.transcribe_fallback', { from: 'openai', to: 'keo', reason: e.kind });
-            return spreadEvenly(await keo(wav, signal), wavSeconds(wav));
+            const got = await keo(wav, signal);
+            return got.words?.length ? got.words : spreadEvenly(got.text, wavSeconds(wav));
           }
         },
       };
-    if (keo) return { destination: 'Keo Cloud', text: keo };
+    // Keo Cloud gives each word's time (exact captions); without times, the text is spread over the speech.
+    if (keo) return { destination: 'Keo Cloud', timed: keo };
     return null;
   }
 
@@ -4123,6 +4152,22 @@ export class Services {
     const r = await this.studio.transcribe(id, t, { ...(o.force ? { force: true } : {}), signal: o.signal ?? new AbortController().signal });
     if (r.transcribed) this.audit.record({ kind: 'studio.transcribed', decision: 'sent', detail: { destination: t.destination, files: r.transcribed, words: r.words } });
     return { words: r.words, exact: r.exact, destination: t.destination, skipped: r.skipped, fixed: r.fixed, failed: r.failed };
+  }
+
+  /**
+   * Whether the footage already shows captions in the picture: three frames of the talking footage
+   * itself (never Keo's own text) looked at by the user's picture-capable model. Null: no footage,
+   * or no model that can see.
+   */
+  async studioCaptionsInPicture(id: string, signal: AbortSignal): Promise<CaptionCheck | null> {
+    if (this.visionBlocked('the video frames')) return null;
+    const a = footageToCheck(this.studio.get(id));
+    if (!a) return null;
+    const frames = await this.studio.assetFrames(id, a.id, checkTimes(a), 512);
+    const answer = await this.askVision(frames.map((f) => f.png), CHECK_PROMPT, signal);
+    const seen = readCheck(answer);
+    this.log.info('studio.captions_in_picture', { found: seen.found, where: seen.where });
+    return seen;
   }
 
   /** Auto-captions for a Studio project (the timeline's sound goes to studioTranscriber's service). */
