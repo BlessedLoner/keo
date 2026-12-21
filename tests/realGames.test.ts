@@ -64,8 +64,22 @@ describe('real cities from OpenStreetMap', () => {
       text: async () => '',
     });
     const c = await fetchCity({ place: 'Test town', radius: 99999 }, fetchFn);
-    expect(c.radius).toBe(1500);
+    expect(c.radius).toBe(3000);
     expect(c.roads).toHaveLength(2);
+    // A big city comes in tiles (each asks for its own box); a street on two tiles is kept once.
+    const asked: string[] = [];
+    const tiled = async (url: string, init?: { body?: string }) => {
+      if (!url.includes('nominatim')) asked.push(decodeURIComponent(String(init?.body ?? '')));
+      return fetchFn(url);
+    };
+    const big = await fetchCity({ place: 'Test town', radius: 2500 }, tiled as never);
+    expect(asked.length).toBeGreaterThan(4);
+    expect(asked.every((q) => !q.includes('around:'))).toBe(true);
+    expect(big.roads).toHaveLength(2);
+    asked.length = 0;
+    await fetchCity({ place: 'Test town', radius: 1200 }, tiled as never);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('around:1200');
     // A place with no streets is said plainly.
     const empty = async (url: string) => ({ ok: true, status: 200, json: async () => (url.includes('nominatim') ? [{ lat: '0', lon: '0', category: 'place', display_name: 'Sea' }] : { elements: [] }), text: async () => '' });
     await expect(fetchCity({ place: 'Sea', radius: 500 }, empty)).rejects.toThrow(/No streets/);

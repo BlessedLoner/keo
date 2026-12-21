@@ -11,9 +11,14 @@ export const OSM_LICENSE_URL = 'https://www.openstreetmap.org/copyright';
 /** No e-mail or personal data: just what the app is (OpenStreetMap asks apps to name themselves). */
 const USER_AGENT = 'Keo-desktop-builder/1.0 (+https://cloud.heykeo.com)';
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+/** Public OpenStreetMap servers (free); when one is busy the next is asked. */
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 /** Waits before each try: the free servers turn away apps that ask again too soon. */
-const WAITS = [0, 5000, 15000, 30000];
+const WAITS = [0, 3000, 3000, 3000, 20000, 30000, 45000, 60000];
+/** The largest area: 3 km around the centre (a city 6 km across). Above ONE_ASK it comes in tiles. */
+export const MAX_RADIUS = 3000;
+const ONE_ASK = 1500;
+const TILE = 1500;
 
 export type RoadKind = 'motorway' | 'trunk' | 'primary' | 'secondary' | 'tertiary' | 'residential' | 'service';
 export interface CityRoad {
@@ -137,8 +142,8 @@ export async function geocode(place: string, fetchFn: Fetch, signal?: AbortSigna
 }
 const countryOf = (h: Hit) => (/^[a-z]{2}$/.test(h.address?.country_code ?? '') ? { country: h.address!.country_code! } : {});
 
-export function overpassQuery(lat: number, lon: number, radius: number): string {
-  const around = `(around:${Math.round(radius)},${lat.toFixed(6)},${lon.toFixed(6)})`;
+export function overpassQuery(lat: number, lon: number, radius: number, box?: { s: number; w: number; n: number; e: number }): string {
+  const around = box ? `(${box.s.toFixed(6)},${box.w.toFixed(6)},${box.n.toFixed(6)},${box.e.toFixed(6)})` : `(around:${Math.round(radius)},${lat.toFixed(6)},${lon.toFixed(6)})`;
   return `[out:json][timeout:120];(way["highway"~"^(${Object.keys(ROAD_KIND).join('|')})$"]${around};way["building"]${around};relation["building"]["type"="multipolygon"]${around};way["building:part"]${around};way["man_made"~"^(tower|lighthouse)$"]["height"]${around};way["leisure"~"^(park|garden|pitch)$"]${around};way["landuse"~"^(grass|recreation_ground)$"]${around};way["natural"="water"]${around};relation["natural"="water"]${around};way["waterway"="riverbank"]${around};relation["waterway"="riverbank"]${around};);out geom;`;
 }
 
@@ -415,6 +420,9 @@ export function toCity(ways: OsmWay[], center: { lat: number; lon: number }, rad
   const landmarks: CityLandmark[] = [];
   for (const { lm } of named.sort((a, b) => b.score - a.score)) if (landmarks.length < 15 && !landmarks.some((l) => l.name === lm.name)) landmarks.push(lm);
 
+  // A bigger area keeps more (up to 4 times a 3 km city); if a limit is reached, the outskirts go first.
+  const grow = Math.min(4, Math.max(1, (radius / ONE_ASK) ** 2));
+  const nearFirst = (list: CityBuilding[]) => (list.length <= 12000 * grow ? list : [...list].sort((a, b) => Math.hypot(a.pts[0]![0], a.pts[0]![1]) - Math.hypot(b.pts[0]![0], b.pts[0]![1])));
   // Big roads first (they are drawn on top), and a start on the biggest road near the centre.
   const rank: RoadKind[] = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'service'];
   roads.sort((a, b) => rank.indexOf(a.kind) - rank.indexOf(b.kind));
@@ -439,9 +447,9 @@ export function toCity(ways: OsmWay[], center: { lat: number; lon: number }, rad
     radius,
     attribution: OSM_ATTRIBUTION,
     license: OSM_LICENSE_URL,
-    roads: roads.slice(0, 4000),
-    buildings: buildings.slice(0, 12000),
-    parks: parks.slice(0, 600),
+    roads: roads.slice(0, Math.round(4000 * grow)),
+    buildings: nearFirst(buildings).slice(0, Math.round(12000 * grow)),
+    parks: parks.slice(0, Math.round(600 * grow)),
     water: water.slice(0, 200),
     ...(islands.length ? { islands: islands.slice(0, 200) } : {}),
     ...(country ? { country } : {}),
@@ -452,28 +460,58 @@ export function toCity(ways: OsmWay[], center: { lat: number; lon: number }, rad
 
 /** Downloads a real place as a city for a game. */
 export async function fetchCity(o: { place: string; radius: number }, fetchFn: Fetch, signal?: AbortSignal): Promise<CityData> {
-  const radius = Math.max(250, Math.min(1500, Math.round(o.radius)));
+  const radius = Math.max(250, Math.min(MAX_RADIUS, Math.round(o.radius)));
   const at = await geocode(o.place, fetchFn, signal);
-  const body = `data=${encodeURIComponent(overpassQuery(at.lat, at.lon, radius))}`;
-  let lastError = '';
-  // The free map servers are busy at times: each is tried, then once more after a pause.
-  for (const [i, url] of [...OVERPASS, ...OVERPASS].entries()) {
-    if (i && fetchFn === (globalThis.fetch as unknown)) await new Promise((res) => setTimeout(res, WAITS[i] ?? 30000));
-    try {
-      const r = await fetchFn(url, { method: 'POST', headers: { 'user-agent': USER_AGENT, 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body, ...(signal ? { signal } : {}) });
-      if (!r.ok) {
-        lastError = `the map server answered ${r.status}`;
-        continue;
+  const real = fetchFn === (globalThis.fetch as unknown);
+  const ask = async (query: string): Promise<OsmWay[]> => {
+    const body = `data=${encodeURIComponent(query)}`;
+    let lastError = '';
+    // The free map servers are busy at times: each is tried, then each once more after longer pauses.
+    for (const [i, url] of [...OVERPASS, ...OVERPASS].entries()) {
+      if (i && real) await new Promise((res) => setTimeout(res, WAITS[i] ?? 30000));
+      try {
+        const r = await fetchFn(url, { method: 'POST', headers: { 'user-agent': USER_AGENT, 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body, ...(signal ? { signal } : {}) });
+        if (!r.ok) {
+          lastError = `the map server answered ${r.status}`;
+          continue;
+        }
+        return ((await r.json()) as { elements?: OsmWay[] }).elements ?? [];
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        lastError = e instanceof Error ? e.message : String(e);
       }
-      const data = (await r.json()) as { elements?: OsmWay[] };
-      const city = toCity(data.elements ?? [], at, radius, at.name, at.country);
-      if (!city.roads.length) throw new Error(`No streets were found around “${o.place}”. Choose a place in a town or city.`);
-      return city;
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      if (e instanceof Error && e.message.startsWith('No streets')) throw e;
-      lastError = e instanceof Error ? e.message : String(e);
     }
+    throw new Error(`The map data could not be downloaded (${lastError}). Try again in a minute, or a smaller area.`);
+  };
+  let elements: OsmWay[];
+  if (radius <= ONE_ASK) elements = await ask(overpassQuery(at.lat, at.lon, radius));
+  else {
+    // A big city comes in tiles, one after another (kind to the free servers); a way on two tiles is kept once.
+    const kx = 111_320 * Math.cos((at.lat * Math.PI) / 180);
+    const kz = 110_540;
+    const n = Math.ceil((2 * radius) / TILE);
+    const size = (2 * radius) / n;
+    const seen = new Set<string>();
+    elements = [];
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < n; j++) {
+        const x0 = -radius + i * size;
+        const z0 = -radius + j * size;
+        // Tiles wholly outside the circle are skipped.
+        const nx = Math.max(x0, Math.min(0, x0 + size));
+        const nz = Math.max(z0, Math.min(0, z0 + size));
+        if (Math.hypot(nx, nz) > radius) continue;
+        if (elements.length && real) await new Promise((res) => setTimeout(res, 1500));
+        const box = { w: at.lon + x0 / kx, e: at.lon + (x0 + size) / kx, n: at.lat - z0 / kz, s: at.lat - (z0 + size) / kz };
+        for (const el of await ask(overpassQuery(at.lat, at.lon, radius, box))) {
+          const id = `${el.type}${el.id}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          elements.push(el);
+        }
+      }
   }
-  throw new Error(`The map data could not be downloaded (${lastError}). Try again in a minute, or a smaller area.`);
+  const city = toCity(elements, at, radius, at.name, at.country);
+  if (!city.roads.length) throw new Error(`No streets were found around “${o.place}”. Choose a place in a town or city.`);
+  return city;
 }

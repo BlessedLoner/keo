@@ -761,12 +761,12 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     id: 'build.city',
     title: 'Put a real city into a game',
     description:
-      'Download a real place (its streets, lanes, buildings with their real heights, colours, materials, roof shapes and parts — towers, domes, spires — parks, rivers and water) from OpenStreetMap and save it in the build as assets/city.json for the drive kit (createDriveGame({ city: "/assets/city.json" })). For a game with several cities, call it once per city with its own path (assets/cities/tokyo.json) and list them in createDriveGame({ cities: [...] }). place: a district or city, e.g. "Downtown Los Angeles, California", "Midtown Manhattan, New York", "The Strip, Las Vegas". radius: metres around its centre (700 is a good driving area; up to 1500). Takes up to two minutes. The game must show "© OpenStreetMap contributors" (the kit does).',
+      'Download a real place (its streets, lanes, buildings with their real heights, colours, materials, roof shapes and parts — towers, domes, spires — parks, rivers and water) from OpenStreetMap and save it in the build as assets/city.json for the drive kit (createDriveGame({ city: "/assets/city.json" })). For a game with several cities, call it once per city with its own path (assets/cities/tokyo.json) and list them in createDriveGame({ cities: [...] }). place: a district or city, e.g. "Downtown Los Angeles, California", "Midtown Manhattan, New York", "The Strip, Las Vegas". radius: metres around its centre (700 is a good driving area; 1500 a big district; up to 3000 for a whole city centre 6 km across — the kit hides far-off parts so it stays fast). Takes up to two minutes (a big city comes in tiles: 5–25 minutes when the free map servers are busy). The game must show "© OpenStreetMap contributors" (the kit does).',
     input: z
       .object({
         build: BuildId,
         place: z.string().trim().min(3).max(160),
-        radius: z.number().int().min(250).max(1500).default(700),
+        radius: z.number().int().min(250).max(3000).default(700),
         path: z.string().regex(/^assets\/[A-Za-z0-9_/-]{1,80}\.json$/).default('assets/city.json'),
       })
       .strict(),
@@ -774,7 +774,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     approval: 'never',
     consequential: false,
     idempotent: true,
-    timeoutMs: 300_000,
+    timeoutMs: 1_500_000,
     verificationPolicy: 'The city file is saved in the build.',
     unavailableReason: () => (d.city ? null : 'Real cities need Keo’s map download (not available here).'),
     autonomy: () => ({ tier: 'routine' }),

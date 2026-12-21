@@ -127,12 +127,21 @@ describe('the drive kit draws them', () => {
     expect(kit.lookFor(c, 'london')).toBe(kit.LOOKS.london);
     const group = new THREE.Group();
     const colliders: unknown[] = [];
-    const physics = { world: { createCollider: (d: unknown) => colliders.push(d) }, RAPIER: { ColliderDesc: { convexHull: () => ({ setFriction: () => ({ setRestitution: () => ({}) }) }) } } };
+    const wallSets: Array<{ v: Float32Array; i: Uint32Array }> = [];
+    const desc = (v: Float32Array, i: Uint32Array) => (wallSets.push({ v, i }), { setFriction: () => ({ setRestitution: () => ({}) }) });
+    const physics = { world: { createCollider: (d: unknown) => colliders.push(d) }, RAPIER: { ColliderDesc: { trimesh: desc } } };
     const built = kit.buildBuildings(group, c, { physics, landmarks: ['Notre-Dame'] });
     const shapes = Object.fromEntries(c.buildings.map((b: any) => [b.kind + (b.part ? `:${b.h}` : ''), built.roofOf(b)]));
     expect(shapes).toMatchObject({ house: 'hipped', 'cathedral:96': 'pyramidal', 'cathedral:33': 'gabled' });
-    // Outlines only: 5 buildings with a footprint (the cathedral outline, house, dome, brick block, courtyard block).
-    expect(colliders.length).toBeGreaterThanOrEqual(5);
+    // Walls of the outlines only (not the parts), a few wall meshes for the whole place, not one per building.
+    expect(colliders.length).toBeGreaterThan(0);
+    expect(colliders.length).toBeLessThan(5);
+    const wallCount = wallSets.reduce((n, m) => n + m.i.length / 6, 0);
+    const outlineEdges = c.buildings.filter((b: any) => !b.part).reduce((n: number, b: any) => n + b.pts.length + (b.holes ?? []).reduce((k: number, h: any) => k + h.length, 0), 0);
+    expect(wallCount).toBeLessThanOrEqual(outlineEdges);
+    expect(wallCount).toBeGreaterThan(outlineEdges * 0.7);
+    // Walls stand up to 40 m, whatever the building's height.
+    expect(Math.max(...wallSets.flatMap((m) => [...m.v].filter((_, k) => k % 3 === 1)))).toBeLessThanOrEqual(40);
     // The cathedral (its parts) is drawn apart, so a realistic model can replace it.
     const lm = built.landmarkGroups.get('notre-dame');
     expect(lm).toBeTruthy();
@@ -147,5 +156,31 @@ describe('the drive kit draws them', () => {
     const all = new THREE.Box3();
     for (const m of meshes) all.expandByObject(m);
     expect(all.max.y).toBeGreaterThan(30);
+  });
+});
+
+describe('rivers and big cities', () => {
+  it('knows where the river is: not on its island, not on a bridge', async () => {
+    const { buildCity } = await import('../kits/drive/city.js' as string);
+    const c = city();
+    // A bridge across the river.
+    c.roads.push({ kind: 'primary', name: 'Pont', width: 12, lanes: 2, oneway: false, bridge: true, pts: [[0, 140], [0, 280]] });
+    const world: any = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), quality: 'low', onTime: () => undefined, renderer: { capabilities: { getMaxAnisotropy: () => 1 } } };
+    const built = buildCity(world, c, {});
+    // The river (x -300…300, z 150…270), its island (x -50…50, z 180…220) and the bridge on x = 0.
+    expect(built.inWater(-200, 200)).toBe(true);
+    expect(built.inWater(-20, 200)).toBe(false);
+    expect(built.inWater(0.5, 160)).toBe(false);
+    expect(built.inWater(-200, 100)).toBe(false);
+  });
+
+  it('cuts a big merged mesh into squares, every triangle kept once', async () => {
+    const { splitByCells } = await import('../kits/drive/chunks.js' as string);
+    const g = new THREE.PlaneGeometry(1600, 1600, 16, 16).rotateX(-Math.PI / 2);
+    const tris = g.index.count / 3;
+    const parts = splitByCells(g, 400);
+    expect(parts).toHaveLength(16);
+    expect(parts.reduce((n: number, p: any) => n + p.geometry.getAttribute('position').count / 3, 0)).toBe(tris);
+    for (const p of parts) expect(p.geometry.getAttribute('uv')).toBeTruthy();
   });
 });

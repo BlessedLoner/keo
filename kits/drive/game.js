@@ -409,6 +409,19 @@ export async function createDriveGame(opts = {}) {
     }
   });
 
+  // The nearest road that is not over water (a bridge would only put the car back in the river).
+  let wetFor = 0;
+  function dryRoad(x, z) {
+    for (const d of [0, 25, 50, 90, 140]) {
+      for (let k = 0; k < (d ? 8 : 1); k++) {
+        const a = (k / 8) * Math.PI * 2;
+        const r = city.roadAt(x + Math.cos(a) * d, z + Math.sin(a) * d);
+        if (r && !city.inWater(r.x + 3, r.z) && !city.inWater(r.x - 3, r.z) && !r.edge.road.bridge) return r;
+      }
+    }
+    return city.roadAt(x, z);
+  }
+
   // Loop ----------------------------------------------------------------------------------------
   const clock = new THREE.Clock();
   let acc = 0;
@@ -450,6 +463,22 @@ export async function createDriveGame(opts = {}) {
           api.emit({ type: 'drift', cash: Math.round(driftCash) });
         }
         driftCash = 0;
+      }
+      // Into the river: a splash, then back on the nearest road on dry land.
+      wetFor = city.inWater(player.position.x, player.position.z) ? wetFor + dt : 0;
+      if (wetFor > 0.35) {
+        wetFor = 0;
+        fx.splash(player.position);
+        audio.blip?.(180);
+        const r = dryRoad(player.position.x, player.position.z);
+        if (r) player.recover(r);
+        player.health = Math.max(0.05, player.health - 0.1);
+        hud.toast('Splash! Back on the road');
+        api.emit({ type: 'splash' });
+      }
+      for (const c of police.cops) if (city.inWater(c.position.x, c.position.z)) {
+        const r = dryRoad(c.position.x, c.position.z);
+        if (r) c.recover(r);
       }
       fx.skid(player);
       fx.nitro(player, player.boosting);

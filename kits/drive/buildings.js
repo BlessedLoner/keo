@@ -64,7 +64,15 @@ function centroid(pts) {
   return [x / pts.length, z / pts.length];
 }
 /** The smallest rectangle round a footprint: { cx, cz, ux, uz (long axis), L, W, fill (footprint share) }. */
+const boxes = new WeakMap();
 export function orientedBox(pts) {
+  // Worked out once per footprint (roofs, parts and the default roof all ask).
+  if (boxes.has(pts)) return boxes.get(pts);
+  const box = findBox(pts);
+  boxes.set(pts, box);
+  return box;
+}
+function findBox(pts) {
   let best = null;
   for (let i = 0; i < pts.length; i++) {
     const [ax, az] = pts[i];
@@ -160,7 +168,8 @@ function walls(b, y0, y1, color) {
   g.rotateX(-Math.PI / 2);
   g.translate(0, y0, 0);
   // Keep the side walls only (group 1); roofs are made separately.
-  const src = g.toNonIndexed();
+  // (Already a plain triangle list when made by ExtrudeGeometry: asking again only prints a warning.)
+  const src = g.index ? g.toNonIndexed() : g;
   const pos = src.getAttribute('position');
   const uv = src.getAttribute('uv');
   const P = [];
@@ -213,6 +222,7 @@ function outward(t, a, b, c, centre, color, mode) {
  * Gable ends and skillion sides are wall (wallTris, wall colour); the rest is roof (roofTris).
  */
 function roof(b, shape, top, rh, roofTris, wallTris, roofCol, wallCol) {
+  if (shape === 'flat' || rh < 0.3) return flatTop(roofTris, b, top, roofCol);
   const box = orientedBox(b.pts);
   const [cx, cz] = centroid(b.pts);
   const centre = [cx, top, cz];
@@ -296,7 +306,7 @@ function roof(b, shape, top, rh, roofTris, wallTris, roofCol, wallCol) {
     }
     g = new THREE.LatheGeometry(prof, 28);
   }
-  g = g.toNonIndexed();
+  if (g.index) g = g.toNonIndexed();
   const pos = g.getAttribute('position');
   for (let i = 0; i < pos.count; i += 3) {
     const p = (k) => [pos.getX(i + k) + cx, pos.getY(i + k) + top, pos.getZ(i + k) + cz];
@@ -327,6 +337,7 @@ export function buildBuildings(group, city, opts = {}) {
   const roofs = { tiles: new Tris(), slate: new Tris() };
   const gableWalls = new Map(); // facade style → Tris
   const landmarkParts = new Map(); // name → { walls: Map(style → geos), roof: Tris, gable: Map }
+  const wallMeshes = new Map(); // 200 m square → its walls for the physics
   const roofOf = new Map();
   const beacons = [];
   const total = look.walls.reduce((n, w) => n + w[1], 0);
@@ -451,26 +462,32 @@ export function buildBuildings(group, city, opts = {}) {
       }
     }
 
-    // Collisions: the outline (not its parts), up to 40 m. Convex footprints are one solid; others
-    // are split into triangles so walls never reach across a street in a bend; courtyards stay open.
+    // Collisions: the outline's walls (not its parts), up to 40 m, gathered per 200 m square into one
+    // triangle mesh (a few hundred shapes for a whole city, instead of one or more per building).
+    // Courtyards stay open; cars have continuous collision, so thin walls are never driven through.
     if (opts.physics && !b.part) {
-      const { world: pw, RAPIER } = opts.physics;
       const h = Math.min(b.h, 40);
-      const prism = (pts) => {
-        const verts = [];
-        for (const p of pts) verts.push(p[0], 0, p[1], p[0], h, p[1]);
-        const desc = RAPIER.ColliderDesc.convexHull(new Float32Array(verts));
-        if (desc) pw.createCollider(desc.setFriction(0.3).setRestitution(0.05));
-      };
-      if (!b.holes?.length && isConvex(b.pts)) prism(b.pts);
-      else {
-        const all = [...b.pts, ...(b.holes ?? []).flat()];
-        for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(
-          b.pts.map((p) => new THREE.Vector2(p[0], p[1])),
-          (b.holes ?? []).map((h) => h.map((p) => new THREE.Vector2(p[0], p[1]))),
-        ))
-          prism([all[i], all[j], all[k]]);
+      const [cx, cz] = centroid(b.pts);
+      const key = `${Math.floor(cx / 200)},${Math.floor(cz / 200)}`;
+      let mesh = wallMeshes.get(key);
+      if (!mesh) wallMeshes.set(key, (mesh = { v: [], i: [] }));
+      for (const ring of [b.pts, ...(b.holes ?? [])]) {
+        for (let k = 0; k < ring.length; k++) {
+          const [ax, az] = ring[k];
+          const [bx, bz] = ring[(k + 1) % ring.length];
+          if (ax === bx && az === bz) continue;
+          const n = mesh.v.length / 3;
+          mesh.v.push(ax, 0, az, bx, 0, bz, bx, h, bz, ax, h, az);
+          mesh.i.push(n, n + 1, n + 2, n, n + 2, n + 3);
+        }
       }
+    }
+  }
+  if (opts.physics) {
+    const { world: pw, RAPIER } = opts.physics;
+    for (const { v, i } of wallMeshes.values()) {
+      if (!i.length) continue;
+      pw.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(v), new Uint32Array(i)).setFriction(0.3).setRestitution(0.05));
     }
   }
 
@@ -528,20 +545,6 @@ function inside(ring, x, z) {
     if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi || 1e-9) + xi) hit = !hit;
   }
   return hit;
-}
-
-function isConvex(pts) {
-  let sign = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const [ax, az] = pts[i];
-    const [bx, bz] = pts[(i + 1) % pts.length];
-    const [cx, cz] = pts[(i + 2) % pts.length];
-    const cross = (bx - ax) * (cz - bz) - (bz - az) * (cx - bx);
-    if (Math.abs(cross) < 1e-9) continue;
-    if (!sign) sign = Math.sign(cross);
-    else if (Math.sign(cross) !== sign) return false;
-  }
-  return true;
 }
 
 const loader = new GLTFLoader();

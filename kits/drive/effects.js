@@ -34,13 +34,14 @@ export class Effects {
     this.puffs = [];
     this.puffMats = {
       spray: new THREE.SpriteMaterial({ map: glowTexture('220,228,240'), color: '#c8d2de', transparent: true, depthWrite: false, opacity: 0.35 }),
+      splash: new THREE.SpriteMaterial({ map: glowTexture('245,250,255'), color: '#f2f7ff', transparent: true, depthWrite: false, opacity: 0.85 }),
       smoke: new THREE.SpriteMaterial({ map: glowTexture('170,170,175'), color: '#9a9ba0', transparent: true, depthWrite: false, opacity: 0.75 }),
     };
     this.puffPool = [];
   }
 
   puff(kind, at, vel, size, life) {
-    if (this.puffs.length > 220) return;
+    if (this.puffs.length > (kind === 'splash' ? 320 : 220)) return;
     const s = this.puffPool.pop() ?? new THREE.Sprite();
     s.material = this.puffMats[kind].clone();
     s.position.copy(at);
@@ -48,6 +49,17 @@ export class Effects {
     s.visible = true;
     if (!s.parent) this.scene.add(s);
     this.puffs.push({ s, v: vel, life, max: life, grow: size * 2.2, base: this.puffMats[kind].opacity });
+  }
+
+  /** A big splash where a car went into the water. */
+  splash(at) {
+    for (let i = 0; i < 70; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const d = Math.random() * 2.5;
+      const v = 1.5 + Math.random() * 4;
+      const p = new THREE.Vector3(at.x + Math.cos(a) * d, 0.2 + Math.random() * 1.2, at.z + Math.sin(a) * d);
+      this.puff('splash', p, new THREE.Vector3(Math.cos(a) * v, 4 + Math.random() * 7, Math.sin(a) * v), 1.2 + Math.random() * 1.6, 1.1 + Math.random() * 0.8);
+    }
   }
 
   /** Spray thrown up behind the wheels on a wet road. */

@@ -53,8 +53,8 @@ Spec units — use these numbers, not 0–1 ratings:
 | mass | kg | 1100 | 1350–1600 | 2200 |
 | armor | 0–0.9 share of crash damage absorbed | 0 | 0 | 0.4 |
 
-Make the brand and car names up (real brands need a licence). Asked for a famous make? Pick its
-shape (wedge V12 → hyper, front-engine Italian → gt, rear-engine coupé → coupe, grand saloon → luxury), no logos.
+Make brand and car names up (real ones need a licence). For a famous make pick its shape
+(wedge → hyper, front-engine Italian → gt, rear-engine → coupe, grand saloon → luxury), no logos.
 
 **AI-made models fit themselves:** any size or facing, wheels moulded in. The kit turns it
 nose-forward, scales it for its `style` (or `length` in metres), puts the physics wheels on its own
@@ -73,12 +73,13 @@ list them. "Travel" (or `game.travelTo(id)`) pays, saves and loads the other cit
 ```js
 cities: [
   { id: 'la',     name: 'Los Angeles', country: 'USA',            file: '/assets/cities/los-angeles.json', cost: 0 },
-  { id: 'tokyo',  name: 'Tokyo',       country: 'Japan',          file: '/assets/cities/tokyo.json',       cost: 6000, blurb: 'Tight streets, neon' },
+  { id: 'tokyo',  name: 'Tokyo',       country: 'Japan',          file: '/assets/cities/tokyo.json',       cost: 6000, blurb: 'Neon' },
   { id: 'london', name: 'London',      country: 'United Kingdom', file: '/assets/cities/london.json',      cost: 5000 },
 ]
 ```
 
-Each city is a real district up to 3 km across; a world is a set of such cities (`game.place`, `game.cities`).
+A city is a real place up to 6 km across; a world is a set of them (`game.place`, `game.cities`).
+A car in a river splashes and goes back on the road.
 Buildings look like the real ones: the map's colours, materials, roof shapes and parts (towers,
 domes, spires), and the country's style where the map says little (`look: 'paris'` | 'london' |
 'usa' | 'japan' | 'italy' | 'spain' | 'germany' | 'dutch' overrides). A famous building can be

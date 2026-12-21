@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createCarModel } from './car.js';
 import { buildBuildings, NO_SHOPS, placeLandmark } from './buildings.js';
+import { chunkMeshes } from './chunks.js';
 import { crossingTexture, glowTexture, groundTexture, rng, roadTexture, shopTextures, sidewalkTexture } from './textures.js';
 
 const ROAD_Y = { motorway: 0.07, trunk: 0.066, primary: 0.062, secondary: 0.058, tertiary: 0.054, residential: 0.05, service: 0.046 };
@@ -137,6 +138,8 @@ export function buildCity(world, city, opts = {}) {
   scene.add(group);
   const graph = new RoadGraph();
   const radius = city.radius ?? 800;
+  // A bigger city has more trees and parked cars (up to 4 times; far ones are hidden while driving).
+  const grow = Math.min(4, Math.max(1, (radius / 1500) ** 2));
   const rand = rng(Math.round((city.center?.lat ?? 1) * 1000));
   const shadows = world.quality !== 'low';
 
@@ -195,6 +198,10 @@ export function buildCity(world, city, opts = {}) {
   }
   const waterGeos = flat(city.water ?? [], 0.03);
   if (waterGeos.length) group.add(new THREE.Mesh(mergeGeometries(waterGeos), new THREE.MeshStandardMaterial({ color: '#0d1f2a', roughness: 0.08, metalness: 0.2 })));
+  // Where the water is, for cars that drive off the bank.
+  const boxOf = (ring) => ({ ring, x0: Math.min(...ring.map((p) => p[0])), x1: Math.max(...ring.map((p) => p[0])), z0: Math.min(...ring.map((p) => p[1])), z1: Math.max(...ring.map((p) => p[1])) });
+  const waterBoxes = (city.water ?? []).filter((w) => w.length > 2).map(boxOf);
+  const islandBoxes = (city.islands ?? []).filter((w) => w.length > 2).map(boxOf);
   // Islands in the river: land again, over the water.
   const islandGeos = flat(city.islands ?? [], 0.045);
   const islandTex = groundTex.clone();
@@ -258,6 +265,31 @@ export function buildCity(world, city, opts = {}) {
   pole.castShadow = shadows;
   group.add(pole, head, pool);
 
+  // Small things (trees, parked cars) are drawn in 200 m squares: squares out of view are skipped
+  // and squares far from the camera are hidden (in update), so a big city stays fast.
+  const chunks = [];
+  const inCells = (list, xzOf) => {
+    const cells = new Map();
+    for (const it of list) {
+      const [x, z] = xzOf(it);
+      const k = `${Math.floor(x / 200)},${Math.floor(z / 200)}`;
+      if (!cells.has(k)) cells.set(k, []);
+      cells.get(k).push(it);
+    }
+    return [...cells.values()];
+  };
+  const addChunk = (inst, list, xzOf, far) => {
+    inst.computeBoundingSphere();
+    let x = 0;
+    let z = 0;
+    for (const it of list) {
+      const p = xzOf(it);
+      x += p[0] / list.length;
+      z += p[1] / list.length;
+    }
+    chunks.push({ mesh: inst, x, z, far: far + 145 });
+    group.add(inst);
+  };
   // Trees in the parks.
   if (opts.trees !== false && city.parks?.length) {
     const spots = [];
@@ -273,15 +305,23 @@ export function buildCity(world, city, opts = {}) {
       }
     }
     if (spots.length) {
-      const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.28, 3, 6).translate(0, 1.5, 0), new THREE.MeshStandardMaterial({ color: '#3a2a1e', roughness: 1 }), spots.length);
-      const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.4, 1).translate(0, 4.6, 0), new THREE.MeshStandardMaterial({ color: '#2d4a26', roughness: 1, flatShading: true }), spots.length);
-      spots.forEach(([x, z, s], i) => {
-        const m = new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * 6), new THREE.Vector3(s, s, s));
-        trunk.setMatrixAt(i, m);
-        crown.setMatrixAt(i, m);
-      });
-      trunk.castShadow = crown.castShadow = shadows;
-      group.add(trunk, crown);
+      // In 200 m squares like the street trees, so far-off parks are not drawn.
+      const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 3, 6).translate(0, 1.5, 0);
+      const crownGeo = new THREE.IcosahedronGeometry(2.4, 1).translate(0, 4.6, 0);
+      const trunkMat = new THREE.MeshStandardMaterial({ color: '#3a2a1e', roughness: 1 });
+      const crownMat = new THREE.MeshStandardMaterial({ color: '#2d4a26', roughness: 1, flatShading: true });
+      for (const cell of inCells(spots, (t) => t)) {
+        const trunk = new THREE.InstancedMesh(trunkGeo, trunkMat, cell.length);
+        const crown = new THREE.InstancedMesh(crownGeo, crownMat, cell.length);
+        cell.forEach(([x, z, s], i) => {
+          const m = new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * 6), new THREE.Vector3(s, s, s));
+          trunk.setMatrixAt(i, m);
+          crown.setMatrixAt(i, m);
+        });
+        trunk.castShadow = crown.castShadow = shadows;
+        addChunk(trunk, cell, (t) => t, 420);
+        addChunk(crown, cell, (t) => t, 420);
+      }
     }
   }
 
@@ -290,6 +330,8 @@ export function buildCity(world, city, opts = {}) {
   // proud of the wall). u runs along the walls in tiles of `tile` metres, v from y0 to y1.
   const wallRing = (pts, y0, y1, offset, tile, out) => {
     let run = 0;
+    // Which way is out: found once for the footprint (every wall of a simple outline turns the same way).
+    let flip = null;
     for (let i = 0; i < pts.length; i++) {
       const [ax, az] = pts[i];
       const [bx, bz] = pts[(i + 1) % pts.length];
@@ -300,7 +342,7 @@ export function buildCity(world, city, opts = {}) {
       }
       let nx = -(bz - az) / len;
       let nz = (bx - ax) / len;
-      const flip = inside(pts, (ax + bx) / 2 + nx * 0.3, (az + bz) / 2 + nz * 0.3);
+      flip ??= inside(pts, (ax + bx) / 2 + nx * 0.3, (az + bz) / 2 + nz * 0.3);
       if (flip) {
         nx = -nx;
         nz = -nz;
@@ -472,7 +514,7 @@ export function buildCity(world, city, opts = {}) {
   if (lightsMax) {
     const poleGeo = mergeGeometries([new THREE.CylinderGeometry(0.08, 0.1, 4.2, 6).translate(0, 2.1, 0), new THREE.BoxGeometry(0.34, 1.05, 0.28).translate(0, 3.75, 0)]);
     const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshStandardMaterial({ color: '#1d1f22', roughness: 0.5, metalness: 0.6 }), lightsMax);
-    lampInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.11, 10, 8), new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }), lightsMax * 3);
+    lampInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.11, 6, 4), new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }), lightsMax * 3);
     const m4 = new THREE.Matrix4();
     for (let i = 0; i < lightsMax; i++) {
       const s = signalPoles[i];
@@ -549,33 +591,8 @@ export function buildCity(world, city, opts = {}) {
         }
       });
   }
-  // Small things (trees, parked cars) are drawn in 200 m squares: squares out of view are skipped
-  // and squares far from the camera are hidden (in update), so a big city stays fast.
-  const chunks = [];
-  const inCells = (list, xzOf) => {
-    const cells = new Map();
-    for (const it of list) {
-      const [x, z] = xzOf(it);
-      const k = `${Math.floor(x / 200)},${Math.floor(z / 200)}`;
-      if (!cells.has(k)) cells.set(k, []);
-      cells.get(k).push(it);
-    }
-    return [...cells.values()];
-  };
-  const addChunk = (inst, list, xzOf, far) => {
-    inst.computeBoundingSphere();
-    let x = 0;
-    let z = 0;
-    for (const it of list) {
-      const p = xzOf(it);
-      x += p[0] / list.length;
-      z += p[1] / list.length;
-    }
-    chunks.push({ mesh: inst, x, z, far: far + 145 });
-    group.add(inst);
-  };
   if (treeSpots.length) {
-    const spots = treeSpots.slice(0, 2500);
+    const spots = treeSpots.slice(0, Math.round(2500 * grow));
     // A leafy crown: many soft clumps, each lumpy, so it reads as foliage and not as a ball.
     const tr = rng(77);
     const clumps = [];
@@ -614,7 +631,7 @@ export function buildCity(world, city, opts = {}) {
     }
   }
   if (parked.length) {
-    const cars = parked.slice(0, 400);
+    const cars = parked.slice(0, Math.round(400 * grow));
     const kinds = ['sports', 'suv', 'muscle', 'luxury', 'coupe'];
     const colours = ['#1b1c1f', '#e9e9e6', '#8a8d92', '#5b0f14', '#13294b', '#3d4a3a', '#c9c3b5', '#2e2f33'];
     for (const [ki, kind] of kinds.entries()) {
@@ -652,6 +669,11 @@ export function buildCity(world, city, opts = {}) {
       pw.createCollider(RAPIER.ColliderDesc.cuboid(seg, 6, 1).setTranslation(Math.cos(ang) * edge, 5, Math.sin(ang) * edge).setRotation(quatY(-ang + Math.PI / 2)));
     }
   }
+
+  // A big city (over 3 km across): its merged roads, walls and roofs are cut into 600 m squares,
+  // and squares lost in the haze are not drawn. Smaller cities are drawn whole, as before.
+  const big = (city.radius ?? 0) > 1600;
+  if (big) chunks.push(...chunkMeshes(group, 600, new Set([ground])));
 
   let lastCull = -1;
   // Roads: a little glossy at night; in rain they turn into dark mirrors that catch every light.
@@ -695,7 +717,17 @@ export function buildCity(world, city, opts = {}) {
       if (Math.abs(time - lastCull) > 0.25) {
         lastCull = time;
         const cam = world.camera.position;
-        for (const c of chunks) c.mesh.visible = (c.x - cam.x) ** 2 + (c.z - cam.z) ** 2 < c.far * c.far;
+        // How far the haze lets you see (with a margin for tall buildings and the square's size).
+        // (At 1.7 / density the haze already hides 95%.) A square of a big city counts from its
+        // nearest edge; trees and parked cars from their middle.
+        const haze = world.scene.fog?.density ? 1.7 / world.scene.fog.density : 1500;
+        for (const c of chunks) {
+          if (c.box) {
+            const dx = Math.max(0, c.box[0] - cam.x, cam.x - c.box[2]);
+            const dz = Math.max(0, c.box[1] - cam.z, cam.z - c.box[3]);
+            c.mesh.visible = dx * dx + dz * dz < haze * haze;
+          } else c.mesh.visible = (c.x - cam.x) ** 2 + (c.z - cam.z) ** 2 < c.far * c.far;
+        }
       }
       if (!lampInst) return;
       let states = '';
@@ -724,6 +756,16 @@ export function buildCity(world, city, opts = {}) {
     /** Junctions with traffic lights (for the minimap or missions). */
     get trafficLights() {
       return signalPoles.length;
+    },
+    /**
+     * True when (x, z) is on a river, lake or the sea: inside the water, not on an island and not on a
+     * road (a road over water is a bridge).
+     */
+    inWater(x, z) {
+      if (!waterBoxes.some((w) => x >= w.x0 && x <= w.x1 && z >= w.z0 && z <= w.z1 && inside(w.ring, x, z))) return false;
+      if (islandBoxes.some((w) => x >= w.x0 && x <= w.x1 && z >= w.z0 && z <= w.z1 && inside(w.ring, x, z))) return false;
+      const road = this.roadAt(x, z);
+      return !road || Math.hypot(road.x - x, road.z - z) > (road.edge.road.width ?? 8) / 2 + 1.5;
     },
     /** The nearest point on a road (for respawning a car that left the road). */
     roadAt(x, z) {
