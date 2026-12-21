@@ -39,7 +39,7 @@ export function createPerson(opts = {}) {
   return { group: g, arm };
 }
 
-function ring(color, radius) {
+export function ring(color, radius) {
   const g = new THREE.Group();
   const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false });
   const flat = new THREE.Mesh(new THREE.RingGeometry(radius - 0.35, radius, 48), mat);

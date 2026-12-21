@@ -15,6 +15,8 @@ import { Effects } from './effects.js';
 import { CARS, GADGETS, PAINTS, Profile, UPGRADES } from './garage.js';
 import { Jobs } from './jobs.js';
 import { People } from './people.js';
+import { PoliceTactics } from './heat.js';
+import { CityEvents, Story } from './story.js';
 
 const MENU_CSS = `
 .kd-menu{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 30% 20%,rgba(10,20,40,.55),rgba(0,0,0,.82));font-family:"Plus Jakarta Sans","Inter",system-ui,sans-serif;color:#fff}
@@ -40,6 +42,9 @@ const MENU_CSS = `
 .kd-job{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:6;padding:10px 18px;border-radius:999px;background:rgba(10,12,18,.82);border:1px solid rgba(255,210,61,.6);color:#ffd23d;font:600 15px "Plus Jakarta Sans","Inter",sans-serif;letter-spacing:.5px;pointer-events:none}
 .kd-job.late{border-color:#ff5d5d;color:#ff8a8a}
 .kd-job[hidden]{display:none}
+.kd-photo{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:8;display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center;max-width:92vw;padding:12px 16px;border-radius:18px;background:rgba(10,12,18,.78);border:1px solid rgba(255,255,255,.14);color:#fff;font:500 13px "Inter",sans-serif;backdrop-filter:blur(8px)}
+.kd-photo b{font:700 13px "Orbitron",sans-serif;letter-spacing:2px;margin-right:6px}
+.kd-photo[hidden]{display:none}
 `;
 
 /**
@@ -52,6 +57,8 @@ const MENU_CSS = `
  *   time: 'night' | 'dusk' | 'day', rain: false, quality,
  *   cars: catalogue (defaults to garage.js CARS; a car may have model: '/assets/cars/x.glb'),
  *   traffic: 26, people: 80 (walkers on the sidewalks; 0 for none), police: { patrols: 3, maxCops: 6 },
+ *   tactics: { spikes, roadblocks, helicopter } (each true unless set false),
+ *   story: true | false | [missions] (see story.js STORY), cityEvents: true | false | { every, kinds, reward },
  *   races: [{ name, length, rivals, difficulty, reward }],
  *   onReady(api), onEvent(event, api)
  * }
@@ -128,6 +135,9 @@ export async function createDriveGame(opts = {}) {
   const people = new People(world.scene, city, { count: opts.people ?? (world.quality === 'low' ? 30 : 80) });
   world.onQuality?.((q) => q === 'low' && opts.people === undefined && (people.count = Math.min(people.count, 30), people.walkers.splice(30)));
   const jobs = new Jobs(ctx, city, opts.jobs || {});
+  const tactics = new PoliceTactics(ctx, city, police, opts.tactics ?? {});
+  const story = opts.story === false ? null : new Story(ctx, city, profile, { steps: Array.isArray(opts.story) ? opts.story : undefined, jobs: opts.jobs });
+  const cityEvents = opts.cityEvents === false ? null : new CityEvents(ctx, city, typeof opts.cityEvents === 'object' ? opts.cityEvents : {});
   let race = null;
   let state = 'menu';
   let empUntil = 0;
@@ -145,6 +155,9 @@ export async function createDriveGame(opts = {}) {
     police,
     traffic,
     people,
+    tactics,
+    story,
+    cityEvents,
     jobs,
     /** The cities of this game's world and the one the player is in (null for a one-city game). */
     cities,
@@ -190,7 +203,13 @@ export async function createDriveGame(opts = {}) {
     setTime: (t) => world.setTime(t),
     message: (t, sub, ms) => hud.big(t, sub, ms),
     toast: (t) => hud.toast(t),
-    emit: (e) => opts.onEvent?.(e, api),
+    emit: (e) => {
+      story?.onEvent(e);
+      cityEvents?.onEvent(e);
+      opts.onEvent?.(e, api);
+    },
+    /** Photo mode on or off (key F while driving). */
+    photoMode: (on = true) => photoMode(on),
   };
 
   await spawnPlayer(city.spawn);
@@ -206,18 +225,30 @@ export async function createDriveGame(opts = {}) {
       <p class="kd-sub">${esc(opts.subtitle ?? `${place?.name ?? data.name ?? 'The city'} · real streets`)}</p>
       <div class="kd-btns">
         <button class="kd-btn primary" data-a="drive">Drive<small>Free roam. ${opts.jobs === false ? '' : 'Pick up passengers, '}outrun the police, drift for cash.</small></button>
+        ${story ? `<button class="kd-btn" data-a="story">Story<small>${story.finished ? 'Finished: every mission done.' : `Mission ${story.step + 1} of ${story.steps.length}: ${esc(story.current.title)}`}</small></button>` : ''}
         <button class="kd-btn" data-a="races">Street races<small>Checkpoint races through real streets.</small></button>
         ${cities && cities.length > 1 ? `<button class="kd-btn" data-a="travel">Travel<small>${cities.length} cities to drive in. You are in ${esc(place.name)}.</small></button>` : ''}
         <button class="kd-btn" data-a="garage">Garage<small>Cars, upgrades, paint and gadgets.</small></button>
         <button class="kd-btn" data-a="settings">Settings<small>Time of day, weather, quality, sound.</small></button>
       </div>
-      <p class="kd-sub" style="margin-top:22px;font-size:13px">W/S or ↑/↓ drive · A/D steer · Space drift · Shift nitro · C camera · R back on the road · 1 shield · 2 EMP · 3 nitro refill · 4 repair · P pause</p>
+      <p class="kd-sub" style="margin-top:22px;font-size:13px">W/S or ↑/↓ drive · A/D steer · Space drift · Shift nitro · C camera · R back on the road · 1 shield · 2 EMP · 3 nitro refill · 4 repair · F photo · P pause</p>
     </div>`;
-    on(menus, 'drive', () => (api.setJobs(true), play()));
+    on(menus, 'drive', () => (api.setJobs(true), play(), story && !story.finished && story.begin(player)));
+    on(menus, 'story', showStory);
     on(menus, 'races', showRaces);
     on(menus, 'travel', showTravel);
     on(menus, 'garage', showGarage);
     on(menus, 'settings', showSettings);
+  }
+  function showStory() {
+    menus.innerHTML = `<div class="kd-panel"><button class="kd-btn kd-close" data-a="back">Back</button><h1 class="kd-title" style="font-size:54px">Story</h1>
+      <div class="kd-btns" style="margin-top:20px">${story.steps
+        .map((m, i) => `<button class="kd-btn ${i === story.step ? 'primary' : ''}" ${i === story.step ? 'data-a="play"' : 'disabled'}>${i < story.step ? '✓ ' : ''}${i + 1}. ${esc(m.title)}<small>${esc(m.brief)} · $${m.reward.toLocaleString('en-US')}</small></button>`)
+        .join('')}</div>
+      ${story.step > 0 ? '<button class="kd-chip" data-a="restart" style="margin-top:16px">Start the story again</button>' : ''}</div>`;
+    on(menus, 'back', showMain);
+    on(menus, 'play', () => (api.setJobs(true), play(), story.begin(player)));
+    on(menus, 'restart', () => (story.reset(), showStory()));
   }
   function showRaces() {
     const list = opts.races ?? [
@@ -328,14 +359,21 @@ export async function createDriveGame(opts = {}) {
     state = 'menu';
     menus.hidden = false;
     menus.innerHTML = `<div class="kd-panel"><h1 class="kd-title" style="font-size:60px">Paused</h1><div class="kd-btns" style="margin-top:18px">
-      <button class="kd-btn primary" data-a="resume">Resume</button><button class="kd-btn" data-a="garage" ${police.pursuit ? 'disabled' : ''}>Garage<small>${police.pursuit ? 'Lose the police first' : ''}</small></button><button class="kd-btn" data-a="menu">Main menu</button></div></div>`;
+      <button class="kd-btn primary" data-a="resume">Resume</button><button class="kd-btn" data-a="garage" ${police.pursuit ? 'disabled' : ''}>Garage<small>${police.pursuit ? 'Lose the police first' : ''}</small></button><button class="kd-btn" data-a="photo">Photo mode<small>Stop time and take a picture.</small></button><button class="kd-btn" data-a="menu">Main menu</button></div></div>`;
     on(menus, 'resume', play);
+    on(menus, 'photo', () => (play(), photoMode(true)));
     on(menus, 'garage', showGarage);
-    on(menus, 'menu', () => (race?.end(), (race = null), hud.race(null), jobs.setEnabled(false), showMain()));
+    on(menus, 'menu', () => (race?.end(), (race = null), hud.race(null), jobs.setEnabled(false), tactics.clear(), cityEvents?.stop(), story?.clearMarker(), showMain()));
   }
 
   // Keys ----------------------------------------------------------------------------------------
   controls.onKey((code) => {
+    if (state === 'photo') {
+      if (code === 'Escape' || code === 'KeyF' || code === 'KeyP') photoMode(false);
+      if (code === 'KeyH' && photo.panel) photo.panel.hidden = !photo.panel.hidden;
+      return;
+    }
+    if (code === 'KeyF' && state === 'play') return photoMode(true);
     if (code === 'Escape' || code === 'KeyP') return state === 'play' ? pause() : state === 'menu' && menus.innerHTML.includes('Paused') ? play() : null;
     if (state !== 'play') return;
     if (code === 'KeyC') cam.cycle();
@@ -359,6 +397,7 @@ export async function createDriveGame(opts = {}) {
     }
     if (code === 'Digit4' && profile.useGadget('repair')) {
       player.health = 1;
+      player.flat = 0;
       player.model.repair?.();
       hud.toast('Car repaired');
     }
@@ -368,6 +407,8 @@ export async function createDriveGame(opts = {}) {
   const clock = new THREE.Clock();
   let acc = 0;
   function frame() {
+    // The next frame first: one bad frame (an error) must never freeze the whole game.
+    requestAnimationFrame(frame);
     const dt = Math.min(0.05, clock.getDelta());
     time += dt;
     if (state === 'play') {
@@ -381,7 +422,7 @@ export async function createDriveGame(opts = {}) {
       while (acc >= 1 / 60) {
         acc -= 1 / 60;
         player.update(1 / 60, time);
-        traffic.update(1 / 60, player, police.cops);
+        traffic.update(1 / 60, player, tactics.blocks.length ? [...police.cops, ...tactics.obstacles()] : police.cops);
         if (time > empUntil) police.update(1 / 60, player, time);
         else
           for (const c of police.cops) {
@@ -389,6 +430,7 @@ export async function createDriveGame(opts = {}) {
             c.input = { throttle: 0, brake: 1, steer: 0, handbrake: false, nitro: false };
             c.update(1 / 60, time);
           }
+        tactics.update(1 / 60, player, time);
         if (race && !(race.countdown > 0)) race.update(1 / 60, player, time);
         else if (!race) jobs.update(1 / 60, player, time);
         physics.step(events);
@@ -397,40 +439,137 @@ export async function createDriveGame(opts = {}) {
       // Drift cash: a long, fast slide pays.
       if (player.slip > 0.3 && Math.abs(player.speed) > 12) driftCash += player.slip * Math.abs(player.speed) * dt * 6;
       else if (driftCash > 0) {
-        if (driftCash > 60) api.addMoney(Math.round(driftCash), 'drift');
+        if (driftCash > 60) {
+          api.addMoney(Math.round(driftCash), 'drift');
+          api.emit({ type: 'drift', cash: Math.round(driftCash) });
+        }
         driftCash = 0;
       }
       fx.skid(player);
       fx.nitro(player, player.boosting);
       fx.spray(player, city.wet);
       fx.smoke(player);
+      // Burst tyres: much less grip and speed until repaired or 20 s have passed; the rims spark.
+      if (player.flat > 0 && !player.flatOn) {
+        player.flatOn = true;
+        const s = profile.spec(profile.car(undefined, catalog).id, catalog);
+        player.applySpec({ grip: Math.max(1.5, s.grip * 0.45), topSpeed: Math.max(31, s.topSpeed * 0.55) });
+      } else if (player.flatOn && !(player.flat > 0)) {
+        player.flatOn = false;
+        player.applySpec(profile.spec(profile.car(undefined, catalog).id, catalog));
+        hud.toast('Tyres fixed');
+      }
+      if (player.flatOn && Math.abs(player.speed) > 8 && Math.random() < 0.3) fx.spark(player.model.wheels[2 + Math.floor(Math.random() * 2)].getWorldPosition(new THREE.Vector3()).setY(0.1), 4);
+      story?.update(dt, player);
+      cityEvents?.update(dt, player, !race && !police.pursuit);
       handleEvents();
       if (player.health <= 0) wrecked();
     }
     city.update(time);
+    if (state === 'photo') photoCamera(dt);
     // Speed blur from about 60 mph, stronger with nitro.
     world.setSpeedBlur?.(state === 'play' ? Math.max(0, (Math.abs(player.speed) - 27) / 40) * (player.boosting ? 1.4 : 0.8) : 0);
     if (people.count) {
       const movers = [{ position: player.position, velocity: player.body.linvel() }, ...police.cops.map((c) => ({ position: c.position, velocity: c.body.linvel() })), ...traffic.cars.map((c) => ({ position: c.model.group.position, velocity: { x: Math.sin(c.heading ?? 0) * (c.v ?? 0), z: Math.cos(c.heading ?? 0) * (c.v ?? 0) } }))];
       people.update(dt, movers, player.position);
     }
-    cam.update(dt, player);
+    if (state !== 'photo') cam.update(dt, player);
     world.follow(player.position);
     fx.update(dt);
     const near = police.pursuit ? Math.min(...police.cops.map((c) => c.position.distanceTo(player.position)), Infinity) : Infinity;
     audio.update({ speed: player.speed, throttle: player.input.throttle, topSpeed: player.spec.topSpeed, slip: player.slip, siren: near, boost: player.boosting });
     hud.set({ speed: Math.abs(player.speed), topSpeed: player.spec.topSpeed, nitro: player.nitro, health: player.health, heat: Math.floor(police.heat), pursuit: police.pursuit, money: profile.money, boost: player.boosting });
-    hud.map(player, [...jobs.marks(), ...police.cops.map((c) => ({ ...xz(c), color: police.pursuit ? '#ff3030' : '#3a6cff' })), ...(race ? race.rivals.map((r) => ({ ...xz(r), color: '#ffffff', r: 5 })) : []), ...(race && race.gates[race.next] ? [{ x: race.gates[race.next].x, z: race.gates[race.next].z, color: '#ffb000', r: 10 }] : [])]);
+    hud.map(player, [...jobs.marks(), ...(story?.marks() ?? []), ...(cityEvents?.marks() ?? []), ...tactics.marks(), ...police.cops.map((c) => ({ ...xz(c), color: police.pursuit ? '#ff3030' : '#3a6cff' })), ...(race ? race.rivals.map((r) => ({ ...xz(r), color: '#ffffff', r: 5 })) : []), ...(race && race.gates[race.next] ? [{ x: race.gates[race.next].x, z: race.gates[race.next].z, color: '#ffb000', r: 10 }] : [])]);
     if (race) hud.race(race.standings(player), race.next, race.gates.length);
-    const ride = state === 'play' ? jobs.status() : null;
+    const ride = state === 'play' ? (jobs.status() ?? cityEvents?.status() ?? story?.status() ?? null) : null;
     jobLine.hidden = !ride;
     if (ride) {
       jobLine.textContent = ride.text;
       jobLine.classList.toggle('late', ride.late);
     }
     world.render();
-    requestAnimationFrame(frame);
   }
+
+  // Photo mode ----------------------------------------------------------------------------------
+  // Time stops; the camera turns round the car (drag, wheel, arrow keys); the picture saves as a PNG.
+  const photo = { yaw: 0, pitch: 0.22, dist: 7.5, panel: null, drag: null };
+  function photoMode(on) {
+    if (on && state === 'play') {
+      state = 'photo';
+      hud.show(false);
+      jobLine.hidden = true;
+      photo.yaw = player.heading + Math.PI * 0.8;
+      photo.pitch = 0.22;
+      photo.dist = 7.5;
+      photo.panel = document.body.appendChild(document.createElement('div'));
+      photo.panel.className = 'kd-photo';
+      drawPhotoPanel();
+      api.emit({ type: 'photo_mode', on: true });
+    } else if (!on && state === 'photo') {
+      photo.panel?.remove();
+      photo.panel = null;
+      state = 'play';
+      hud.show(true);
+      cam.first = true;
+      api.emit({ type: 'photo_mode', on: false });
+    }
+  }
+  function drawPhotoPanel() {
+    const t = world.time.name;
+    photo.panel.innerHTML = `<b>PHOTO</b><span style="opacity:.7">drag to turn · wheel to zoom · H hides this</span>
+      ${['night', 'dusk', 'day'].map((x) => `<button class="kd-chip ${x === t ? 'on' : ''}" data-a="pt-${x}">${x}</button>`).join('')}
+      <button class="kd-chip ${fx.rain ? 'on' : ''}" data-a="prain">rain</button>
+      <button class="kd-chip on" data-a="psave">Save picture</button>
+      <button class="kd-chip" data-a="pback">Back to the road</button>`;
+    for (const x of ['night', 'dusk', 'day']) on(photo.panel, `pt-${x}`, () => (world.setTime(x), drawPhotoPanel()));
+    on(photo.panel, 'prain', () => (fx.setRain(!fx.rain, world.camera), city.setWet(!!fx.rain), drawPhotoPanel()));
+    on(photo.panel, 'psave', savePhoto);
+    on(photo.panel, 'pback', () => photoMode(false));
+  }
+  function savePhoto() {
+    world.render();
+    canvas.toBlob((b) => {
+      if (!b) return hud.toast('Could not save the picture.');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = `${(opts.title ?? 'drive').toLowerCase().replace(/\W+/g, '-')}-photo-${Date.now()}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+      api.emit({ type: 'photo', bytes: b.size });
+    }, 'image/png');
+  }
+  function photoCamera(dt) {
+    const k = controls.keys;
+    if (k.has('ArrowLeft') || k.has('KeyA')) photo.yaw += dt * 1.2;
+    if (k.has('ArrowRight') || k.has('KeyD')) photo.yaw -= dt * 1.2;
+    if (k.has('ArrowUp') || k.has('KeyW')) photo.pitch = Math.min(1.35, photo.pitch + dt * 0.8);
+    if (k.has('ArrowDown') || k.has('KeyS')) photo.pitch = Math.max(0.02, photo.pitch - dt * 0.8);
+    const c = player.position.add(new THREE.Vector3(0, 0.8, 0));
+    const cp = Math.cos(photo.pitch);
+    world.camera.position.set(c.x + Math.sin(photo.yaw) * cp * photo.dist, c.y + Math.sin(photo.pitch) * photo.dist, c.z + Math.cos(photo.yaw) * cp * photo.dist);
+    world.camera.fov += (50 - world.camera.fov) * Math.min(1, dt * 4);
+    world.camera.updateProjectionMatrix();
+    world.camera.lookAt(c);
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    if (state === 'photo') photo.drag = { x: e.clientX, y: e.clientY };
+  });
+  addEventListener('pointerup', () => (photo.drag = null));
+  addEventListener('pointermove', (e) => {
+    if (state !== 'photo' || !photo.drag) return;
+    photo.yaw -= (e.clientX - photo.drag.x) * 0.006;
+    photo.pitch = Math.max(0.02, Math.min(1.35, photo.pitch + (e.clientY - photo.drag.y) * 0.004));
+    photo.drag = { x: e.clientX, y: e.clientY };
+  });
+  canvas.addEventListener(
+    'wheel',
+    (e) => {
+      if (state !== 'photo') return;
+      e.preventDefault();
+      photo.dist = Math.max(3, Math.min(30, photo.dist * (1 + e.deltaY * 0.001)));
+    },
+    { passive: false },
+  );
 
   function crash(e) {
     const h1 = e.collider1();
@@ -457,7 +596,7 @@ export async function createDriveGame(opts = {}) {
       cam.shake(Math.min(1, dmg * 6));
       fx.spark(player.position.add(new THREE.Vector3(0, 0.6, 0)), 30);
     }
-    const cop = police.isCop(other);
+    const cop = police.isCop(other) || tactics.isBlock(other);
     if (cop) police.addHeat(1, 'hit a police car');
     const car = traffic.carOf(other);
     if (car) {
@@ -468,6 +607,43 @@ export async function createDriveGame(opts = {}) {
   }
 
   function handleEvents() {
+    for (const e of tactics.events.splice(0)) {
+      if (e.type === 'roadblock') hud.toast('Roadblock ahead! Find the gap or take another street.', 3200);
+      if (e.type === 'spike_strip') hud.toast('Spike strip ahead!', 2600);
+      if (e.type === 'spikes') {
+        hud.big('TYRES BURST', 'Repair (4) or limp on: 20 seconds', 3000);
+        audio.crash(0.4);
+      }
+      if (e.type === 'helicopter') hud.toast('Police helicopter overhead: outrun its searchlight', 3500);
+      api.emit(e);
+    }
+    for (const e of story?.events.splice(0) ?? []) {
+      if (e.type === 'mission') hud.big(`MISSION ${e.number}/${e.of}`, `${esc(e.title)}: ${esc(e.brief)} · $${e.reward.toLocaleString('en-US')}`, 4200);
+      if (e.type === 'mission_done') {
+        hud.big(e.last ? 'STORY COMPLETE' : 'MISSION COMPLETE', `${esc(e.title)} · +$${e.reward.toLocaleString('en-US')}`, 3500);
+        api.addMoney(e.reward);
+        audio.blip(1320, 260);
+        if (!e.last)
+          setTimeout(() => {
+            if (state === 'play' && story && !story.marker && !story.finished) story.begin(player);
+          }, 4000);
+      }
+      if (e.type === 'mission_failed') hud.toast(`${e.title}: out of time, try again`);
+      api.emit(e);
+    }
+    for (const e of cityEvents?.events.splice(0) ?? []) {
+      if (e.type === 'city_event') {
+        hud.toast(`${e.title}: ${e.brief}`, 4200);
+        audio.blip(880, 160);
+      }
+      if (e.type === 'event_done') {
+        hud.big(e.title.toUpperCase(), `+$${e.reward.toLocaleString('en-US')} · ${esc(e.why)}`, 3200);
+        api.addMoney(e.reward);
+        audio.blip(1320, 220);
+      }
+      if (e.type === 'event_failed') hud.toast(`${e.title}: ${e.why}`);
+      api.emit(e);
+    }
     for (const e of police.events.splice(0)) {
       if (e.type === 'heat') hud.toast(e.heat >= 3 ? `Heat level ${e.heat}: more units are coming` : `Police pursuit · heat ${e.heat}`);
       if (e.type === 'escaped') {
@@ -483,6 +659,8 @@ export async function createDriveGame(opts = {}) {
         profile.add(-fine);
         profile.data.stats.busted++;
         profile.save();
+        tactics.clear();
+        player.flat = 0;
         race?.end();
         race = null;
         hud.race(null);
@@ -530,6 +708,7 @@ export async function createDriveGame(opts = {}) {
     hud.big('WRECKED', `Repairs $${cost.toLocaleString('en-US')}`);
     profile.add(-cost);
     player.health = 1;
+    player.flat = 0;
     player.model.repair?.();
     const r = city.roadAt(player.body.translation().x, player.body.translation().z);
     player.recover(r ?? city.spawn);

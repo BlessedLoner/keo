@@ -108,12 +108,17 @@ export class Traffic {
       while (c.t >= 1) {
         const at = c.edge.a === c.from ? c.edge.b : c.edge.a;
         const next = at.edges.filter((e) => e !== c.edge && e.road.kind !== 'service');
-        const e = next.length ? pick(next) : at.edges.includes(c.edge) ? c.edge : pick(at.edges);
+        const e = next.length ? pick(next) : at.edges.includes(c.edge) ? c.edge : at.edges.length ? pick(at.edges) : null;
+        if (!e) {
+          // A dead end (the far end of a one-way street, with no road on): turn round.
+          c.from = at;
+          c.t = 0;
+          break;
+        }
         c.t = (c.t - 1) * (c.edge.len / Math.max(1, e.len));
         c.edge = e;
         c.from = at;
         c.lane = Math.min(e.road.width / 4, 2.6);
-        if (!e) break;
       }
       const p = lanePoint(c.edge, c.from, Math.min(1, c.t), c.lane);
       // Turn smoothly into the new direction.

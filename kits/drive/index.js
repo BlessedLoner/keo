@@ -11,4 +11,6 @@ export { Hud } from './hud.js';
 export { GameAudio } from './audio.js';
 export { Effects } from './effects.js';
 export { People } from './people.js';
+export { PoliceTactics } from './heat.js';
+export { CityEvents, STORY, Story } from './story.js';
 export { Profile, CARS, UPGRADES, PAINTS, GADGETS } from './garage.js';

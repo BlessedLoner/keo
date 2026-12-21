@@ -17,16 +17,18 @@ Read this page only. Do not read the kit's other files: everything you can use i
     cars: [ … ],                          // see "Cars"; leave out for the 5 built-in cars
     races: [{ name: 'Downtown Sprint', length: 1200, rivals: 3, difficulty: 1, reward: 4000 }],
     jobs: { offers: 4, baseFare: 350, perKm: 1500, tip: 0.35 },   // passengers; false turns them off
+    story: true, cityEvents: true,        // missions (or your own list) and timed challenges; false = none
     onReady(game) {}, onEvent(e, game) {},
   }));
 </script>
 ```
 
-The kit draws everything itself: loading screen, main menu (Drive, Street races, Travel, Garage,
-Settings), HUD with speedometer and minimap, pause, the "© OpenStreetMap contributors" credit,
+The kit draws everything itself: loading screen, menus (Drive, Story, Street races, Travel,
+Garage, Settings), HUD with speedometer and minimap, pause, photo mode, the "© OpenStreetMap contributors" credit,
 keyboard, gamepad and touch controls, sound, and saving in the browser. The city comes with shop
 fronts, street trees, parked cars, zebra crossings, working traffic lights (traffic stops at red)
-and people; crashes dent the car and a wrecked engine smokes. Do not rebuild those.
+and people; crashes dent the car. Pursuits bring spike strips (heat 2), roadblocks (3) and a
+helicopter (4). Do not rebuild those.
 Your page needs only an empty body, the fonts stylesheet and the script above.
 
 Keep `window.game`: it is how the game is tested. Prove it drives with build__check and
@@ -56,11 +58,9 @@ Spec units — use these numbers, not 0–1 ratings:
 
 Make the brand and car names up (real brands need a licence).
 
-**Realistic (AI-made) models fit themselves.** A `.glb` from build__model can come at any size, facing
-any way, with its wheels moulded into the body. The kit turns it nose-forward, scales it to a real
-length for its `style` (or `length` in metres), sets it on its tyres, measures its wheels and axles
-so the physics wheels sit exactly on them, cuts its own wheels out so they turn and steer, and adds
-head and tail lights; crashes dent it. Check the fit while playing: build__check with
+**AI-made models fit themselves:** any size or facing, wheels moulded in. The kit turns it
+nose-forward, scales it for its `style` (or `length` in metres), puts the physics wheels on its own
+axles, cuts its wheels out so they turn, and adds lights. Check the fit while playing: build__check with
 `{do:"measure",expression:"JSON.stringify(window.game.player.model.fit)"}` gives
 `{ facing, wheels: 'own' | 'kit …', radius, track, axles, length, width, height }`. If the car drives
 backwards-looking, add `front: '-z'` to that car (or `turn: Math.PI`); if `wheels` is not `'own'`,
@@ -93,10 +93,25 @@ go, and the fare (by road distance) plus a tip for a quick ride is paid on arriv
 (`{ name, fare, tip, late, total }`), `job_failed`. For a delivery game, change the words in your
 own onEvent messages and pass `jobs: { names: ['Pizza order', 'Parcel'] }`.
 
+## Story, city events, police tactics, photo mode
+
+**Story** (menu button): missions one at a time with rewards, saved. Your own list:
+`story: [{ id, title, brief, goal, reward, time? }]`, goal one of `{ reach: metres }` · `{ mph }` ·
+`{ event: 'dropoff', count }` · `{ event: 'finish', place }` · `{ event: 'escaped', heat }` ·
+`{ event: 'drift', cash }`. `game.story` — `.current`, `.step`, `.begin(game.player)`, `.reset()`.
+
+**City events:** in free roam every 70–110 s a checkpoint rush, speed trap or drift challenge.
+`cityEvents: { every: [70, 110], kinds: ['rush', 'trap', 'drift'] }`; `game.cityEvents.start(game.player, 'rush')`.
+
+**Tactics:** spike strips burst the tyres for 20 s (repair: gadget 4); roadblocks are police cars
+across the road with a gap; the helicopter's searchlight stops the police losing the car.
+
+**Photo mode:** F or the pause menu; "Save picture" downloads a PNG.
+
 ## The game object
 
 - `game.player` — the car: `.speed` (m/s), `.mph`, `.health` 0–1, `.nitro` 0–1, `.position`, `.heading`, `.recover({ x, z, heading })`
-- `game.profile` — `.money`, `.add(n)`, `.spend(n)`, `.data.stats` ({ races, wins, escapes, busted, rides, trips }), `.data` is saved with `.save()` (put your own story progress in `game.profile.data.story`)
+- `game.profile` — `.money`, `.add(n)`, `.spend(n)`, `.data.stats` ({ races, wins, escapes, busted, rides, trips }), `.data` is saved with `.save()`
 - `game.addMoney(n, 'why')`, `game.message('BIG TEXT', 'small text', ms)`, `game.toast('text')`
 - `game.startRace({ name, length, rivals, difficulty, reward })`, `game.openGarage()`, `game.setTime('day')`
 - `game.police` — `.addHeat(1, 'why')`, `.heat`, `.pursuit`, `.reset()`
@@ -107,24 +122,24 @@ own onEvent messages and pass `jobs: { names: ['Pizza order', 'Parcel'] }`.
 - `game.player.model` — `.setPaint(color)`, `.dent(point, 0–1)`, `.repair()`, `.setDamage(health)` (crashes dent it by themselves)
 - `game.world` — `.scene`, `.camera` (three.js: add your own objects to the scene), `.quality` ('high' | 'medium' | 'low';
   with no `quality` option it steps down by itself when the frame rate stays low)
-- `game.state` — 'menu' | 'play'
+- `game.state` — 'menu' | 'play' | 'photo'
 
 ## Events (onEvent)
 
 `crash` { force, cop, traffic } · `heat` { heat } · `busted` · `escaped` { bounty } · `checkpoint`
 · `finish` { place, reward } · `wrecked` · `pickup` · `dropoff` · `job_failed` · `travel` { from, to }
+· `drift` · `mission` / `mission_done` / `mission_failed` · `city_event` / `event_done` /
+`event_failed` · `spikes` · `roadblock` · `helicopter` · `photo`
 
-Missions and story: your own js file with a list of steps, advanced from onEvent (for example
-"win a race", "escape heat 3", "drive 5 passengers", "travel to Tokyo"), saved in
-`game.profile.data.story`, shown with `game.message`.
+Other missions ("travel to Tokyo"): advance them in onEvent, saved in your own `game.profile.data` key.
 
 ## Controls (already built in)
 
 W/S or ↑/↓ drive · A/D steer · Space drift · Shift nitro · C camera · R back on the road ·
-1 shield · 2 EMP · 3 nitro refill · 4 repair · P pause · gamepad and touch buttons.
+1 shield · 2 EMP · 3 nitro refill · 4 repair · F photo mode · P pause · gamepad and touch buttons.
 
 ## Pieces for a different kind of driving game
 
 `createWorld, buildCity, createCarModel, loadCarModel, Vehicle, normalSpec, ChaseCamera, Controls,
-Traffic, Police, Race, Jobs, createPerson, People, Hud, GameAudio, Effects, Profile` — all from
+Traffic, Police, PoliceTactics, Race, Jobs, Story, CityEvents, STORY, createPerson, People, Hud, GameAudio, Effects, Profile` — all from
 `/lib/drive/index.js`. Prefer `createDriveGame` and build on the game object.
