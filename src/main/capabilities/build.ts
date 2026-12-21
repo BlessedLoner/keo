@@ -798,7 +798,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     id: 'build.model',
     title: 'Make a realistic 3D model for a game',
     description:
-      'Make a realistic 3D model (a textured .glb) from a description, for a game: a car, a vehicle, a prop. Keo makes a studio picture of it with AI, then turns the picture into a 3D model (takes a few minutes). Describe it like a car photographer would: body style, era, colour and finish, details (e.g. "a low two-door supercar, sharp LED headlights, matte black with carbon details, big rear wing"); never a real brand or logo. Use the file as a car\'s model in the drive kit (cars: [{ …, model: "/assets/cars/name.glb" }]) or with loadCarModel. It costs Studio credits and the user approves each one.',
+      'Make a realistic 3D model (a textured .glb) from a description, for a game: a car, a vehicle, a prop. Keo makes a studio picture of it with AI, then turns the picture into a 3D model (takes a few minutes). Describe it like a car photographer would: body style, era, colour and finish, details (e.g. "a low two-door supercar, sharp LED headlights, matte black with carbon details, big rear wing"); never a real brand or logo. Use the file as a car\'s model in the drive kit (cars: [{ …, model: "/assets/cars/name.glb" }]) or with loadCarModel: the kit fits it by itself (turns it nose-forward, real size for its style, finds and cuts out its wheels so they turn, puts the physics wheels on its axles, adds lights). A car is described whole, side-on or three-quarter, all four wheels showing. Garage paint cannot recolour it, so put the colour in the description. It costs Studio credits and the user approves each one.',
     input: z
       .object({
         build: BuildId,
@@ -832,7 +832,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
         throw fail('model_failed', e instanceof Error ? e.message : String(e));
       }
       const rel = run(() => d.projects.writeBinary(i.build, i.path, glb));
-      return { path: rel, kb: Math.round(glb.length / 1024), use: `cars: [{ id, name, style, price, spec, model: "/${rel}" }] in createDriveGame, or await loadCarModel("/${rel}")` };
+      return { path: rel, kb: Math.round(glb.length / 1024), use: `cars: [{ id, name, style, price, spec, model: "/${rel}" }] in createDriveGame, or await loadCarModel("/${rel}"). The kit fits it itself; then prove the fit with build__check: click Drive, hold KeyW, measure "JSON.stringify(window.game.player.model.fit)" (wheels should be 'own', facing 'nose' or 'cabin') and look at a screenshot. Wrong way round: add front: '-z' to that car.` };
     },
   });
 

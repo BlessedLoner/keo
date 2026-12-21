@@ -479,71 +479,421 @@ export function createCarModel(opts = {}) {
 
 const loader = new GLTFLoader();
 
+/** Real lengths by class (metres): an AI model comes at any scale. */
+const LENGTHS = { super: 4.6, sports: 4.5, muscle: 4.85, suv: 4.8, police: 4.9 };
+
 /**
- * A car from a 3D model file (.glb), scaled to a real car's length and set on the ground, facing
- * forward (+z). The kit's own wheels go on unless the model has its own (opts.ownWheels).
- * opts: { length (m, default 4.6), turn (radians, if the model faces another way), style, wheelRadius }
+ * A car from a 3D model file (.glb), for example one Keo made with AI from a picture: fitted by
+ * fitCarModel so it faces forward, is a real car's size, sits on its own wheels and drives.
  */
 export async function loadCarModel(url, opts = {}) {
   const gltf = await loader.loadAsync(url);
-  const model = gltf.scene;
-  model.rotation.y = opts.turn ?? 0;
-  model.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(model);
-  const size = box.getSize(new THREE.Vector3());
-  // The longer side of the model is its length.
-  if (size.x > size.z && opts.turn === undefined) {
-    model.rotation.y = Math.PI / 2;
-    model.updateMatrixWorld(true);
-    box.setFromObject(model);
-    box.getSize(size);
+  return fitCarModel(gltf.scene, opts);
+}
+
+/**
+ * Fits any car model to the kit, so an AI-made car drives like the built-in ones:
+ *  1. turns it so its length runs along z and its nose points forward (+z): the nose is the lower
+ *     end of the car, the cabin sits towards the back;
+ *  2. scales it to a real length for its class and sets its tyres on the ground;
+ *  3. finds its wheels (the four patches that touch the ground), measures their size, track and
+ *     axles, and centres the car between its axles so the physics wheels sit exactly on them;
+ *  4. cuts its own wheels out of the body so they turn and steer (or adds the kit's wheels when
+ *     the model has none it can find);
+ *  5. adds head and tail lights, and lets crashes dent the body.
+ * opts: { style, length (m), turn (radians: skips the facing guess), front: '+z' | '-z' (the model's
+ * nose after turning), wheelRadius (m), ownWheels: true | false (default: cut its own when found) }
+ * The result has `fit`: what was found ({ facing, wheels: 'own' | 'kit', axles, radius, … }).
+ */
+export function fitCarModel(scene, opts = {}) {
+  scene.updateMatrixWorld(true);
+  // Everything baked into one space, so the measurements below are simple.
+  const parts = [];
+  scene.traverse((o) => {
+    if (!o.isMesh || !o.geometry?.attributes?.position) return;
+    let g = o.geometry.clone();
+    g.applyMatrix4(o.matrixWorld);
+    if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]);
+    for (const k of Object.keys(g.morphAttributes ?? {})) delete g.morphAttributes[k];
+    parts.push({ g, material: o.material });
+  });
+  if (!parts.length) throw new Error('The car model has no meshes.');
+  const each = (fn) => {
+    for (const { g } of parts) {
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) fn(p.getX(i), p.getY(i), p.getZ(i), i, p);
+    }
+  };
+  const transform = (m) => {
+    for (const { g } of parts) g.applyMatrix4(m);
+  };
+  const bounds = () => {
+    const b = new THREE.Box3();
+    for (const { g } of parts) {
+      g.computeBoundingBox();
+      b.union(g.boundingBox);
+    }
+    return b;
+  };
+
+  // 1. Length along z.
+  let b = bounds();
+  let size = b.getSize(new THREE.Vector3());
+  let facing = 'given';
+  if (opts.turn !== undefined) transform(new THREE.Matrix4().makeRotationY(opts.turn));
+  else if (size.x > size.z) transform(new THREE.Matrix4().makeRotationY(Math.PI / 2));
+
+  // 2. Real size, on the ground, centred.
+  b = bounds();
+  size = b.getSize(new THREE.Vector3());
+  const length = opts.length ?? LENGTHS[opts.style] ?? 4.6;
+  const s = length / Math.max(size.z, 1e-6);
+  const c = b.getCenter(new THREE.Vector3());
+  transform(new THREE.Matrix4().makeScale(s, s, s).multiply(new THREE.Matrix4().makeTranslation(-c.x, -b.min.y, -c.z)));
+  b = bounds();
+  size = b.getSize(new THREE.Vector3());
+  const H = size.y;
+
+  // Nose forward: the nose is lower than the tail; when that is too close to call, the cabin
+  // (the highest part) sits behind the middle.
+  if (opts.turn === undefined) {
+    if (opts.front) facing = 'given';
+    let front = opts.front === '-z' ? -1 : opts.front === '+z' ? 1 : 0;
+    if (!front) {
+      const end = size.z * 0.12;
+      let topPlus = 0;
+      let topMinus = 0;
+      let roofZ = 0;
+      let roofN = 0;
+      each((x, y, z) => {
+        if (z > b.max.z - end) topPlus = Math.max(topPlus, y);
+        if (z < b.min.z + end) topMinus = Math.max(topMinus, y);
+        if (y > H * 0.85) {
+          roofZ += z;
+          roofN++;
+        }
+      });
+      const roof = roofN ? roofZ / roofN : 0;
+      if (Math.abs(topPlus - topMinus) > H * 0.04) {
+        front = topPlus < topMinus ? 1 : -1;
+        facing = 'nose';
+      } else {
+        front = roof <= 0 ? 1 : -1;
+        facing = 'cabin';
+      }
+    }
+    if (front < 0) {
+      transform(new THREE.Matrix4().makeRotationY(Math.PI));
+      b = bounds();
+    }
   }
-  const scale = (opts.length ?? 4.6) / Math.max(size.z, 0.01);
-  model.scale.setScalar(scale);
-  model.updateMatrixWorld(true);
-  box.setFromObject(model);
-  const c = box.getCenter(new THREE.Vector3());
-  model.position.sub(new THREE.Vector3(c.x, box.min.y, c.z));
-  model.traverse((o) => {
-    if (o.isMesh) {
-      o.castShadow = true;
-      o.receiveShadow = true;
-      if (o.material) o.material.envMapIntensity = 1.3;
+
+  // 3. Wheels: what touches the ground. Four patches: left/right, front/back (the biggest gap in z).
+  const low = [];
+  const reach = Math.max(0.04, H * 0.06);
+  each((x, y, z) => {
+    if (y < b.min.y + reach && Math.abs(x) > size.x * 0.12) low.push([x, y, z]);
+  });
+  let fit = null;
+  if (low.length >= 16) {
+    const zs = low.map((p) => p[2]).sort((a, bb) => a - bb);
+    let gap = 0;
+    let split = 0;
+    for (let i = 1; i < zs.length; i++)
+      if (zs[i] - zs[i - 1] > gap) {
+        gap = zs[i] - zs[i - 1];
+        split = (zs[i] + zs[i - 1]) / 2;
+      }
+    const groups = { fl: [], fr: [], rl: [], rr: [] };
+    for (const p of low) groups[(p[2] > split ? 'f' : 'r') + (p[0] < 0 ? 'l' : 'r')].push(p);
+    const enough = Object.values(groups).every((g) => g.length >= 3);
+    if (gap > size.z * 0.2 && enough) {
+      const mean = (g, k) => g.reduce((a, p) => a + p[k], 0) / g.length;
+      const frontZ = (mean(groups.fl, 2) + mean(groups.fr, 2)) / 2;
+      const rearZ = (mean(groups.rl, 2) + mean(groups.rr, 2)) / 2;
+      const track = (-mean(groups.fl, 0) + mean(groups.fr, 0) - mean(groups.rl, 0) + mean(groups.rr, 0)) / 4;
+      // Radius from each contact patch: a circle cut at height h is √(2rh − h²) wide each side,
+      // so r = (half² + h²) / 2h. The middle two of the four, so one odd patch does not spoil it.
+      const radii = [];
+      for (const [g, az] of [
+        [groups.fl, frontZ],
+        [groups.fr, frontZ],
+        [groups.rl, rearZ],
+        [groups.rr, rearZ],
+      ]) {
+        const half = Math.max(...g.map((p) => Math.abs(p[2] - az)));
+        const hgt = Math.max(1e-3, Math.max(...g.map((p) => p[1])) - b.min.y);
+        radii.push((half * half + hgt * hgt) / (2 * hgt));
+      }
+      radii.sort((a, bb) => a - bb);
+      const r = (radii[1] + radii[2]) / 2;
+      // Tyres touch the ground in short, round patches; a flat floor or a skirt does not.
+      const compact = Object.values(groups).every((g) => Math.max(...g.map((p) => p[2])) - Math.min(...g.map((p) => p[2])) < 0.9);
+      if (compact && r > 0.22 && r < 0.6) {
+        // Refine on the tyre itself: at axle height the tyre is the outermost part of the wheel, with
+        // the empty wheel arch around it. Its front and back edges there give the radius and the axle
+        // (the patch alone reads small on coarse meshes). Repeated, as the axle height is the radius.
+        const band = (side, az) => {
+          const pts = [];
+          each((x, y, z) => {
+            if (Math.sign(x) === side && Math.abs(Math.abs(x) - track) < 0.16 && Math.abs(z - az) < r * 1.8) pts.push(y - b.min.y, z);
+          });
+          return pts;
+        };
+        const edges = (pts, az, R) => {
+          // Points at the axle's height, by distance from the axle on each side; stop at the arch gap.
+          const out = [];
+          for (const dir of [1, -1]) {
+            const ds = [];
+            for (let i = 0; i < pts.length; i += 2) if (Math.abs(pts[i] - R) < 0.035 && (pts[i + 1] - az) * dir > 0) ds.push((pts[i + 1] - az) * dir);
+            ds.sort((a, bb) => a - bb);
+            let last = 0;
+            for (const d of ds) {
+              if (d - last > 0.045 && last > R * 0.6) break;
+              last = d;
+            }
+            out.push(last);
+          }
+          return out; // [ahead, behind]
+        };
+        const wheelsAt = [
+          [-1, frontZ],
+          [1, frontZ],
+          [-1, rearZ],
+          [1, rearZ],
+        ].map(([side, az]) => ({ side, az, pts: band(side, az) }));
+        let R = r;
+        const axle = [frontZ, rearZ];
+        for (let pass = 0; pass < 3; pass++) {
+          const radii2 = [];
+          const centres = [[], []];
+          wheelsAt.forEach((w, k) => {
+            const [ahead, behind] = edges(w.pts, axle[k < 2 ? 0 : 1], R);
+            if (ahead > R * 0.6 && behind > R * 0.6 && ahead < R * 1.5 && behind < R * 1.5) {
+              radii2.push((ahead + behind) / 2);
+              centres[k < 2 ? 0 : 1].push(axle[k < 2 ? 0 : 1] + (ahead - behind) / 2);
+            }
+          });
+          if (radii2.length < 2) break;
+          radii2.sort((a, bb) => a - bb);
+          R = radii2[Math.floor(radii2.length / 2)];
+          for (const k of [0, 1]) if (centres[k].length) axle[k] = centres[k].reduce((a, v) => a + v, 0) / centres[k].length;
+        }
+        if (!(R > 0.22 && R < 0.6)) R = r;
+        fit = { frontZ: axle[0], rearZ: axle[1], track: Math.max(0.55, Math.min(1.1, track)), r: opts.wheelRadius ?? R };
+      }
+    }
+  }
+  const found = !!fit;
+  if (!fit) {
+    const r = opts.wheelRadius ?? Math.max(0.3, Math.min(0.45, H * 0.27));
+    fit = { frontZ: size.z * 0.31, rearZ: -size.z * 0.31, track: size.x / 2 - 0.18, r };
+  }
+  // Centre the car between its axles: the physics puts its wheels at ±wheelBase.
+  const mid = (fit.frontZ + fit.rearZ) / 2;
+  if (Math.abs(mid) > 1e-4) transform(new THREE.Matrix4().makeTranslation(0, 0, -mid));
+  const wb = (fit.frontZ - fit.rearZ) / 2;
+  const { r, track } = fit;
+  b = bounds();
+  size = b.getSize(new THREE.Vector3());
+
+  // 4. Cut the model's own wheels out: every triangle wholly inside a wheel's circle, on its side.
+  const centres = [
+    [-track, wb],
+    [track, wb],
+    [-track, -wb],
+    [track, -wb],
+  ];
+  const wheelTris = centres.map(() => []); // per wheel: [partIndex, a, b, c]
+  const keep = parts.map(() => []);
+  const cut = opts.ownWheels !== false && found;
+  parts.forEach(({ g, material }, pi) => {
+    const idx = g.index.array;
+    const p = g.attributes.position;
+    const which = (i) => {
+      const x = p.getX(i);
+      const y = p.getY(i);
+      const z = p.getZ(i);
+      for (let w = 0; w < 4; w++) {
+        const [cx, cz] = centres[w];
+        if (Math.sign(x) !== Math.sign(cx) || Math.abs(x) < Math.abs(cx) - 0.22 || Math.abs(x) > Math.abs(cx) + 0.22) continue;
+        if (Math.hypot(y - r, z - cz) <= r * 1.02) return w;
+      }
+      return -1;
+    };
+    const many = Array.isArray(material);
+    for (let t = 0; t < idx.length; t += 3) {
+      const w = cut && !many ? which(idx[t]) : -1;
+      if (w >= 0 && which(idx[t + 1]) === w && which(idx[t + 2]) === w) wheelTris[w].push([pi, idx[t], idx[t + 1], idx[t + 2]]);
+      else keep[pi].push(idx[t], idx[t + 1], idx[t + 2]);
     }
   });
-  const base = createCarModel({ style: opts.style ?? 'sports' });
+  const own = cut && wheelTris.every((list) => list.length >= 24);
+  if (!own)
+    // Not a clean cut: leave the model whole.
+    parts.forEach(({ g }, pi) => {
+      keep[pi] = [...g.index.array];
+    });
+
   const group = new THREE.Group();
-  group.add(model);
-  const sized = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
-  const r = opts.wheelRadius ?? Math.max(0.3, Math.min(0.45, sized.y * 0.27));
-  const wb = sized.z * 0.31;
-  const track = sized.x / 2 - 0.18;
-  const wheels = [];
-  for (const [z, s] of [
-    [wb, -1],
-    [wb, 1],
-    [-wb, -1],
-    [-wb, 1],
-  ]) {
+  const body = new THREE.Group();
+  group.add(body);
+  const bodyGeos = [];
+  parts.forEach(({ g, material }, pi) => {
+    g.setIndex(keep[pi]);
+    g.computeBoundingSphere();
+    const mesh = new THREE.Mesh(g, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    for (const m of [material].flat()) if (m && 'envMapIntensity' in m) m.envMapIntensity = 1.3;
+    body.add(mesh);
+    bodyGeos.push(g);
+  });
+
+  // The wheels: the model's own (each in its own piece that spins), or the kit's.
+  const base = own || opts.ownWheels === true ? null : createCarModel({ style: opts.style ?? 'sports' });
+  const wheels = centres.map(([x, z], w) => {
     const holder = new THREE.Group();
-    holder.position.set(s * track, r, z);
-    if (!opts.ownWheels) {
-      const w = base.wheels[0].userData.spin.clone();
-      if (s < 0) w.rotation.y = Math.PI;
-      holder.add(w);
-      holder.userData.spin = w;
+    holder.position.set(x, r, z);
+    holder.userData.side = Math.sign(x);
+    if (own) {
+      const list = wheelTris[w];
+      const { material } = parts[list[0][0]];
+      const geo = new THREE.BufferGeometry();
+      const src = parts[list[0][0]].g.attributes;
+      for (const [name, attr] of Object.entries(src)) {
+        const arr = new attr.array.constructor(list.length * 3 * attr.itemSize);
+        let o = 0;
+        for (const [pi, ...tri] of list) {
+          const a = parts[pi].g.attributes[name];
+          for (const i of tri) for (let k = 0; k < attr.itemSize; k++) arr[o++] = a.array[i * attr.itemSize + k];
+        }
+        geo.setAttribute(name, new THREE.BufferAttribute(arr, attr.itemSize, attr.normalized));
+      }
+      geo.translate(-x, -r, -z);
+      const spin = new THREE.Mesh(geo, material);
+      spin.castShadow = true;
+      holder.add(spin);
+      holder.userData.spin = spin;
+    } else if (opts.ownWheels !== true) {
+      const wheelMesh = base.wheels[0].userData.spin.clone();
+      if (x < 0) wheelMesh.rotation.y = Math.PI;
+      holder.add(wheelMesh);
+      holder.userData.spin = wheelMesh;
     }
-    holder.userData.side = s;
     group.add(holder);
-    wheels.push(holder);
+    return holder;
+  });
+
+  // 5. Lights: glowing lamps on the nose and the tail, at the height of the front and back ends.
+  const lamp = (color) => new THREE.MeshBasicMaterial({ color, toneMapped: false });
+  const headMat = lamp('#ffffff');
+  const tailMat = lamp('#ff2a1f');
+  const endTop = (sign) => {
+    const end = sign > 0 ? b.max.z : -b.min.z;
+    let top = 0;
+    let far = 0;
+    for (const g of bodyGeos) {
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const z = p.getZ(i) * sign;
+        if (z > end - 0.25) {
+          top = Math.max(top, p.getY(i));
+          far = Math.max(far, z);
+        }
+      }
+    }
+    return { top, far };
+  };
+  const lamps = [];
+  for (const [sign, mat, w, h] of [
+    [1, headMat, 0.28, 0.08],
+    [-1, tailMat, 0.32, 0.07],
+  ]) {
+    const { top, far } = endTop(sign);
+    const y = Math.max(r * 1.4, top - (sign > 0 ? 0.12 : 0.1));
+    for (const side of [-1, 1]) {
+      // Pull the lamp back onto the body's surface at that spot.
+      let surf = -Infinity;
+      for (const g of bodyGeos) {
+        const p = g.attributes.position;
+        for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i) - side * size.x * 0.32) < 0.12 && Math.abs(p.getY(i) - y) < 0.1) surf = Math.max(surf, p.getZ(i) * sign);
+      }
+      const z = (Number.isFinite(surf) ? surf : far - 0.05) + 0.012;
+      const m = new THREE.Mesh(new THREE.CircleGeometry(0.5, 20).scale(w, h * 2, 1), mat);
+      m.position.set(side * size.x * 0.32, y, z * sign);
+      if (sign < 0) m.rotation.y = Math.PI;
+      group.add(m);
+      lamps.push(m);
+    }
   }
+  headMat.color.setScalar(1.6);
+  tailMat.color.set('#ff2a1f').multiplyScalar(0.9);
+
+  // Dents: body vertices near the hit move in, never more than 0.25 m from where they were.
+  const rest = bodyGeos.map((g) => g.attributes.position.array.slice());
+  let dentTotal = 0;
+  let health = 1;
+  let braking = false;
   return {
     group,
     wheels,
-    size: { length: sized.z, width: sized.x, height: sized.y, wheelRadius: r, wheelBase: wb, track },
-    setBraking() {},
-    setHeadlights() {},
+    body,
+    size: { length: size.z, width: size.x, height: size.y, wheelRadius: r, wheelBase: wb, track },
+    fit: { facing, wheels: own ? 'own' : found ? 'kit (own not cut)' : 'kit (none found)', axles: [+(wb * 2).toFixed(2)], radius: +r.toFixed(3), track: +track.toFixed(3), length: +size.z.toFixed(2), width: +size.x.toFixed(2), height: +size.y.toFixed(2) },
+    setBraking(on) {
+      if (on === braking) return;
+      braking = on;
+      tailMat.color.set('#ff2a1f').multiplyScalar(on ? 3.2 : 0.9);
+    },
+    setHeadlights(on) {
+      headMat.color.setScalar(on && health >= 0.3 ? 1.6 : 0.35);
+    },
     setPaint() {},
     update() {},
+    dent(point, amount) {
+      if (dentTotal > 1.6) return;
+      const a = Math.min(0.12, 0.04 + amount * 0.1);
+      dentTotal += a;
+      const v = new THREE.Vector3();
+      bodyGeos.forEach((g, gi) => {
+        const pos = g.attributes.position;
+        let moved = false;
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i);
+          const d = v.distanceTo(point);
+          if (d > 0.7) continue;
+          const k = a * (1 - d / 0.7) ** 2;
+          const inward = new THREE.Vector3(-v.x, (0.6 - v.y) * 0.3, -v.z * 0.6).normalize();
+          v.addScaledVector(inward, k);
+          const o = rest[gi];
+          const off = new THREE.Vector3(v.x - o[i * 3], v.y - o[i * 3 + 1], v.z - o[i * 3 + 2]);
+          if (off.length() > 0.25) off.setLength(0.25);
+          pos.setXYZ(i, o[i * 3] + off.x, o[i * 3 + 1] + off.y, o[i * 3 + 2] + off.z);
+          moved = true;
+        }
+        if (moved) {
+          pos.needsUpdate = true;
+          g.computeVertexNormals();
+        }
+      });
+    },
+    repair() {
+      bodyGeos.forEach((g, gi) => {
+        g.attributes.position.array.set(rest[gi]);
+        g.attributes.position.needsUpdate = true;
+        g.computeVertexNormals();
+      });
+      dentTotal = 0;
+      this.setDamage(1);
+    },
+    setDamage(h) {
+      health = h;
+      if (h < 0.3) headMat.color.setScalar(0.35);
+    },
+    get health() {
+      return health;
+    },
+    lamps,
   };
 }

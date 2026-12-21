@@ -2,7 +2,7 @@
 export { createDriveGame } from './game.js';
 export { createWorld, TIMES } from './world.js';
 export { buildCity, RoadGraph } from './city.js';
-export { createCarModel, loadCarModel, paintMaterial } from './car.js';
+export { createCarModel, loadCarModel, fitCarModel, paintMaterial } from './car.js';
 export { Vehicle, DEFAULT_SPEC, normalSpec, driveToward } from './vehicle.js';
 export { ChaseCamera, Controls } from './controls.js';
 export { Traffic, Police, Race } from './ai.js';

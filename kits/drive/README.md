@@ -56,6 +56,17 @@ Spec units — use these numbers, not 0–1 ratings:
 
 Make the brand and car names up (real brands need a licence).
 
+**Realistic (AI-made) models fit themselves.** A `.glb` from build__model can come at any size, facing
+any way, with its wheels moulded into the body. The kit turns it nose-forward, scales it to a real
+length for its `style` (or `length` in metres), sets it on its tyres, measures its wheels and axles
+so the physics wheels sit exactly on them, cuts its own wheels out so they turn and steer, and adds
+head and tail lights; crashes dent it. Check the fit while playing: build__check with
+`{do:"measure",expression:"JSON.stringify(window.game.player.model.fit)"}` gives
+`{ facing, wheels: 'own' | 'kit …', radius, track, axles, length, width, height }`. If the car drives
+backwards-looking, add `front: '-z'` to that car (or `turn: Math.PI`); if `wheels` is not `'own'`,
+look at it (a screenshot) and set `wheelRadius` or `ownWheels: true`. Garage paint does not
+recolour these models: describe the colour you want in the model's prompt.
+
 ## A world of cities (travelling between cities and countries)
 
 Download each place with build__city into its own file (`path: "assets/cities/los-angeles.json"`),

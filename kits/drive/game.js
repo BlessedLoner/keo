@@ -96,7 +96,7 @@ export async function createDriveGame(opts = {}) {
     const paint = profile.paintOf(car.id, catalog);
     if (car.model) {
       try {
-        return await loadCarModel(car.model, { style: car.style, length: car.length, turn: car.turn, ownWheels: car.ownWheels });
+        return await loadCarModel(car.model, { style: car.style, length: car.length, turn: car.turn, front: car.front, ownWheels: car.ownWheels });
       } catch (e) {
         console.warn('Car model did not load, using the built-in one:', e);
       }
