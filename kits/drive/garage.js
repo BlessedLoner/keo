@@ -8,6 +8,10 @@ export const CARS = [
   { id: 'stallion-v8', name: 'Stallion V8', style: 'muscle', price: 28000, color: '#0f2a5c', spec: { power: 11800, topSpeed: 76, grip: 2.9, mass: 1600 }, blurb: 'Big American V8: brutal pull, loose rear end.' },
   { id: 'atlas-x', name: 'Atlas X', style: 'suv', price: 24000, color: '#1c1d20', spec: { power: 10500, topSpeed: 64, grip: 3.3, mass: 2100, armor: 0.3 }, blurb: 'Heavy and armoured: police cars bounce off it.' },
   { id: 'raptor-rs', name: 'Raptor RS', style: 'super', price: 62000, color: '#f2c200', spec: { power: 12800, topSpeed: 84, grip: 3.6, mass: 1400 }, blurb: 'Mid-engine track weapon with a big wing.' },
+  { id: 'kestrel-9', name: 'Kestrel 9', style: 'coupe', price: 46000, color: '#c9c3b3', spec: { power: 11600, topSpeed: 80, grip: 3.5, mass: 1450 }, blurb: 'Rear-engine coupé: sharp, light and loves corners.' },
+  { id: 'corsa-gt', name: 'Corsa Rossa GT', style: 'gt', price: 78000, color: '#b3121a', spec: { power: 13600, topSpeed: 88, grip: 3.6, mass: 1520 }, blurb: 'Front-engine V12 grand tourer: long legs, big voice.' },
+  { id: 'sovereign', name: 'Sovereign', style: 'luxury', price: 96000, color: '#1d1f24', spec: { power: 12400, topSpeed: 74, grip: 3.2, mass: 2550, armor: 0.25 }, blurb: 'A long, silent luxury saloon. Heavy, smooth, unstoppable.' },
+  { id: 'furia-v12', name: 'Furia V12', style: 'hyper', price: 118000, color: '#7bc142', spec: { power: 15000, topSpeed: 93, grip: 3.85, mass: 1450 }, blurb: 'A low wedge with a screaming V12 behind your head.' },
   { id: 'specter', name: 'Specter Hyper', style: 'super', price: 140000, color: '#e5e7eb', spec: { power: 15500, topSpeed: 96, grip: 3.9, mass: 1380 }, blurb: 'The fastest car in the city. Nothing catches it.' },
 ];
 

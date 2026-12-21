@@ -36,7 +36,7 @@ Keep `window.game`: it is how the game is tested. Prove it drives with build__ch
 ## Cars
 
 ```js
-{ id: 'raptor-rs', name: 'Raptor RS', style: 'super',   // 'super' | 'sports' | 'muscle' | 'suv'
+{ id: 'raptor-rs', name: 'Raptor RS', style: 'super',   // super|hyper|gt|coupe|sports|muscle|luxury|suv
   price: 62000,                                        // the first car must have price: 0
   color: '#f2c200', blurb: 'Mid-engine track weapon.',
   model: '/assets/cars/raptor.glb',                    // optional: a realistic model from build__model
@@ -53,7 +53,8 @@ Spec units — use these numbers, not 0–1 ratings:
 | mass | kg | 1100 | 1350–1600 | 2200 |
 | armor | 0–0.9 share of crash damage absorbed | 0 | 0 | 0.4 |
 
-Make the brand and car names up (real brands need a licence).
+Make the brand and car names up (real brands need a licence). Asked for a famous make? Pick its
+shape (wedge V12 → hyper, front-engine Italian → gt, rear-engine coupé → coupe, grand saloon → luxury), no logos.
 
 **AI-made models fit themselves:** any size or facing, wheels moulded in. The kit turns it
 nose-forward, scales it for its `style` (or `length` in metres), puts the physics wheels on its own

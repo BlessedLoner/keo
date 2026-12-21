@@ -615,7 +615,7 @@ export function buildCity(world, city, opts = {}) {
   }
   if (parked.length) {
     const cars = parked.slice(0, 400);
-    const kinds = ['sports', 'suv', 'muscle'];
+    const kinds = ['sports', 'suv', 'muscle', 'luxury', 'coupe'];
     const colours = ['#1b1c1f', '#e9e9e6', '#8a8d92', '#5b0f14', '#13294b', '#3d4a3a', '#c9c3b5', '#2e2f33'];
     for (const [ki, kind] of kinds.entries()) {
       const mine = cars.filter((_, i) => i % kinds.length === ki);

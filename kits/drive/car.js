@@ -1,5 +1,5 @@
-// Car models: a detailed procedural car (styles: super, sports, muscle, suv, police), or a 3D model
-// file (.glb, e.g. one Keo made with build__model) with the kit's wheels and lights.
+// Car models: a detailed procedural car (styles: super, hyper, gt, coupe, sports, muscle, luxury, suv,
+// police), or a 3D model file (.glb, e.g. one Keo made with build__model) with the kit's wheels and lights.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { carbonTexture } from './textures.js';
@@ -21,6 +21,14 @@ const STYLES = {
   sports: { L: 4.45, W: 1.9, sill: 0.3, belt: 0.92, roof: 1.3, cab: [-0.85, 0.75], nose: 0.6, tail: 0.92, r: 0.35, wing: false, wb: 1.36 },
   muscle: { L: 4.75, W: 1.95, sill: 0.33, belt: 1.0, roof: 1.36, cab: [-1.0, 0.45], nose: 0.82, tail: 0.98, r: 0.37, wing: true, wb: 1.45 },
   suv: { L: 4.8, W: 2.0, sill: 0.48, belt: 1.18, roof: 1.78, cab: [-1.85, 1.0], nose: 1.02, tail: 1.12, r: 0.42, wing: false, wb: 1.5 },
+  // A low wedge with side intakes and engine louvres (mid-engine V12 hypercar shape).
+  hyper: { L: 4.72, W: 2.06, sill: 0.25, belt: 0.78, roof: 1.1, cab: [-0.62, 1.08], nose: 0.44, tail: 0.84, r: 0.37, wing: false, wb: 1.38, fender: 0.03, taper: 0.3, wedge: true, intakes: true, louvres: true, lip: true },
+  // Front-engine grand tourer: long bonnet, cabin set back, fender vents, round tail lamps.
+  gt: { L: 4.7, W: 1.98, sill: 0.3, belt: 0.88, roof: 1.27, cab: [-1.3, 0.2], nose: 0.6, tail: 0.9, r: 0.36, wing: false, wb: 1.42, fender: 0.06, vents: true, roundTail: true },
+  // Rear-engine coupé: rounded, a roof that slopes all the way to the tail, oval headlamps.
+  coupe: { L: 4.5, W: 1.88, sill: 0.3, belt: 0.9, roof: 1.29, cab: [-1.5, 0.7], nose: 0.6, tail: 0.94, r: 0.35, wing: false, wb: 1.24, fastback: true, ovalLamps: true, lip: true },
+  // Long, tall luxury saloon: upright chrome grille, chrome trim, no race parts.
+  luxury: { L: 5.55, W: 2.0, sill: 0.42, belt: 1.12, roof: 1.58, cab: [-1.6, 0.55], nose: 1.0, tail: 1.04, r: 0.43, wing: false, wb: 1.68, luxury: true },
   police: { L: 4.95, W: 1.92, sill: 0.34, belt: 0.98, roof: 1.48, cab: [-1.35, 0.85], nose: 0.78, tail: 0.98, r: 0.36, wing: false, wb: 1.48 },
 };
 
@@ -131,7 +139,7 @@ function wheel(r, width, rimMat, tireMat) {
 /**
  * A procedural car with a smooth, curved body: it narrows towards the nose and tail, the sides
  * tuck in, the fenders rise over the wheels, and the glass cabin leans in towards the roof.
- * opts: { style, color, finish, rimColor, caliper, police }.
+ * opts: { style, color, finish, rimColor, caliper, roofColor (a two-tone roof), police }.
  * Returns { group, wheels[4] (FL, FR, RL, RR), size, setBraking(on), setHeadlights(on),
  * setPaint(color, finish), dent(localPoint, amount), setDamage(health), update(time) }.
  */
@@ -155,7 +163,8 @@ export function createCarModel(opts = {}) {
   // Side view: the top line (nose, bonnet, windscreen base … rear deck, tail) and the bottom line,
   // which rises round each wheel arch.
   const topLine = [[half, st.nose]];
-  quadPts(topLine, [half, st.nose], [c1 + 0.95, belt + 0.06], [c1 + 0.3, belt], 10);
+  const bonnetBend = st.wedge ? [(half + c1 + 0.3) / 2, (st.nose + belt) / 2 + 0.03] : [c1 + 0.95, belt + 0.06];
+  quadPts(topLine, [half, st.nose], bonnetBend, [c1 + 0.3, belt], 10);
   topLine.push([c0 - 0.1, belt + 0.02]);
   quadPts(topLine, [c0 - 0.1, belt + 0.02], [-half + 0.3, belt + 0.03], [-half, st.tail], 10);
   topLine.reverse();
@@ -170,7 +179,7 @@ export function createCarModel(opts = {}) {
   };
   // Plan view: full width between the wheels, narrowing towards both ends.
   const end = (z) => clamp01((Math.abs(z) - (wb + 0.12)) / (half - wb - 0.12));
-  const halfW = (z) => (W / 2) * (1 - 0.2 * end(z) ** 2.2);
+  const halfW = (z) => (W / 2) * (1 - (st.taper ?? 0.2) * end(z) ** 2.2);
   const botAt = (z) => Math.max(sill + 0.1 * end(z) ** 3, archTop(z));
   const topAt = (z) => lineAt(topLine, z) - 0.05 * end(z) ** 4;
 
@@ -181,7 +190,7 @@ export function createCarModel(opts = {}) {
   const bodyRing = (z) => {
     const hw = halfW(z);
     const bot = botAt(z);
-    const shoulder = Math.max(topAt(z), archTop(z) + 0.1, bot + 0.12);
+    const shoulder = Math.max(topAt(z), archTop(z) + (st.fender ?? 0.1), bot + 0.12);
     const mid = Math.max(topAt(z), bot + 0.12);
     const side = [];
     for (let k = 0; k <= SIDE; k++) {
@@ -212,7 +221,7 @@ export function createCarModel(opts = {}) {
 
   // Cabin: tinted glass that leans in towards the roof, a raked windscreen and a curved rear window.
   const cabTop = [[c0 - 0.2, belt - 0.02]];
-  quadPts(cabTop, [c0 - 0.2, belt - 0.02], [c0 - 0.05, roof - 0.18], [c0 + 0.3, roof - 0.1], 8);
+  quadPts(cabTop, [c0 - 0.2, belt - 0.02], st.fastback ? [c0 + 0.55, roof - 0.32] : [c0 - 0.05, roof - 0.18], [c0 + (st.fastback ? 0.9 : 0.3), roof - 0.1], 8);
   quadPts(cabTop, [c0 + 0.3, roof - 0.1], [(c0 + c1) / 2, roof - 0.02], [c1 - 0.25, roof - 0.08], 8);
   quadPts(cabTop, [c1 - 0.25, roof - 0.08], [c1 + 0.05, roof - 0.12], [c1 + 0.38, belt - 0.02], 8);
   const cabBase = belt - 0.03;
@@ -236,7 +245,8 @@ export function createCarModel(opts = {}) {
   group.add(cabin);
   // Painted roof skin over the middle of the glass, with pillars down to the body.
   const roofRing = (z) => cabRing(z, 0.012).slice(3, 14);
-  const roofPanel = new THREE.Mesh(loft(steps(c0 + 0.32, c1 - 0.3, 0.05), roofRing, false), paint);
+  const roofPaint = opts.roofColor ? paintMaterial(opts.roofColor, opts.finish ?? 'gloss') : paint;
+  const roofPanel = new THREE.Mesh(loft(steps(c0 + (st.fastback ? 0.9 : 0.32), c1 - 0.3, 0.05), roofRing, false), roofPaint);
   group.add(roofPanel);
   const pillar = (zs) => {
     for (const s of [-1, 1]) {
@@ -273,9 +283,11 @@ export function createCarModel(opts = {}) {
   const noseY = topAt(zf) - 0.09;
   for (const s of [-1, 1]) {
     const hw = halfW(zf);
-    const lamp = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.3, 4, 10).rotateZ(Math.PI / 2), headMat);
-    lamp.position.set(s * (hw - 0.3), noseY, half - 0.02);
-    lamp.rotation.y = s * -0.42;
+    const lampG = st.ovalLamps ? new THREE.SphereGeometry(0.11, 16, 10).scale(1, 0.75, 0.5) : st.luxury ? new THREE.BoxGeometry(0.34, 0.09, 0.06) : new THREE.CapsuleGeometry(0.06, 0.3, 4, 10).rotateZ(Math.PI / 2);
+    const lamp = new THREE.Mesh(lampG, headMat);
+    lamp.position.set(s * (hw - (st.luxury ? 0.36 : 0.3)), st.ovalLamps ? topAt(half - 0.35) - 0.02 : noseY, st.ovalLamps ? half - 0.33 : half - 0.02);
+    lamp.rotation.y = st.ovalLamps ? 0 : s * -0.42;
+    if (st.ovalLamps) lamp.rotation.x = -0.5;
     group.add(lamp);
     // Daytime running light: a thin bright line under the lamp.
     const drl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.018, 0.02), drlMat);
@@ -302,8 +314,16 @@ export function createCarModel(opts = {}) {
   }
   group.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(tailPts), 40, 0.03, 6), tailMat));
   for (const s of [-1, 1]) {
-    const unit = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.11, 0.05), tailMat);
-    unit.position.set(s * (halfW(-half) * 0.72), tailY - 0.02, -half + 0.02);
+    if (st.roundTail) {
+      for (const k of [0, 1]) {
+        const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.05, 18).rotateX(Math.PI / 2), tailMat);
+        ring.position.set(s * (halfW(-half) * (0.5 + 0.24 * k)), tailY - 0.04, -half + 0.02 - 0.03 * k);
+        group.add(ring);
+      }
+      continue;
+    }
+    const unit = new THREE.Mesh(new THREE.BoxGeometry(st.luxury ? 0.16 : 0.42, st.luxury ? 0.3 : 0.11, 0.05), tailMat);
+    unit.position.set(s * (halfW(-half) * (st.luxury ? 0.86 : 0.72)), tailY - (st.luxury ? 0.12 : 0.02), -half + 0.02);
     unit.rotation.y = s * 0.3;
     group.add(unit);
   }
@@ -315,18 +335,20 @@ export function createCarModel(opts = {}) {
   group.add(plate);
 
   // Splitter, diffuser, side skirts, exhausts, spoiler, grille.
-  const splitter = new THREE.Mesh(new THREE.BoxGeometry(halfW(half) * 2 - 0.1, 0.04, 0.3), carbon);
+  const trimMat = st.luxury ? chrome : carbon;
+  const splitter = new THREE.Mesh(new THREE.BoxGeometry(halfW(half) * 2 - 0.1, 0.04, 0.3), st.luxury ? dark : carbon);
   splitter.position.set(0, botAt(half) - 0.02, half - 0.1);
   group.add(splitter);
-  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(halfW(-half) * 2 - 0.3, 0.12, 0.3), carbon);
+  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(halfW(-half) * 2 - 0.3, st.luxury ? 0.05 : 0.12, 0.3), st.luxury ? dark : carbon);
   diffuser.position.set(0, botAt(-half) - 0.02, -half + 0.12);
   group.add(diffuser);
   for (const s of [-1, 1]) {
-    const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, wb * 2 - arch * 2 - 0.1), carbon);
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.06, st.luxury ? 0.03 : 0.08, wb * 2 - arch * 2 - 0.1), trimMat);
     skirt.position.set(s * (W / 2 - 0.06), sill + 0.02, 0);
     group.add(skirt);
+    if (st.luxury) continue;
     const ex = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.18, 14, 1, true).rotateX(Math.PI / 2), chrome);
-    ex.position.set(s * 0.42, botAt(-half) + 0.02, -half);
+    ex.position.set(s * (st.wedge ? 0.12 : 0.42), botAt(-half) + 0.02, -half);
     group.add(ex);
   }
   if (st.wing && !police) {
@@ -339,9 +361,66 @@ export function createCarModel(opts = {}) {
       group.add(post);
     }
   }
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(halfW(half) * 1.0, 0.13, 0.04), dark);
-  grille.position.set(0, botAt(half) + 0.14, half - 0.005);
-  group.add(grille);
+  if (st.luxury) {
+    // An upright chrome grille with vertical bars, and chrome along the whole beltline.
+    const gw = 0.62;
+    const gy0 = botAt(half) + 0.2;
+    const gy1 = st.nose - 0.02;
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(gw + 0.08, gy1 - gy0 + 0.08, 0.06), chrome);
+    frame.position.set(0, (gy0 + gy1) / 2, half + 0.02);
+    group.add(frame);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(gw, gy1 - gy0, 0.02), dark);
+    back.position.set(0, (gy0 + gy1) / 2, half + 0.052);
+    group.add(back);
+    for (let k = 0; k < 11; k++) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.016, gy1 - gy0, 0.03), chrome);
+      bar.position.set(-gw / 2 + 0.03 + (k * (gw - 0.06)) / 10, (gy0 + gy1) / 2, half + 0.06);
+      group.add(bar);
+    }
+    for (const s of [-1, 1]) {
+      const pts = steps(-half + 0.35, half - 0.4, 0.25).map((z) => new THREE.Vector3(s * (halfW(z) * 0.985), belt - 0.12, z));
+      group.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.012, 4), chrome));
+    }
+  } else {
+    // A wedge nose has only a thin, low intake; other cars a grille.
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(halfW(half) * (st.wedge ? 1.25 : 1.0), st.wedge ? 0.06 : 0.13, 0.04), dark);
+    grille.position.set(0, botAt(half) + (st.wedge ? 0.06 : 0.14), half - (st.wedge ? 0.03 : 0.005));
+    group.add(grille);
+  }
+  // Side intakes in front of the rear wheels, louvres over the engine, a lip spoiler on the tail.
+  if (st.intakes) {
+    for (const s of [-1, 1]) {
+      const z = -wb + arch + 0.38;
+      const intake = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, 0.62), dark);
+      intake.position.set(s * (halfW(z) - 0.005), sill + 0.34, z);
+      intake.rotation.x = 0.25;
+      group.add(intake);
+    }
+  }
+  if (st.louvres) {
+    for (let k = 0; k < 5; k++) {
+      const z = c0 - 0.35 - k * 0.17;
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(halfW(z) * 1.1, 0.02, 0.07), dark);
+      slat.position.set(0, topAt(z) + 0.045, z);
+      group.add(slat);
+    }
+  }
+  if (st.lip) {
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(halfW(-half + 0.15) * 1.7, 0.03, 0.12), st.wedge ? carbon : paint);
+    lip.position.set(0, topAt(-half + 0.12) + 0.03, -half + 0.12);
+    lip.rotation.x = 0.2;
+    group.add(lip);
+  }
+  if (st.vents) {
+    for (const s of [-1, 1]) {
+      for (let k = 0; k < 3; k++) {
+        const z = wb - arch - 0.12 - k * 0.07;
+        const v = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.15, 0.025), dark);
+        v.position.set(s * (halfW(z) - 0.01), sill + 0.42, z);
+        group.add(v);
+      }
+    }
+  }
 
   // Police: black doors (a skin over the body sides) and a light bar.
   let bar = null;
@@ -372,7 +451,7 @@ export function createCarModel(opts = {}) {
   }
 
   // Wheels: FL, FR, RL, RR (positions used by the physics too), each with a brake caliper.
-  const caliperMat = new THREE.MeshStandardMaterial({ color: opts.caliper ?? (police ? '#222' : '#c4161c'), roughness: 0.4, metalness: 0.3 });
+  const caliperMat = new THREE.MeshStandardMaterial({ color: opts.caliper ?? (police || st.luxury ? '#222' : '#c4161c'), roughness: 0.4, metalness: 0.3 });
   const wheels = [];
   for (const [z, s] of [
     [wb, -1],
@@ -480,7 +559,7 @@ export function createCarModel(opts = {}) {
 const loader = new GLTFLoader();
 
 /** Real lengths by class (metres): an AI model comes at any scale. */
-const LENGTHS = { super: 4.6, sports: 4.5, muscle: 4.85, suv: 4.8, police: 4.9 };
+const LENGTHS = { super: 4.6, hyper: 4.75, gt: 4.7, coupe: 4.5, luxury: 5.5, sports: 4.5, muscle: 4.85, suv: 4.8, police: 4.9 };
 
 /**
  * A car from a 3D model file (.glb), for example one Keo made with AI from a picture: fitted by

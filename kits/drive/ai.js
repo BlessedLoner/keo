@@ -4,7 +4,7 @@ import { createCarModel } from './car.js';
 import { driveToward, Vehicle } from './vehicle.js';
 
 const TRAFFIC_COLORS = ['#1c1d20', '#e9e9e6', '#8c9196', '#2b3d5c', '#6b0f14', '#c9c3b3', '#1f3b2c', '#3d3f45', '#b7b9bc', '#0f2238'];
-const TRAFFIC_STYLES = ['sports', 'suv', 'police', 'muscle', 'suv', 'sports'];
+const TRAFFIC_STYLES = ['sports', 'suv', 'police', 'muscle', 'suv', 'sports', 'luxury', 'coupe', 'suv', 'sports', 'gt'];
 
 function pick(a) {
   return a[Math.floor(Math.random() * a.length)];
@@ -317,7 +317,7 @@ export class Race {
     for (let i = 0; i < count; i++) {
       const side = (i % 2 ? 1 : -1) * 2.6;
       const back = 7 * (Math.floor(i / 2) + 1);
-      const model = createCarModel({ style: pick(['super', 'sports', 'muscle']), color: pick(['#f2c200', '#0a6cff', '#16a34a', '#f97316', '#e5e7eb', '#7c3aed']), finish: 'metallic' });
+      const model = createCarModel({ style: pick(['super', 'hyper', 'gt', 'coupe', 'sports', 'muscle']), color: pick(['#f2c200', '#0a6cff', '#16a34a', '#f97316', '#e5e7eb', '#7c3aed']), finish: 'metallic' });
       const v = new Vehicle(ctx, model, { power: 9000 + (opts.difficulty ?? 1) * 1200, topSpeed: 70 + (opts.difficulty ?? 1) * 5 }, { x: first.x - Math.sin(heading) * back + Math.cos(heading) * side, z: first.z - Math.cos(heading) * back - Math.sin(heading) * side, heading });
       v.kind = 'rival';
       v.gate = 0;
