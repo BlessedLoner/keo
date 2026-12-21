@@ -12,7 +12,7 @@ Read this page only. Do not read the kit's other files: everything you can use i
     city: '/assets/city.json',            // one city (from build__city) …
     // cities: [ … ],                     // … or a world of several (see "A world of cities")
     time: 'night',                        // 'night' | 'dusk' | 'day'
-    rain: false, traffic: 26, startMoney: 15000,
+    rain: false, traffic: 26, people: 80, startMoney: 15000,   // people: walkers on the sidewalks (0 = none)
     police: { patrols: 3, maxCops: 6 },
     cars: [ … ],                          // see "Cars"; leave out for the 5 built-in cars
     races: [{ name: 'Downtown Sprint', length: 1200, rivals: 3, difficulty: 1, reward: 4000 }],
@@ -24,7 +24,9 @@ Read this page only. Do not read the kit's other files: everything you can use i
 
 The kit draws everything itself: loading screen, main menu (Drive, Street races, Travel, Garage,
 Settings), HUD with speedometer and minimap, pause, the "© OpenStreetMap contributors" credit,
-keyboard, gamepad and touch controls, sound, and saving in the browser. Do not rebuild those.
+keyboard, gamepad and touch controls, sound, and saving in the browser. The city comes with shop
+fronts, street trees, parked cars, zebra crossings, working traffic lights (traffic stops at red)
+and people; crashes dent the car and a wrecked engine smokes. Do not rebuild those.
 Your page needs only an empty body, the fonts stylesheet and the script above.
 
 Keep `window.game`: it is how the game is tested. Prove it drives with build__check and
@@ -87,8 +89,13 @@ own onEvent messages and pass `jobs: { names: ['Pizza order', 'Parcel'] }`.
 - `game.addMoney(n, 'why')`, `game.message('BIG TEXT', 'small text', ms)`, `game.toast('text')`
 - `game.startRace({ name, length, rivals, difficulty, reward })`, `game.openGarage()`, `game.setTime('day')`
 - `game.police` — `.addHeat(1, 'why')`, `.heat`, `.pursuit`, `.reset()`
-- `game.city` — `.graph` (roads), `.roadAt(x, z)` nearest road point, `.spawn`, `.bounds`
-- `game.world` — `.scene`, `.camera` (three.js: add your own objects to the scene)
+- `game.city` — `.graph` (roads), `.roadAt(x, z)` nearest road point, `.spawn`, `.bounds`,
+  `.signalAt(node, edge)` the traffic light for cars arriving there ('green' | 'amber' | 'red' | null),
+  `.setWet(true)` wet, mirror-like roads
+- `game.people` — walkers on the sidewalks (`.walkers`, `.count`); they jump clear of cars, nobody is run over
+- `game.player.model` — `.setPaint(color)`, `.dent(point, 0–1)`, `.repair()`, `.setDamage(health)` (crashes dent it by themselves)
+- `game.world` — `.scene`, `.camera` (three.js: add your own objects to the scene), `.quality` ('high' | 'medium' | 'low';
+  with no `quality` option it steps down by itself when the frame rate stays low)
 - `game.state` — 'menu' | 'play'
 
 ## Events (onEvent)
@@ -108,5 +115,5 @@ W/S or ↑/↓ drive · A/D steer · Space drift · Shift nitro · C camera · R
 ## Pieces for a different kind of driving game
 
 `createWorld, buildCity, createCarModel, loadCarModel, Vehicle, normalSpec, ChaseCamera, Controls,
-Traffic, Police, Race, Jobs, createPerson, Hud, GameAudio, Effects, Profile` — all from
+Traffic, Police, Race, Jobs, createPerson, People, Hud, GameAudio, Effects, Profile` — all from
 `/lib/drive/index.js`. Prefer `createDriveGame` and build on the game object.

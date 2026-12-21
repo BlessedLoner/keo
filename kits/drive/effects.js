@@ -30,6 +30,47 @@ export class Effects {
       scene.add(f);
     }
     this.rain = null;
+    // Puffs: road spray in the rain and smoke from a badly damaged engine (soft sprites that grow and fade).
+    this.puffs = [];
+    this.puffMats = {
+      spray: new THREE.SpriteMaterial({ map: glowTexture('220,228,240'), color: '#c8d2de', transparent: true, depthWrite: false, opacity: 0.35 }),
+      smoke: new THREE.SpriteMaterial({ map: glowTexture('170,170,175'), color: '#9a9ba0', transparent: true, depthWrite: false, opacity: 0.75 }),
+    };
+    this.puffPool = [];
+  }
+
+  puff(kind, at, vel, size, life) {
+    if (this.puffs.length > 220) return;
+    const s = this.puffPool.pop() ?? new THREE.Sprite();
+    s.material = this.puffMats[kind].clone();
+    s.position.copy(at);
+    s.scale.set(size, size, 1);
+    s.visible = true;
+    if (!s.parent) this.scene.add(s);
+    this.puffs.push({ s, v: vel, life, max: life, grow: size * 2.2, base: this.puffMats[kind].opacity });
+  }
+
+  /** Spray thrown up behind the wheels on a wet road. */
+  spray(vehicle, wet) {
+    const sp = Math.abs(vehicle.speed);
+    if (!wet || sp < 9 || Math.random() > Math.min(1, sp / 40)) return;
+    for (const i of [2, 3]) {
+      const w = vehicle.model.wheels[i];
+      if (!w) continue;
+      const p = w.getWorldPosition(new THREE.Vector3());
+      p.y = 0.35;
+      const back = new THREE.Vector3(-Math.sin(vehicle.heading), 0, -Math.cos(vehicle.heading)).multiplyScalar(sp * 0.12);
+      this.puff('spray', p, back.add(new THREE.Vector3((Math.random() - 0.5) * 1.5, 0.8 + Math.random(), (Math.random() - 0.5) * 1.5)), 0.6, 0.6);
+    }
+  }
+
+  /** Smoke from under the bonnet when the car is badly hurt (health below 0.4). */
+  smoke(vehicle) {
+    const h = vehicle.health ?? 1;
+    if (h >= 0.4 || Math.random() > (0.4 - h) * 2.5) return;
+    const front = vehicle.model.size.length * 0.32;
+    const p = vehicle.model.group.localToWorld(new THREE.Vector3((Math.random() - 0.5) * 0.6, 1.0, front));
+    this.puff('smoke', p, new THREE.Vector3((Math.random() - 0.5) * 0.4, 1.4 + Math.random(), (Math.random() - 0.5) * 0.4), 0.8, 1.8);
   }
 
   /** Skid marks under the rear wheels while sliding. */
@@ -60,8 +101,8 @@ export class Effects {
       if (!on) return;
       const local = new THREE.Vector3(i ? 0.32 : -0.32, 0.38, -back);
       f.position.copy(vehicle.model.group.localToWorld(local));
-      const s = 0.7 + Math.random() * 0.6;
-      f.scale.set(s, s, 1);
+      const s = 1.0 + Math.random() * 0.9;
+      f.scale.set(s * 0.8, s * 0.8, 1);
     });
   }
 
@@ -99,6 +140,21 @@ export class Effects {
     this.sparks = this.sparks.filter((s) => s.life > 0);
     this.sparkGeo.setDrawRange(0, k);
     this.sparkGeo.attributes.position.needsUpdate = true;
+    for (const p of this.puffs) {
+      p.life -= dt;
+      p.s.position.addScaledVector(p.v, dt);
+      p.v.multiplyScalar(1 - dt * 1.5);
+      const k = 1 - p.life / p.max;
+      const sz = p.s.scale.x + p.grow * dt;
+      p.s.scale.set(sz, sz, 1);
+      p.s.material.opacity = p.base * (1 - k);
+      if (p.life <= 0) {
+        p.s.visible = false;
+        p.s.material.dispose();
+        this.puffPool.push(p.s);
+      }
+    }
+    this.puffs = this.puffs.filter((p) => p.life > 0);
     if (this.rain) {
       const cam = this.rain.userData.camera;
       this.rain.position.set(cam.position.x, cam.position.y - 15 - ((performance.now() / 25) % 20), cam.position.z);

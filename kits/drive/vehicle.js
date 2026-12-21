@@ -246,7 +246,7 @@ export class Vehicle {
       holder.position.y = this.rest + this.r - len;
       holder.rotation.y = i < 2 ? this.steerNow : 0;
       const spin = holder.userData.spin;
-      if (spin) spin.rotation.x = (this.vc.wheelRotation(i) ?? 0) * (holder.userData.side > 0 ? -1 : 1);
+      if (spin) spin.rotation.x = this.vc.wheelRotation(i) ?? 0;
     }
     this.model.setBraking(this.input.brake > 0.1 || this.input.handbrake);
     this.model.update(time, true);

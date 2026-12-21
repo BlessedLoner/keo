@@ -14,6 +14,7 @@ import { GameAudio } from './audio.js';
 import { Effects } from './effects.js';
 import { CARS, GADGETS, PAINTS, Profile, UPGRADES } from './garage.js';
 import { Jobs } from './jobs.js';
+import { People } from './people.js';
 
 const MENU_CSS = `
 .kd-menu{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at 30% 20%,rgba(10,20,40,.55),rgba(0,0,0,.82));font-family:"Plus Jakarta Sans","Inter",system-ui,sans-serif;color:#fff}
@@ -50,7 +51,7 @@ const MENU_CSS = `
  *   title, subtitle, gameId (save slot), startMoney,
  *   time: 'night' | 'dusk' | 'day', rain: false, quality,
  *   cars: catalogue (defaults to garage.js CARS; a car may have model: '/assets/cars/x.glb'),
- *   traffic: 26, police: { patrols: 3, maxCops: 6 },
+ *   traffic: 26, people: 80 (walkers on the sidewalks; 0 for none), police: { patrols: 3, maxCops: 6 },
  *   races: [{ name, length, rivals, difficulty, reward }],
  *   onReady(api), onEvent(event, api)
  * }
@@ -89,6 +90,7 @@ export async function createDriveGame(opts = {}) {
   const cam = new ChaseCamera(world.camera);
   const controls = new Controls();
   if (opts.rain) fx.setRain(true, world.camera);
+  city.setWet(!!opts.rain);
 
   async function makeModel(car) {
     const paint = profile.paintOf(car.id, catalog);
@@ -123,6 +125,8 @@ export async function createDriveGame(opts = {}) {
 
   const traffic = new Traffic(ctx, city, { count: opts.traffic ?? 26 });
   const police = new Police(ctx, city, opts.police ?? {});
+  const people = new People(world.scene, city, { count: opts.people ?? (world.quality === 'low' ? 30 : 80) });
+  world.onQuality?.((q) => q === 'low' && opts.people === undefined && (people.count = Math.min(people.count, 30), people.walkers.splice(30)));
   const jobs = new Jobs(ctx, city, opts.jobs || {});
   let race = null;
   let state = 'menu';
@@ -140,6 +144,7 @@ export async function createDriveGame(opts = {}) {
     fx,
     police,
     traffic,
+    people,
     jobs,
     /** The cities of this game's world and the one the player is in (null for a one-city game). */
     cities,
@@ -244,7 +249,7 @@ export async function createDriveGame(opts = {}) {
       <div class="kd-h">Sound</div><div class="kd-row"><button class="kd-chip ${audio.muted ? '' : 'on'}" data-a="sound">Sound on</button></div></div>`;
     on(menus, 'back', showMain);
     for (const x of ['night', 'dusk', 'day']) on(menus, `t-${x}`, () => (world.setTime(x), showSettings()));
-    on(menus, 'rain', () => (fx.setRain(!fx.rain, world.camera), showSettings()));
+    on(menus, 'rain', () => (fx.setRain(!fx.rain, world.camera), city.setWet(!!fx.rain), showSettings()));
     on(menus, 'sound', () => (audio.mute(!audio.muted), showSettings()));
   }
   function showGarage(tab = 'cars') {
@@ -354,6 +359,7 @@ export async function createDriveGame(opts = {}) {
     }
     if (code === 'Digit4' && profile.useGadget('repair')) {
       player.health = 1;
+      player.model.repair?.();
       hud.toast('Car repaired');
     }
   });
@@ -396,8 +402,17 @@ export async function createDriveGame(opts = {}) {
       }
       fx.skid(player);
       fx.nitro(player, player.boosting);
+      fx.spray(player, city.wet);
+      fx.smoke(player);
       handleEvents();
       if (player.health <= 0) wrecked();
+    }
+    city.update(time);
+    // Speed blur from about 60 mph, stronger with nitro.
+    world.setSpeedBlur?.(state === 'play' ? Math.max(0, (Math.abs(player.speed) - 27) / 40) * (player.boosting ? 1.4 : 0.8) : 0);
+    if (people.count) {
+      const movers = [{ position: player.position, velocity: player.body.linvel() }, ...police.cops.map((c) => ({ position: c.position, velocity: c.body.linvel() })), ...traffic.cars.map((c) => ({ position: c.model.group.position, velocity: { x: Math.sin(c.heading ?? 0) * (c.v ?? 0), z: Math.cos(c.heading ?? 0) * (c.v ?? 0) } }))];
+      people.update(dt, movers, player.position);
     }
     cam.update(dt, player);
     world.follow(player.position);
@@ -426,6 +441,18 @@ export async function createDriveGame(opts = {}) {
     const other = h1 === player.collider.handle ? h2 : h1;
     const dmg = player.hit(force);
     if (dmg > 0.01) {
+      // A dent where it hit: the nearest point of whatever I hit, in the car's own space.
+      const me = player.position;
+      const hitBy = physics.getCollider(other);
+      const near = hitBy?.projectPoint?.({ x: me.x, y: me.y + 0.6, z: me.z }, true)?.point;
+      const v = player.body.linvel();
+      const at = near ? new THREE.Vector3(near.x, me.y + 0.6, near.z) : me.clone().add(new THREE.Vector3(v.x, 0, v.z).setLength(player.model.size.length / 2)).setY(me.y + 0.6);
+      const local = player.model.group.worldToLocal(at);
+      local.x = THREE.MathUtils.clamp(local.x, -player.model.size.width / 2, player.model.size.width / 2);
+      local.z = THREE.MathUtils.clamp(local.z, -player.model.size.length / 2, player.model.size.length / 2);
+      local.y = THREE.MathUtils.clamp(local.y, 0.4, 0.9);
+      player.model.dent?.(local, Math.min(1, dmg * 4));
+      player.model.setDamage?.(player.health);
       audio.crash(Math.min(1, dmg * 4));
       cam.shake(Math.min(1, dmg * 6));
       fx.spark(player.position.add(new THREE.Vector3(0, 0.6, 0)), 30);
@@ -503,6 +530,7 @@ export async function createDriveGame(opts = {}) {
     hud.big('WRECKED', `Repairs $${cost.toLocaleString('en-US')}`);
     profile.add(-cost);
     player.health = 1;
+    player.model.repair?.();
     const r = city.roadAt(player.body.translation().x, player.body.translation().z);
     player.recover(r ?? city.spawn);
     api.emit({ type: 'wrecked' });

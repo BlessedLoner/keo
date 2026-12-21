@@ -285,3 +285,95 @@ export function cityLightsEnvironment(sky = ['#02040a', '#0b1426', '#2a2236'], s
   t.mapping = THREE.EquirectangularReflectionMapping;
   return t;
 }
+
+/**
+ * Ground-floor shop fronts: a colour map and a glow map. One tile = four shops, 24 m wide × 4.4 m
+ * tall: a lit sign band, big shop windows (bright at night), a door, a dark base.
+ */
+export function shopTextures(seed = 1) {
+  const key = `shops:${seed}`;
+  if (cache.has(key)) return cache.get(key);
+  const W = 1024;
+  const H = 188;
+  const [c, x] = canvas(W, H);
+  const [e, ex] = canvas(W, H);
+  const r = rng(seed * 131 + 7);
+  ex.fillStyle = '#000';
+  ex.fillRect(0, 0, W, H);
+  const SIGNS = ['#ff3b5c', '#ffb400', '#29d3ff', '#7cff6b', '#ff6bd6', '#ffffff', '#ff7a1a'];
+  const WALLS = ['#3b3530', '#4a4744', '#2d3034', '#5a4636', '#3e4a52', '#26282b'];
+  const unit = W / 4;
+  for (let k = 0; k < 4; k++) {
+    const x0 = k * unit;
+    const lit = r() < 0.8;
+    x.fillStyle = WALLS[Math.floor(r() * WALLS.length)];
+    x.fillRect(x0, 0, unit, H);
+    // Sign band with letters suggested by short blocks.
+    const sign = SIGNS[Math.floor(r() * SIGNS.length)];
+    x.fillStyle = '#15161a';
+    x.fillRect(x0 + 8, 8, unit - 16, 34);
+    const letters = 4 + Math.floor(r() * 6);
+    const lw = (unit - 60) / letters;
+    for (let i = 0; i < letters; i++) {
+      x.fillStyle = sign;
+      x.fillRect(x0 + 30 + i * lw, 16, lw * 0.7, 18);
+      if (lit) {
+        ex.fillStyle = sign;
+        ex.globalAlpha = 0.95;
+        ex.fillRect(x0 + 30 + i * lw, 16, lw * 0.7, 18);
+        ex.globalAlpha = 1;
+      }
+    }
+    // Shop window and door.
+    const wy = 52;
+    const wh = H - wy - 22;
+    const door = r() < 0.5 ? x0 + 16 : x0 + unit - 16 - 46;
+    x.fillStyle = '#0c1116';
+    x.fillRect(x0 + 12, wy, unit - 24, wh);
+    const g = x.createLinearGradient(x0, wy, x0 + unit, wy + wh);
+    g.addColorStop(0, 'rgba(255,255,255,0.16)');
+    g.addColorStop(0.5, 'rgba(255,255,255,0.03)');
+    g.addColorStop(1, 'rgba(255,255,255,0.1)');
+    x.fillStyle = g;
+    x.fillRect(x0 + 12, wy, unit - 24, wh);
+    x.strokeStyle = '#1a1a1a';
+    x.lineWidth = 4;
+    x.strokeRect(x0 + 12, wy, unit - 24, wh);
+    x.fillStyle = '#1b1d20';
+    x.fillRect(door, wy, 46, wh);
+    if (lit) {
+      // Warm interior light, brighter at the top, with shelves and people as dark shapes.
+      const lg = ex.createLinearGradient(0, wy, 0, wy + wh);
+      const col = r() < 0.75 ? `255,${200 + r() * 40},${140 + r() * 60}` : `${190 + r() * 40},${220 + r() * 30},255`;
+      lg.addColorStop(0, `rgba(${col},0.95)`);
+      lg.addColorStop(1, `rgba(${col},0.55)`);
+      ex.fillStyle = lg;
+      ex.fillRect(x0 + 14, wy + 2, unit - 28, wh - 4);
+      ex.fillStyle = 'rgba(0,0,0,0.55)';
+      for (let i = 0; i < 3; i++) ex.fillRect(x0 + 20 + r() * (unit - 60), wy + wh * (0.35 + r() * 0.3), 6 + r() * 30, wh * 0.08);
+      for (let i = 0; i < 2; i++) if (r() < 0.6) ex.fillRect(x0 + 30 + r() * (unit - 80), wy + wh * 0.3, 12, wh * 0.7);
+      ex.fillStyle = 'rgba(0,0,0,0.8)';
+      ex.fillRect(door + 2, wy + 2, 42, wh - 4);
+    }
+    // Pillars between shops and a dark base.
+    x.fillStyle = '#202225';
+    x.fillRect(x0, 0, 6, H);
+    x.fillRect(x0, H - 22, unit, 22);
+  }
+  const out = { map: tex(c), emissive: tex(e) };
+  cache.set(key, out);
+  return out;
+}
+
+/** A zebra crossing: white stripes across a road, 3 m deep. u across the road (one tile = 3 m). */
+export function crossingTexture() {
+  if (cache.has('crossing')) return cache.get('crossing');
+  const [c, x] = canvas(128, 64);
+  x.clearRect(0, 0, 128, 64);
+  x.fillStyle = 'rgba(235,235,228,0.92)';
+  x.fillRect(8, 0, 48, 64);
+  x.fillRect(72, 0, 48, 64);
+  const t = tex(c);
+  cache.set('crossing', t);
+  return t;
+}

@@ -93,7 +93,16 @@ export class Traffic {
         const side = Math.abs(dx * fz - dz * fx);
         if (ahead > 0 && ahead < gap && side < 2.4) gap = ahead;
       }
-      const want = gap < 9 ? 0 : gap < 22 ? c.speed * ((gap - 9) / 13) : c.speed;
+      let want = gap < 9 ? 0 : gap < 22 ? c.speed * ((gap - 9) / 13) : c.speed;
+      // Traffic lights: stop at the line on red or amber (a car already at the line drives on).
+      const toNode = (1 - c.t) * c.edge.len;
+      const ahead = c.edge.a === c.from ? c.edge.b : c.edge.a;
+      const light = toNode < 40 && this.city.signalAt ? this.city.signalAt(ahead, c.edge) : null;
+      if (light && light !== 'green') {
+        const line = Math.max(...ahead.edges.map((x) => x.road.width / 2), c.edge.road.width / 2) + 4.5;
+        const left = toNode - line;
+        if (left > -1 && !(light === 'amber' && left < 6)) want = Math.min(want, left < 1 ? 0 : c.speed * Math.min(1, left / 22));
+      }
       c.v = (c.v ?? c.speed) + (want - (c.v ?? c.speed)) * Math.min(1, dt * 2.5);
       c.t += (c.v * dt) / c.edge.len;
       while (c.t >= 1) {
@@ -117,7 +126,7 @@ export class Traffic {
       c.model.group.position.set(p.x, 0, p.z);
       c.model.group.rotation.set(0, c.heading, 0);
       c.spin = (c.spin ?? 0) + (c.v * dt) / c.model.size.wheelRadius;
-      for (const w of c.model.wheels) if (w.userData.spin) w.userData.spin.rotation.x = c.spin * (w.userData.side > 0 ? -1 : 1);
+      for (const w of c.model.wheels) if (w.userData.spin) w.userData.spin.rotation.x = c.spin;
     }
   }
   recycle(c, near) {

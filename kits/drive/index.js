@@ -10,4 +10,5 @@ export { Jobs, createPerson } from './jobs.js';
 export { Hud } from './hud.js';
 export { GameAudio } from './audio.js';
 export { Effects } from './effects.js';
+export { People } from './people.js';
 export { Profile, CARS, UPGRADES, PAINTS, GADGETS } from './garage.js';

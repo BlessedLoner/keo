@@ -5,13 +5,28 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { cityLightsEnvironment } from './textures.js';
+
+/** Speed blur: the picture streaks outwards from the middle at high speed (amount 0–1). */
+const SpeedBlurShader = {
+  uniforms: { tDiffuse: { value: null }, amount: { value: 0 } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; uniform float amount; varying vec2 vUv;
+    void main() {
+      vec2 d = vUv - vec2(0.5, 0.56);
+      float k = amount * smoothstep(0.12, 0.75, length(d)) * 0.07;
+      vec4 col = vec4(0.0);
+      for (int i = 0; i < 8; i++) col += texture2D(tDiffuse, vUv - d * k * float(i) / 7.0);
+      gl_FragColor = col / 8.0;
+    }`,
+};
 
 export const TIMES = {
   night: { sky: ['#02040a', '#0b1426', '#2a2236'], fog: '#0b1020', fogDensity: 0.0038, hemi: ['#6f82b8', '#1c1620', 0.55], sun: ['#9fb4ff', 0.45], elevation: 25, bloom: [0.62, 0.45, 0.78], exposure: 1.1, windows: 0.85, lamps: true },
   dusk: { sky: ['#1b2440', '#7a4a6a', '#f2a65a'], fog: '#6d5566', fogDensity: 0.0026, hemi: ['#ffd6b0', '#2a2030', 0.8], sun: ['#ffb070', 1.8], elevation: 6, bloom: [0.5, 0.45, 0.8], exposure: 1.0, windows: 0.55, lamps: true },
-  day: { sky: null, fog: '#b9c8d8', fogDensity: 0.0016, hemi: ['#dfeaff', '#4a4038', 1.0], sun: ['#fff4e0', 3.0], elevation: 48, bloom: [0.25, 0.4, 0.9], exposure: 0.9, windows: 0.0, lamps: false },
+  day: { sky: null, fog: '#b9c8d8', fogDensity: 0.0016, hemi: ['#dfeaff', '#4a4038', 0.7], sun: ['#fff4e0', 2.8], elevation: 48, bloom: [0.05, 0.4, 1.0], exposure: 0.6, env: 0.1, windows: 0.0, lamps: false },
 };
 
 function gradientSky(colors) {
@@ -55,7 +70,9 @@ function stars() {
  * quality: 'high' | 'medium' | 'low' (low: no shadows or bloom, for weak laptops and phones).
  */
 export function createWorld(canvas, opts = {}) {
-  const quality = opts.quality ?? (matchMedia('(pointer: coarse)').matches ? 'medium' : 'high');
+  // No quality given: start from the device and step down by itself if the frame rate stays low.
+  const auto = !opts.quality;
+  let quality = opts.quality ?? (matchMedia('(pointer: coarse)').matches ? 'medium' : 'high');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false });
   renderer.setPixelRatio(Math.min(devicePixelRatio, quality === 'high' ? 1.75 : 1.25));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -72,6 +89,7 @@ export function createWorld(canvas, opts = {}) {
   sun.shadow.mapSize.set(quality === 'high' ? 2048 : 1024, quality === 'high' ? 2048 : 1024);
   const S = 70;
   Object.assign(sun.shadow.camera, { left: -S, right: S, top: S, bottom: -S, near: 1, far: 600 });
+  sun.shadow.camera.updateProjectionMatrix(); // without this the shadows only covered a few metres
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.04;
   scene.add(sun, sun.target);
@@ -89,8 +107,39 @@ export function createWorld(canvas, opts = {}) {
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.8, 0.5, 0.6);
   if (quality !== 'low') composer.addPass(bloom);
+  const blur = new ShaderPass(SpeedBlurShader);
+  blur.enabled = false;
+  if (quality !== 'low') composer.addPass(blur);
   composer.addPass(new OutputPass());
-  if (quality === 'high') composer.addPass(new SMAAPass());
+  const smaa = quality === 'high' ? new SMAAPass() : null;
+  if (smaa) composer.addPass(smaa);
+
+  /** Steps the picture quality down one level (high → medium → low) to keep the game smooth. */
+  function stepDown() {
+    if (quality === 'high') {
+      quality = 'medium';
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 1.25));
+      composer.setPixelRatio(renderer.getPixelRatio());
+      if (smaa) smaa.enabled = false;
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.map?.dispose();
+      sun.shadow.map = null;
+    } else if (quality === 'medium') {
+      quality = 'low';
+      renderer.setPixelRatio(1);
+      composer.setPixelRatio(1);
+      bloom.enabled = false;
+      blur.enabled = false;
+      sun.castShadow = false;
+    } else return;
+    resize();
+    for (const fn of qualityListeners) fn(quality);
+  }
+  const qualityListeners = [];
+  let last = 0;
+  let avg = 1 / 60;
+  let watched = 0;
+  let quietUntil = 0;
 
   /** Changes the time of day: 'night', 'dusk' or 'day'. */
   function setTime(name) {
@@ -133,7 +182,8 @@ export function createWorld(canvas, opts = {}) {
     }
     const env = pmrem.fromScene(envScene, 0.02).texture;
     scene.environment = env;
-    scene.environmentIntensity = name === 'night' ? 1.0 : name === 'dusk' ? 1.0 : 1.0;
+    // The daytime sky is very bright (HDR): at full strength its reflections wash every surface out.
+    scene.environmentIntensity = t.env ?? 1.0;
     carLight.intensity = name === 'day' ? 0 : name === 'dusk' ? 12 : 22;
     bloom.strength = t.bloom[0];
     bloom.radius = t.bloom[1];
@@ -160,7 +210,20 @@ export function createWorld(canvas, opts = {}) {
     camera,
     composer,
     sun,
-    quality,
+    get quality() {
+      return quality;
+    },
+    /** Called when automatic quality steps down (the game may draw fewer people, for example). */
+    onQuality(fn) {
+      qualityListeners.push(fn);
+    },
+    stepDown,
+    /** Streaks the picture outwards at speed (0 = off, 1 = strongest). */
+    setSpeedBlur(amount) {
+      const a = Math.max(0, Math.min(1, amount));
+      blur.uniforms.amount.value += (a - blur.uniforms.amount.value) * 0.15;
+      blur.enabled = quality !== 'low' && blur.uniforms.amount.value > 0.02;
+    },
     get time() {
       return current;
     },
@@ -179,6 +242,19 @@ export function createWorld(canvas, opts = {}) {
     },
     resize,
     render() {
+      const now = performance.now();
+      const dt = (now - last) / 1000;
+      last = now;
+      // Automatic quality: a slow average for a few seconds (ignoring hidden tabs and hitches) steps down.
+      if (auto && !document.hidden && dt > 0 && dt < 0.25) {
+        avg += (dt - avg) * 0.05;
+        watched += dt;
+        if (watched > 4 && now > quietUntil && avg > 1 / 36) {
+          stepDown();
+          avg = 1 / 60;
+          quietUntil = now + 5000;
+        }
+      }
       composer.render();
     },
   };
