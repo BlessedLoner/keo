@@ -23,18 +23,15 @@ Read this page only. Do not read the kit's other files: everything you can use i
 </script>
 ```
 
-The kit draws everything itself: loading screen, menus (Drive, Story, Street races, Travel,
-Garage, Settings), HUD with speedometer and minimap, pause, photo mode, the "© OpenStreetMap contributors" credit,
-keyboard, gamepad and touch controls, sound, and saving in the browser. The city comes with shop
-fronts, street trees, parked cars, zebra crossings, working traffic lights (traffic stops at red)
-and people; crashes dent the car. Pursuits bring spike strips (heat 2), roadblocks (3) and a
-helicopter (4). Do not rebuild those.
+The kit draws everything itself: loading screen, menus, HUD and minimap, pause, photo mode, the
+OpenStreetMap credit, keyboard/gamepad/touch controls, sound, saving; shops, trees, parked cars,
+crossings, traffic lights, people, crash dents; spike strips, roadblocks and a helicopter in
+pursuits. Do not rebuild those.
 Your page needs only an empty body, the fonts stylesheet and the script above.
 
 Keep `window.game`: it is how the game is tested. Prove it drives with build__check and
 `actions: [{do:"click",text:"Drive"},{do:"keys",keys:["KeyW"],holdSeconds:4},{do:"measure",expression:"Math.round(window.game.player.mph)"}]`
-— the speed must be above zero. A passenger ride or a race can be measured the same way
-(`window.game.jobs.offers.length`, `window.game.profile.money`).
+— the speed must be above zero.
 
 ## Cars
 
@@ -69,9 +66,8 @@ recolour these models: describe the colour you want in the model's prompt.
 
 ## A world of cities (travelling between cities and countries)
 
-Download each place with build__city into its own file (`path: "assets/cities/los-angeles.json"`),
-then list them. The player starts in the first; "Travel" in the main menu (or `game.travelTo(id)`)
-pays the cost, saves, and loads the other city. Money, cars and upgrades come along.
+Download each place with build__city into its own file (`path: "assets/cities/tokyo.json"`) and
+list them. "Travel" (or `game.travelTo(id)`) pays, saves and loads the other city; money and cars come along.
 
 ```js
 cities: [
@@ -81,8 +77,12 @@ cities: [
 ]
 ```
 
-Each city is a real district up to 3 km across (radius 1500 m). A whole country as one seamless
-map is not possible; a world is a set of such cities. `game.place` is the current city, `game.cities` the list.
+Each city is a real district up to 3 km across; a world is a set of such cities (`game.place`, `game.cities`).
+Buildings look like the real ones: the map's colours, materials, roof shapes and parts (towers,
+domes, spires), and the country's style where the map says little (`look: 'paris'` | 'london' |
+'usa' | 'japan' | 'italy' | 'spain' | 'germany' | 'dutch' overrides). A famous building can be
+a realistic model: `landmarks: [{ name: 'Palace of Westminster', model: '/assets/landmarks/palace.glb' }]`
+(names from build__city's `landmarks`; in `cities: [...]` put `landmarks`/`look` on that city).
 
 ## Passengers (taxi and delivery jobs)
 

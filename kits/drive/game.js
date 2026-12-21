@@ -60,6 +60,9 @@ const MENU_CSS = `
  *   tactics: { spikes, roadblocks, helicopter } (each true unless set false),
  *   story: true | false | [missions] (see story.js STORY), cityEvents: true | false | { every, kinds, reward },
  *   races: [{ name, length, rivals, difficulty, reward }],
+ *   look: 'paris' | 'london' | 'usa' | 'japan' | 'italy' | 'spain' | 'germany' | 'dutch' | 'plain' (buildings the
+ *     map says little about; default: the city's country), landmarks: [{ name, model: '/assets/x.glb' }]
+ *     (a famous building replaced by a realistic model; per city in cities: [{ …, landmarks, look }]),
  *   onReady(api), onEvent(event, api)
  * }
  */
@@ -89,7 +92,10 @@ export async function createDriveGame(opts = {}) {
   physics.timestep = 1 / 60;
   const events = new RAPIER.EventQueue(true);
   const ctx = { scene: world.scene, physics: { world: physics, RAPIER } };
-  const city = buildCity(world, data, { physics: ctx.physics });
+  // Famous buildings with a realistic model (from build__model) take the model's place on the map.
+  const landmarks = (place ? place.landmarks : opts.landmarks) ?? [];
+  const city = buildCity(world, data, { physics: ctx.physics, look: place?.look ?? opts.look, landmarks: landmarks.filter((l) => l.model).map((l) => l.name) });
+  for (const l of landmarks) if (l.model) city.placeLandmark(l).catch((e) => console.warn(`Landmark "${l.name}" could not be placed:`, e));
   const hud = new Hud(city);
   const jobLine = Object.assign(document.body.appendChild(document.createElement('div')), { className: 'kd-job', hidden: true });
   const audio = new GameAudio();

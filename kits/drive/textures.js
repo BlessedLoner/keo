@@ -127,12 +127,82 @@ export function facadeTextures(style, seed = 1) {
   const [c, x] = canvas(W, H);
   const [e, ex] = canvas(W, H);
   const r = rng(seed * 97 + style.length * 13);
-  const wall = { glass: '#4b5a68', bands: '#8c8f93', brick: '#6b3a2c', concrete: '#9a968d', stone: '#a69a84', darkglass: '#1d2733' }[style] ?? '#888';
+  // Brick, stone, classic, plaster and concrete are drawn light and neutral: each building's own
+  // colour (from the map, or the city's look) tints them through vertex colours.
+  const wall = { glass: '#4b5a68', bands: '#8c8f93', brick: '#d2d2d2', concrete: '#dedede', stone: '#e4e4e4', classic: '#ededed', plaster: '#f0f0f0', church: '#e2e2e2', darkglass: '#1d2733' }[style] ?? '#888';
   noise(x, W, H, wall, 40, 2500, 3, r);
+  if (style === 'church') {
+    // Stone blocks, buttresses, and tall pointed windows in two tiers (aisle and clerestory);
+    // stained glass glows faintly at night. One tile is 12 m wide and 26.4 m high.
+    ex.fillStyle = '#100d0a';
+    ex.fillRect(0, 0, W, H);
+    for (let y = 0, row = 0; y < H; y += 12, row++) {
+      x.fillStyle = 'rgba(0,0,0,0.08)';
+      x.fillRect(0, y, W, 1);
+      for (let bx = (row % 2) * 18; bx < W; bx += 36) x.fillRect(bx, y, 1, 12);
+    }
+    for (const bx of [0, W / 2]) {
+      const g = x.createLinearGradient(bx - 10, 0, bx + 10, 0);
+      g.addColorStop(0, 'rgba(0,0,0,0.25)');
+      g.addColorStop(0.5, 'rgba(255,255,255,0.2)');
+      g.addColorStop(1, 'rgba(0,0,0,0.25)');
+      x.fillStyle = g;
+      x.fillRect(bx - 10, 0, 20, H);
+    }
+    const lancet = (cx, top, bottom, w) => {
+      const p = new Path2D();
+      p.moveTo(cx - w / 2, bottom);
+      p.lineTo(cx - w / 2, top + w * 0.7);
+      p.quadraticCurveTo(cx - w / 2, top, cx, top - w * 0.25);
+      p.quadraticCurveTo(cx + w / 2, top, cx + w / 2, top + w * 0.7);
+      p.lineTo(cx + w / 2, bottom);
+      p.closePath();
+      return p;
+    };
+    for (const [top, bottom] of [[H * 0.14, H * 0.42], [H * 0.55, H * 0.86]])
+      for (const cx of [W / 4, (W * 3) / 4]) {
+        const w = 30;
+        x.fillStyle = 'rgba(255,255,255,0.5)';
+        x.fill(lancet(cx, top - 6, bottom + 4, w + 12));
+        x.fillStyle = '#28313c';
+        x.fill(lancet(cx, top, bottom, w));
+        x.fillStyle = 'rgba(0,0,0,0.6)';
+        x.fillRect(cx - 1, top, 2, bottom - top);
+        for (let y = top + 20; y < bottom; y += 22) x.fillRect(cx - w / 2, y, w, 2);
+        const glow = ex.createLinearGradient(0, top, 0, bottom);
+        glow.addColorStop(0, `rgba(${120 + r() * 80},${60 + r() * 40},${160 + r() * 60},0.32)`);
+        glow.addColorStop(0.5, `rgba(${200 + r() * 40},${120 + r() * 50},60,0.3)`);
+        glow.addColorStop(1, `rgba(60,${90 + r() * 50},${170 + r() * 50},0.3)`);
+        ex.fillStyle = glow;
+        ex.fill(lancet(cx, top, bottom, w - 4));
+      }
+    const out = { map: tex(c), emissive: tex(e) };
+    cache.set(key, out);
+    return out;
+  }
+  if (style === 'brick') {
+    // Brick courses: mortar lines and staggered joints, each brick a little different.
+    for (let y = 0, row = 0; y < H; y += 4, row++) {
+      for (let bx = (row % 2) * 5 - 5; bx < W; bx += 10) {
+        x.fillStyle = `rgba(0,0,0,${0.04 + r() * 0.14})`;
+        x.fillRect(bx, y, 9, 3);
+      }
+      x.fillStyle = 'rgba(255,255,255,0.22)';
+      x.fillRect(0, y + 3, W, 1);
+    }
+  }
+  if (style === 'classic' || style === 'stone') {
+    // Dressed stone: faint block joints.
+    for (let y = 0, row = 0; y < H; y += 16, row++) {
+      x.fillStyle = 'rgba(0,0,0,0.07)';
+      x.fillRect(0, y, W, 1);
+      for (let bx = (row % 2) * 24; bx < W; bx += 48) x.fillRect(bx, y, 1, 16);
+    }
+  }
   // A faint glow over the whole wall (the city's light bouncing around), so buildings read at night.
-  ex.fillStyle = style === 'brick' ? '#1a0f0b' : style === 'darkglass' ? '#06090d' : '#14161a';
+  ex.fillStyle = style === 'brick' ? '#1a0f0b' : style === 'darkglass' ? '#06090d' : style === 'classic' || style === 'plaster' ? '#1a1712' : '#14161a';
   ex.fillRect(0, 0, W, H);
-  const cols = style === 'glass' || style === 'darkglass' ? 6 : style === 'bands' ? 1 : 4;
+  const cols = style === 'glass' || style === 'darkglass' ? 6 : style === 'bands' ? 1 : style === 'plaster' ? 3 : 4;
   const floors = 8;
   const fh = H / floors;
   const cw = W / cols;
@@ -153,14 +223,35 @@ export function facadeTextures(style, seed = 1) {
       const glassy = style === 'glass' || style === 'darkglass';
       const pad = glassy ? 2 : cw * 0.2;
       const wx = k * cw + pad;
-      const wy = f * fh + (glassy ? 2 : fh * 0.22);
-      const ww = cw - pad * 2;
-      const wh = glassy ? fh - 4 : fh * 0.55;
-      x.fillStyle = glassy ? (style === 'glass' ? '#33475a' : '#121a24') : '#1d2229';
+      const tallWin = style === 'classic';
+      const wy = f * fh + (glassy ? 2 : tallWin ? fh * 0.16 : fh * 0.22);
+      const ww = cw - pad * 2 - (tallWin ? 4 : 0);
+      const wh = glassy ? fh - 4 : tallWin ? fh * 0.64 : fh * 0.55;
+      if (tallWin) {
+        // Carved surrounds, a little cornice over each window, an iron balcony on two floors.
+        x.fillStyle = 'rgba(255,255,255,0.6)';
+        x.fillRect(wx - 4, wy - 4, ww + 8, wh + 6);
+        x.fillStyle = 'rgba(0,0,0,0.16)';
+        x.fillRect(wx - 6, wy - 9, ww + 12, 4);
+      }
+      if (style === 'plaster') {
+        // Shutters each side of the window.
+        x.fillStyle = 'rgba(40,48,42,0.75)';
+        x.fillRect(wx - ww * 0.34, wy, ww * 0.3, wh);
+        x.fillRect(wx + ww * 1.04, wy, ww * 0.3, wh);
+      }
+      if (style === 'brick') {
+        // Stone lintel and sill.
+        x.fillStyle = 'rgba(255,255,255,0.75)';
+        x.fillRect(wx - 3, wy - 5, ww + 6, 5);
+        x.fillRect(wx - 2, wy + wh, ww + 4, 3);
+      }
+      x.fillStyle = glassy ? (style === 'glass' ? '#33475a' : '#121a24') : '#2a333d';
       x.fillRect(wx, wy, ww, wh);
-      // A little sky reflected in the glass.
-      const g = x.createLinearGradient(wx, wy, wx + ww, wy + wh);
-      g.addColorStop(0, 'rgba(255,255,255,0.10)');
+      // Sky reflected in the glass: lighter at the top, a soft diagonal sheen.
+      const g = x.createLinearGradient(wx, wy, wx + ww * 0.6, wy + wh);
+      g.addColorStop(0, `rgba(205,220,235,${glassy ? 0.12 : 0.34 + r() * 0.12})`);
+      g.addColorStop(0.55, `rgba(160,180,200,${glassy ? 0.04 : 0.12})`);
       g.addColorStop(1, 'rgba(255,255,255,0)');
       x.fillStyle = g;
       x.fillRect(wx, wy, ww, wh);
@@ -171,6 +262,11 @@ export function facadeTextures(style, seed = 1) {
       if (!glassy) {
         x.fillStyle = 'rgba(0,0,0,0.5)';
         x.fillRect(wx + ww / 2 - 1, wy, 2, wh);
+      }
+      if (tallWin && (f === 1 || f === 5)) {
+        x.fillStyle = 'rgba(18,18,20,0.85)';
+        x.fillRect(wx - 5, wy + wh - 10, ww + 10, 2);
+        for (let bx = wx - 5; bx < wx + ww + 5; bx += 4) x.fillRect(bx, wy + wh - 10, 1, 10);
       }
       if (r() < (glassy ? 0.22 : 0.28)) {
         // A lit room: mostly warm, brighter near the ceiling light, sometimes half-closed blinds.
@@ -188,14 +284,50 @@ export function facadeTextures(style, seed = 1) {
         }
       }
     }
-    if (style === 'brick' || style === 'stone') {
+    if (style === 'brick' || style === 'stone' || style === 'classic') {
       x.fillStyle = 'rgba(0,0,0,0.18)';
       x.fillRect(0, f * fh + fh - 3, W, 3);
+    }
+    if (style === 'classic' || style === 'plaster') {
+      // A band between floors catching the light.
+      x.fillStyle = 'rgba(255,255,255,0.35)';
+      x.fillRect(0, f * fh + fh - 6, W, 3);
     }
   }
   const out = { map: tex(c), emissive: tex(e) };
   cache.set(key, out);
   return out;
+}
+
+/** Roof covering, light and neutral (tinted per building): 'tiles' (clay) or 'slate'. */
+export function roofTexture(kind = 'tiles') {
+  const key = `roof:${kind}`;
+  if (cache.has(key)) return cache.get(key);
+  const [c, x] = canvas(256, 256);
+  const r = rng(kind.length * 31);
+  noise(x, 256, 256, '#e2e2e2', 30, 1500, 3, r);
+  const rowH = kind === 'tiles' ? 12 : 10;
+  for (let y = 0, row = 0; y < 256; y += rowH, row++) {
+    const w = kind === 'tiles' ? 14 : 20;
+    for (let bx = (row % 2) * (w / 2) - w; bx < 256; bx += w) {
+      x.fillStyle = `rgba(0,0,0,${0.05 + r() * 0.12})`;
+      x.fillRect(bx + 1, y + 1, w - 2, rowH - 2);
+      if (kind === 'tiles') {
+        // The round of each clay tile: light on top, shadow below.
+        const g = x.createLinearGradient(bx, 0, bx + w, 0);
+        g.addColorStop(0, 'rgba(0,0,0,0.18)');
+        g.addColorStop(0.5, 'rgba(255,255,255,0.18)');
+        g.addColorStop(1, 'rgba(0,0,0,0.18)');
+        x.fillStyle = g;
+        x.fillRect(bx, y, w, rowH);
+      }
+    }
+    x.fillStyle = 'rgba(0,0,0,0.3)';
+    x.fillRect(0, y + rowH - 1, 256, 1);
+  }
+  const t = tex(c);
+  cache.set(key, t);
+  return t;
 }
 
 /** A soft round glow (street-light pools on the road, headlight beams, lens flares). */

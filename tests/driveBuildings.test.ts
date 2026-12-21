@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import { joinRings, mapColour, toCity } from '../src/main/build/city';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * Real-looking buildings: what the map download keeps (colours, materials, roof shapes, building
+ * parts, courtyards, rivers with islands, famous places, the country) and how the drive kit draws
+ * it (roofs, parts in place of their outline, the country's look, landmarks set apart for a model).
+ * Pretend map data only: nothing is downloaded.
+ */
+const LAT = 48.853;
+const LON = 2.35;
+const g = (dx: number, dz: number) => ({ lat: LAT - dz / 110_540, lon: LON + dx / (111_320 * Math.cos((LAT * Math.PI) / 180)) });
+const square = (x: number, z: number, w: number, d = w) => [g(x, z), g(x + w, z), g(x + w, z + d), g(x, z + d), g(x, z)];
+
+const ROAD = { type: 'way', id: 1, tags: { highway: 'primary', name: 'Quai' }, geometry: [g(-200, -60), g(200, -60)] };
+const WAYS = [
+  ROAD,
+  // A cathedral mapped in parts: its outline, a nave and a tower with a spire on top of it.
+  { type: 'way', id: 10, tags: { building: 'cathedral', name: 'Notre-Dame', wikidata: 'Q2981', height: '33', 'building:material': 'stone', 'building:colour': 'beige' }, geometry: square(0, 0, 40, 120) },
+  { type: 'way', id: 11, tags: { 'building:part': 'yes', height: '33', 'roof:shape': 'gabled', 'roof:colour': 'grey' }, geometry: square(0, 20, 40, 100) },
+  { type: 'way', id: 12, tags: { 'building:part': 'yes', height: '69' }, geometry: square(0, 0, 40, 20) },
+  { type: 'way', id: 13, tags: { 'building:part': 'yes', min_height: '69', height: '96', 'roof:shape': 'pyramidal' }, geometry: square(15, 5, 10, 10) },
+  // A house with a hipped roof, a dome on a drum, and a red brick block.
+  { type: 'way', id: 20, tags: { building: 'house', 'roof:shape': 'hipped', 'roof:height': '3', height: '9' }, geometry: square(100, 0, 12, 8) },
+  { type: 'way', id: 21, tags: { building: 'yes', 'roof:shape': 'dome', height: '40', 'roof:colour': '#6f9c88' }, geometry: square(-100, 0, 20, 20) },
+  { type: 'way', id: 22, tags: { building: 'apartments', 'building:material': 'brick', 'building:colour': 'red', 'building:levels': '6' }, geometry: square(60, 60, 30, 20) },
+];
+// A block round a courtyard, mapped as a relation whose outer ring comes in two ways.
+const COURT = {
+  type: 'relation',
+  id: 30,
+  tags: { type: 'multipolygon', building: 'yes', height: '24', 'roof:shape': 'mansard' },
+  members: [
+    { type: 'way', role: 'outer', geometry: [g(-60, 60), g(-20, 60), g(-20, 100)] },
+    { type: 'way', role: 'outer', geometry: [g(-60, 60), g(-60, 100), g(-20, 100)] },
+    { type: 'way', role: 'inner', geometry: square(-50, 70, 20, 20) },
+  ],
+};
+// The river round an island.
+const RIVER = {
+  type: 'relation',
+  id: 40,
+  tags: { type: 'multipolygon', natural: 'water' },
+  members: [
+    { type: 'way', role: 'outer', geometry: square(-300, 150, 600, 120) },
+    { type: 'way', role: 'inner', geometry: square(-50, 180, 100, 40) },
+  ],
+};
+const city = () => toCity([...WAYS, COURT, RIVER] as never, { lat: LAT, lon: LON }, 500, 'Île de la Cité', 'fr');
+
+describe('the map download keeps what makes buildings look real', () => {
+  it('reads colours, materials, roof shapes and heights, and joins rings split across ways', () => {
+    expect(mapColour('Red')).toBe('#9a3f31');
+    expect(mapColour('#c33')).toBe('#cc3333');
+    expect(mapColour('light grey')).toBe('#c6c5c0');
+    expect(mapColour('sparkly')).toBeUndefined();
+    const two = joinRings([[g(0, 0), g(10, 0), g(10, 10)], [g(0, 0), g(0, 10), g(10, 10)]]);
+    expect(two).toHaveLength(1);
+    expect(two[0]).toHaveLength(5);
+
+    const c = city();
+    expect(c.country).toBe('fr');
+    const house = c.buildings.find((b) => b.kind === 'house')!;
+    expect(house).toMatchObject({ roof: 'hipped', roofH: 3, h: 9 });
+    const dome = c.buildings.find((b) => b.roof === 'dome')!;
+    expect(dome.roofColor).toBe('#6f9c88');
+    expect(c.buildings.find((b) => b.kind === 'apartments')).toMatchObject({ material: 'brick', color: '#9a3f31' });
+    const court = c.buildings.find((b) => b.roof === 'mansard')!;
+    expect(court.holes).toHaveLength(1);
+    expect(court.h).toBe(24);
+  });
+
+  it('draws a building from its parts (the outline stays for collisions); parts take its kind, stone and colour', () => {
+    const c = city();
+    const outline = c.buildings.find((b) => b.name === 'Notre-Dame')!;
+    expect(outline.hidden).toBe(true);
+    const parts = c.buildings.filter((b) => b.part);
+    expect(parts).toHaveLength(3);
+    for (const p of parts) expect(p).toMatchObject({ kind: 'cathedral', material: 'stone', color: '#d9cba8' });
+    const spire = parts.find((p) => p.min)!;
+    expect(spire).toMatchObject({ min: 69, h: 96, roof: 'pyramidal' });
+    expect(parts.find((p) => p.roof === 'gabled')!.roofColor).toBe('#8f8f8c');
+  });
+
+  it('lists famous places, and keeps rivers with their islands', () => {
+    const c = city();
+    expect(c.landmarks?.[0]).toMatchObject({ name: 'Notre-Dame', kind: 'cathedral' });
+    expect(c.water).toHaveLength(1);
+    expect(c.islands).toHaveLength(1);
+    // Old saved cities without the new fields still work (everything new is optional).
+    const plain = toCity([ROAD, { type: 'way', id: 9, tags: { building: 'yes' }, geometry: square(0, 0, 20) }] as never, { lat: LAT, lon: LON }, 300, 'Plain');
+    expect(plain.buildings[0]).toEqual({ h: expect.any(Number), kind: 'yes', pts: expect.any(Array) });
+    expect(plain.country).toBeUndefined();
+  });
+});
+
+// The kit draws on canvases for its textures: a pretend canvas is enough here (no screen).
+const ctx2d: any = new Proxy({}, { get: (t: any, k) => (k in t ? t[k] : k === 'createLinearGradient' || k === 'createRadialGradient' ? () => ({ addColorStop() {} }) : () => undefined), set: () => true });
+(globalThis as any).document ??= { createElement: () => ({ width: 0, height: 0, getContext: () => ctx2d }) };
+(globalThis as any).Path2D ??= class {
+  moveTo() {}
+  lineTo() {}
+  quadraticCurveTo() {}
+  closePath() {}
+};
+const THREE: any = await import('three' as string);
+const kit: any = await import('../kits/drive/buildings.js' as string);
+
+describe('the drive kit draws them', () => {
+  it('finds the rectangle a roof ridge runs along', () => {
+    const box = kit.orientedBox([
+      [0, 0],
+      [12, 0],
+      [12, 8],
+      [0, 8],
+    ]);
+    expect(box).toMatchObject({ L: 12, W: 8, cx: 6, cz: 4 });
+    expect(Math.abs(box.ux)).toBeCloseTo(1);
+    expect(box.fill).toBeCloseTo(1);
+  });
+
+  it('uses the country’s look, pitched and round roofs, parts instead of outlines, and colliders for outlines only', () => {
+    const c = city();
+    expect(kit.lookFor(c)).toBe(kit.LOOKS.paris);
+    expect(kit.lookFor({ country: 'zz' })).toBe(kit.LOOKS.plain);
+    expect(kit.lookFor(c, 'london')).toBe(kit.LOOKS.london);
+    const group = new THREE.Group();
+    const colliders: unknown[] = [];
+    const physics = { world: { createCollider: (d: unknown) => colliders.push(d) }, RAPIER: { ColliderDesc: { convexHull: () => ({ setFriction: () => ({ setRestitution: () => ({}) }) }) } } };
+    const built = kit.buildBuildings(group, c, { physics, landmarks: ['Notre-Dame'] });
+    const shapes = Object.fromEntries(c.buildings.map((b: any) => [b.kind + (b.part ? `:${b.h}` : ''), built.roofOf(b)]));
+    expect(shapes).toMatchObject({ house: 'hipped', 'cathedral:96': 'pyramidal', 'cathedral:33': 'gabled' });
+    // Outlines only: 5 buildings with a footprint (the cathedral outline, house, dome, brick block, courtyard block).
+    expect(colliders.length).toBeGreaterThanOrEqual(5);
+    // The cathedral (its parts) is drawn apart, so a realistic model can replace it.
+    const lm = built.landmarkGroups.get('notre-dame');
+    expect(lm).toBeTruthy();
+    const box = new THREE.Box3().setFromObject(lm);
+    expect(box.max.y).toBeCloseTo(96, 0);
+    // The rest is merged: a few meshes for the whole city, coloured per building.
+    const meshes: any[] = [];
+    group.traverse((o: any) => o.isMesh && !o.parent?.name?.startsWith('landmark') && meshes.push(o));
+    expect(meshes.length).toBeLessThan(10);
+    for (const m of meshes) expect(m.geometry.getAttribute('color')).toBeTruthy();
+    // A dome rises above its drum: geometry over 40 m minus the roof, up to 40 m.
+    const all = new THREE.Box3();
+    for (const m of meshes) all.expandByObject(m);
+    expect(all.max.y).toBeGreaterThan(30);
+  });
+});

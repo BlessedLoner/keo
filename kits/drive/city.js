@@ -3,11 +3,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createCarModel } from './car.js';
-import { crossingTexture, FACADES, facadeTextures, glowTexture, groundTexture, rng, roadTexture, shopTextures, sidewalkTexture } from './textures.js';
+import { buildBuildings, NO_SHOPS, placeLandmark } from './buildings.js';
+import { crossingTexture, glowTexture, groundTexture, rng, roadTexture, shopTextures, sidewalkTexture } from './textures.js';
 
 const ROAD_Y = { motorway: 0.07, trunk: 0.066, primary: 0.062, secondary: 0.058, tertiary: 0.054, residential: 0.05, service: 0.046 };
 const TILE_W = 12;
-const TILE_H = 26.4;
 
 /** The road network: junctions and the road pieces between them. Traffic, police and races use it. */
 export class RoadGraph {
@@ -125,35 +125,6 @@ function ribbon(pts, width, y, tile = TILE_W, shift = 0) {
   return g;
 }
 
-/** Facade UVs: one texture tile per 12 m of wall and per 8 floors. */
-const wallUV = {
-  generateTopUV(geometry, v, a, b, c) {
-    return [a, b, c].map((i) => new THREE.Vector2(v[i * 3] / 20, v[i * 3 + 1] / 20));
-  },
-  generateSideWallUV(geometry, v, a, b, c, d) {
-    const ax = v[a * 3];
-    const ay = v[a * 3 + 1];
-    const bx = v[b * 3];
-    const by = v[b * 3 + 1];
-    const len = Math.hypot(bx - ax, by - ay);
-    // The wall's position along the footprint keeps neighbouring walls' windows from lining up oddly.
-    const u0 = (Math.abs(ax) + Math.abs(ay)) / TILE_W;
-    const u1 = u0 + len / TILE_W;
-    const z = (i) => v[i * 3 + 2] / TILE_H;
-    return [new THREE.Vector2(u0, z(a)), new THREE.Vector2(u1, z(b)), new THREE.Vector2(u1, z(c)), new THREE.Vector2(u0, z(d))];
-  },
-};
-
-function polygonCentroid(pts) {
-  let x = 0;
-  let z = 0;
-  for (const p of pts) {
-    x += p[0];
-    z += p[1];
-  }
-  return [x / pts.length, z / pts.length];
-}
-
 /**
  * Builds the city into the scene (and the physics world when given).
  * opts: { physics: { world, RAPIER }, lampSpacing: 34, trees: true }
@@ -224,89 +195,17 @@ export function buildCity(world, city, opts = {}) {
   }
   const waterGeos = flat(city.water ?? [], 0.03);
   if (waterGeos.length) group.add(new THREE.Mesh(mergeGeometries(waterGeos), new THREE.MeshStandardMaterial({ color: '#0d1f2a', roughness: 0.08, metalness: 0.2 })));
+  // Islands in the river: land again, over the water.
+  const islandGeos = flat(city.islands ?? [], 0.045);
+  const islandTex = groundTex.clone();
+  islandTex.repeat.set(1 / 6, 1 / 6);
+  if (islandGeos.length) group.add(new THREE.Mesh(mergeGeometries(islandGeos), new THREE.MeshStandardMaterial({ map: islandTex, roughness: 0.95, color: '#8a8780' })));
 
-  // Buildings: extruded footprints with facades (lit windows at night), merged by facade style.
-  const byStyle = new Map();
-  const roofs = [];
-  const beacons = [];
-  for (const b of city.buildings) {
-    if (b.pts.length < 3) continue;
-    const shape = new THREE.Shape(b.pts.map((p) => new THREE.Vector2(p[0], -p[1])));
-    let g;
-    try {
-      g = new THREE.ExtrudeGeometry(shape, { depth: b.h, bevelEnabled: false, UVGenerator: wallUV });
-    } catch {
-      continue;
-    }
-    g.rotateX(-Math.PI / 2);
-    const tall = b.h > 45;
-    const style = tall ? (rand() < 0.6 ? (rand() < 0.5 ? 'glass' : 'darkglass') : 'bands') : b.kind === 'house' ? 'concrete' : FACADES[Math.floor(rand() * FACADES.length)];
-    // Walls only (group 1); the roof (group 0) goes to the roof mesh.
-    const walls = g.toNonIndexed();
-    const roofG = walls.clone();
-    const keep = (geo, which) => {
-      const groups = geo.groups;
-      const pos = geo.getAttribute('position');
-      const uv = geo.getAttribute('uv');
-      const P = [];
-      const U = [];
-      for (const gr of groups) {
-        if (gr.materialIndex !== which) continue;
-        for (let i = gr.start; i < gr.start + gr.count; i++) {
-          P.push(pos.getX(i), pos.getY(i), pos.getZ(i));
-          U.push(uv.getX(i), uv.getY(i));
-        }
-      }
-      const o = new THREE.BufferGeometry();
-      o.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-      o.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
-      o.computeVertexNormals();
-      return o;
-    };
-    if (!byStyle.has(style)) byStyle.set(style, []);
-    byStyle.get(style).push(keep(walls, 1));
-    roofs.push(keep(roofG, 0));
-    if (b.h > 80) {
-      const [cx, cz] = polygonCentroid(b.pts);
-      beacons.push([cx, b.h + 1.5, cz]);
-    }
-    if (opts.physics) {
-      // A convex footprint is one solid; an L- or U-shaped one is split into triangles, so its walls
-      // never reach across the street in its bend.
-      const { world: pw, RAPIER } = opts.physics;
-      const top = Math.min(b.h, 40);
-      const prism = (pts) => {
-        const verts = [];
-        for (const p of pts) verts.push(p[0], 0, p[1], p[0], top, p[1]);
-        const desc = RAPIER.ColliderDesc.convexHull(new Float32Array(verts));
-        if (desc) pw.createCollider(desc.setFriction(0.3).setRestitution(0.05));
-      };
-      if (isConvex(b.pts)) prism(b.pts);
-      else
-        for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(
-          b.pts.map((p) => new THREE.Vector2(p[0], p[1])),
-          [],
-        ))
-          prism([b.pts[i], b.pts[j], b.pts[k]]);
-    }
-  }
-  const facadeMats = [];
-  let seed = 1;
-  for (const [style, list] of byStyle) {
-    const { map, emissive } = facadeTextures(style, seed++);
-    const glass = style === 'glass' || style === 'darkglass';
-    const m = new THREE.MeshStandardMaterial({ map, emissiveMap: emissive, emissive: '#ffffff', emissiveIntensity: 1, roughness: glass ? 0.18 : 0.85, metalness: glass ? 0.65 : 0.05, envMapIntensity: glass ? 1.4 : 0.6 });
-    facadeMats.push(m);
-    const mesh = new THREE.Mesh(mergeGeometries(list), m);
-    mesh.castShadow = shadows;
-    mesh.receiveShadow = shadows;
-    group.add(mesh);
-  }
-  if (roofs.length) {
-    const mesh = new THREE.Mesh(mergeGeometries(roofs), new THREE.MeshStandardMaterial({ color: '#3b3d40', roughness: 0.9 }));
-    mesh.receiveShadow = shadows;
-    group.add(mesh);
-  }
+  // Buildings (buildings.js): real colours, materials, roofs and parts from the map; the city's look
+  // where the map says little; listed landmarks drawn apart so a model can replace them.
+  const built = buildBuildings(group, city, { look: opts.look, landmarks: opts.landmarks, physics: opts.physics, shadows });
+  const facadeMats = built.facadeMats;
+  const beacons = built.beacons;
   // Red aviation lights on the skyscrapers.
   if (beacons.length) {
     const g = new THREE.SphereGeometry(0.9, 8, 6);
@@ -435,11 +334,13 @@ export function buildCity(world, city, opts = {}) {
   const roofUnits = [];
   const tanks = [];
   for (const b of city.buildings) {
-    if (b.pts.length < 3) continue;
+    if (b.pts.length < 3 || b.hidden || b.part) continue;
+    const flatRoof = built.roofOf(b) === 'flat';
     const area = Math.abs(b.pts.reduce((s, p, i) => s + p[0] * b.pts[(i + 1) % b.pts.length][1] - b.pts[(i + 1) % b.pts.length][0] * p[1], 0) / 2);
-    if (b.h >= 7 && b.kind !== 'house' && area > 60) wallRing(b.pts, 0, 4.4, 0.08, 24, shopsBySeed[Math.floor(rand() * 3)]);
+    if (b.h >= 7 && !NO_SHOPS.test(b.kind) && !b.name && area > 60) wallRing(b.pts, 0, 4.4, 0.08, 24, shopsBySeed[Math.floor(rand() * 3)]);
+    if (!flatRoof) continue;
     if (b.h >= 10) wallRing(b.pts, b.h, b.h + 0.9, 0, 6, parapets);
-    if (b.h >= 8 && area > 150) {
+    if (b.h >= 8 && area > 150 && !b.holes?.length) {
       const xs = b.pts.map((p) => p[0]);
       const zs = b.pts.map((p) => p[1]);
       const n = Math.min(5, Math.floor(area / 260) + 1);
@@ -448,7 +349,7 @@ export function buildCity(world, city, opts = {}) {
         const z = Math.min(...zs) + rand() * (Math.max(...zs) - Math.min(...zs));
         if (!inside(b.pts, x, z)) continue;
         k++;
-        if (b.h < 60 && rand() < 0.25) tanks.push([x, b.h, z, 0.8 + rand() * 0.5]);
+        if (b.h < 60 && built.look.glass && rand() < 0.25) tanks.push([x, b.h, z, 0.8 + rand() * 0.5]);
         else roofUnits.push([x, b.h, z, rand() * Math.PI, 0.7 + rand() * 0.9]);
       }
     }
@@ -648,6 +549,31 @@ export function buildCity(world, city, opts = {}) {
         }
       });
   }
+  // Small things (trees, parked cars) are drawn in 200 m squares: squares out of view are skipped
+  // and squares far from the camera are hidden (in update), so a big city stays fast.
+  const chunks = [];
+  const inCells = (list, xzOf) => {
+    const cells = new Map();
+    for (const it of list) {
+      const [x, z] = xzOf(it);
+      const k = `${Math.floor(x / 200)},${Math.floor(z / 200)}`;
+      if (!cells.has(k)) cells.set(k, []);
+      cells.get(k).push(it);
+    }
+    return [...cells.values()];
+  };
+  const addChunk = (inst, list, xzOf, far) => {
+    inst.computeBoundingSphere();
+    let x = 0;
+    let z = 0;
+    for (const it of list) {
+      const p = xzOf(it);
+      x += p[0] / list.length;
+      z += p[1] / list.length;
+    }
+    chunks.push({ mesh: inst, x, z, far: far + 145 });
+    group.add(inst);
+  };
   if (treeSpots.length) {
     const spots = treeSpots.slice(0, 2500);
     // A leafy crown: many soft clumps, each lumpy, so it reads as foliage and not as a ball.
@@ -656,7 +582,7 @@ export function buildCity(world, city, opts = {}) {
     for (let k = 0; k < 9; k++) {
       const a = (k / 9) * Math.PI * 2;
       const ring = k === 0 ? 0 : 1.1 + tr() * 0.5;
-      const g = new THREE.IcosahedronGeometry(1.05 + tr() * 0.55, 2);
+      const g = new THREE.IcosahedronGeometry(1.05 + tr() * 0.55, 1);
       const p = g.getAttribute('position');
       for (let i = 0; i < p.count; i++) {
         const f = 0.82 + tr() * 0.3;
@@ -668,18 +594,24 @@ export function buildCity(world, city, opts = {}) {
     }
     const crownGeo = mergeGeometries(clumps);
     crownGeo.computeVertexNormals();
-    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.13, 0.22, 4.2, 6).translate(0, 2.1, 0), new THREE.MeshStandardMaterial({ color: '#3b2c20', roughness: 1 }), spots.length);
-    const crown = new THREE.InstancedMesh(crownGeo, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 }), spots.length);
+    const trunkGeo = new THREE.CylinderGeometry(0.13, 0.22, 4.2, 6).translate(0, 2.1, 0);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#3b2c20', roughness: 1 });
+    const crownMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
     const greens = ['#2f5a2a', '#3b6b2f', '#2a4f2c', '#46732f', '#355e36'];
-    spots.forEach(([x, z, s], i) => {
-      const m = new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(up, rand() * 6), new THREE.Vector3(s, s * (0.9 + rand() * 0.25), s));
-      trunk.setMatrixAt(i, m);
-      crown.setMatrixAt(i, m);
-      crown.setColorAt(i, new THREE.Color(greens[Math.floor(rand() * greens.length)]));
-    });
-    trunk.castShadow = crown.castShadow = shadows;
-    crown.receiveShadow = shadows;
-    group.add(trunk, crown);
+    for (const cell of inCells(spots, (t) => t)) {
+      const trunk = new THREE.InstancedMesh(trunkGeo, trunkMat, cell.length);
+      const crown = new THREE.InstancedMesh(crownGeo, crownMat, cell.length);
+      cell.forEach(([x, z, s], i) => {
+        const m = new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(up, rand() * 6), new THREE.Vector3(s, s * (0.9 + rand() * 0.25), s));
+        trunk.setMatrixAt(i, m);
+        crown.setMatrixAt(i, m);
+        crown.setColorAt(i, new THREE.Color(greens[Math.floor(rand() * greens.length)]));
+      });
+      trunk.castShadow = crown.castShadow = shadows;
+      crown.receiveShadow = shadows;
+      addChunk(trunk, cell, (t) => t, 300);
+      addChunk(crown, cell, (t) => t, 300);
+    }
   }
   if (parked.length) {
     const cars = parked.slice(0, 400);
@@ -689,15 +621,18 @@ export function buildCity(world, city, opts = {}) {
       const mine = cars.filter((_, i) => i % kinds.length === ki);
       if (!mine.length) continue;
       const parts = parkedCarParts(kind);
-      const mtx = mine.map(([x, z, h]) => new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(up, h), new THREE.Vector3(1, 1, 1)));
-      for (const { geometry, material, paint } of parts) {
-        const inst = new THREE.InstancedMesh(geometry, material, mine.length);
-        mtx.forEach((m, i) => {
-          inst.setMatrixAt(i, m);
-          if (paint) inst.setColorAt(i, new THREE.Color(colours[Math.floor(rand() * colours.length)]));
-        });
-        inst.castShadow = shadows;
-        group.add(inst);
+      for (const cell of inCells(mine, (c) => c)) {
+        const mtx = cell.map(([x, z, h]) => new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(up, h), new THREE.Vector3(1, 1, 1)));
+        const paints = cell.map(() => new THREE.Color(colours[Math.floor(rand() * colours.length)]));
+        for (const { geometry, material, paint } of parts) {
+          const inst = new THREE.InstancedMesh(geometry, material, cell.length);
+          mtx.forEach((m, i) => {
+            inst.setMatrixAt(i, m);
+            if (paint) inst.setColorAt(i, paints[i]);
+          });
+          inst.castShadow = shadows;
+          addChunk(inst, cell, (c) => c, 140);
+        }
       }
     }
     if (opts.physics) {
@@ -718,6 +653,7 @@ export function buildCity(world, city, opts = {}) {
     }
   }
 
+  let lastCull = -1;
   // Roads: a little glossy at night; in rain they turn into dark mirrors that catch every light.
   let timeName = 'night';
   let wet = false;
@@ -746,9 +682,21 @@ export function buildCity(world, city, opts = {}) {
     bounds: radius,
     spawn: city.spawn ?? { x: 0, z: 0, heading: 0 },
     attribution: city.attribution ?? '© OpenStreetMap contributors',
+    /** The best-known buildings on the map, biggest first: { name, kind, x, z, h, size }. */
+    landmarks: city.landmarks ?? [],
+    /** The look used where the map gives no colours (a LOOKS entry from buildings.js). */
+    look: built.look,
+    /** Puts a realistic model in place of a famous building: { name, model: '/assets/…glb', turn?, scale?, height? }. */
+    placeLandmark: (o) => placeLandmark(group, city, built.landmarkGroups, o),
     /** Moves the traffic lights on (call once a frame with the game time in seconds). */
     update(time) {
       clockNow = time;
+      // Hide far squares of trees and parked cars (checked four times a second).
+      if (Math.abs(time - lastCull) > 0.25) {
+        lastCull = time;
+        const cam = world.camera.position;
+        for (const c of chunks) c.mesh.visible = (c.x - cam.x) ** 2 + (c.z - cam.z) ** 2 < c.far * c.far;
+      }
       if (!lampInst) return;
       let states = '';
       for (let i = 0; i < lightsMax; i++) states += lightOf(signalPoles[i].j, signalPoles[i].group, time)[0];
@@ -796,21 +744,6 @@ export function buildCity(world, city, opts = {}) {
   };
 }
 
-function isConvex(pts) {
-  let sign = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const [ax, az] = pts[i];
-    const [bx, bz] = pts[(i + 1) % pts.length];
-    const [cx, cz] = pts[(i + 2) % pts.length];
-    const cross = (bx - ax) * (cz - bz) - (bz - az) * (cx - bx);
-    if (Math.abs(cross) < 1e-6) continue;
-    const s = Math.sign(cross);
-    if (sign && s !== sign) return false;
-    sign = s;
-  }
-  return true;
-}
-
 function quatY(a) {
   return { x: 0, y: Math.sin(a / 2), z: 0, w: Math.cos(a / 2) };
 }
@@ -838,6 +771,18 @@ function parkedCarParts(style) {
   const parts = { paint: [], glass: [], dark: [], metal: [], lamp: [] };
   m.group.traverse((o) => {
     if (!o.isMesh || o.material.side === THREE.BackSide) return;
+    // Parked cars are lighter: no small trims, and tyres are plain cylinders (a fraction of the triangles).
+    if (o.geometry.type === 'TubeGeometry' || o.geometry.type === 'TorusGeometry') return;
+    if (o.geometry.type === 'LatheGeometry') {
+      const bb = new THREE.Box3().setFromObject(o);
+      const c = bb.getCenter(new THREE.Vector3());
+      const sz = bb.getSize(new THREE.Vector3());
+      const side = sz.x < sz.z; // the wheel's axle runs across the car (x)
+      const r = Math.max(sz.y, side ? sz.z : sz.x) / 2;
+      const cyl = new THREE.CylinderGeometry(r, r, side ? sz.x : sz.z, 16, 1).rotateZ(side ? Math.PI / 2 : 0).rotateX(side ? 0 : Math.PI / 2).translate(c.x, c.y, c.z);
+      parts.dark.push(cyl.toNonIndexed().deleteAttribute('uv'));
+      return;
+    }
     let g = o.geometry.clone().applyMatrix4(o.matrixWorld);
     if (g.index) g = g.toNonIndexed();
     for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);

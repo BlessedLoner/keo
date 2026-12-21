@@ -37,7 +37,7 @@ export interface BuildDeps {
   /** An AI picture for the site (Keo's picture maker): PNG bytes. */
   picture?: (prompt: string, size: '1024x1024' | '1536x1024' | '1024x1536', signal: AbortSignal) => Promise<Buffer>;
   /** A real place from OpenStreetMap, as the drive kit's city.json. */
-  city?: (place: string, radius: number, signal: AbortSignal) => Promise<{ json: string; name: string; roads: number; buildings: number; attribution: string }>;
+  city?: (place: string, radius: number, signal: AbortSignal) => Promise<{ json: string; name: string; roads: number; buildings: number; attribution: string; landmarks?: string[] }>;
   /** A realistic AI 3D model (GLB bytes) from a description; null when it cannot be made here (and why). */
   model3d?: { make: (prompt: string, signal: AbortSignal) => Promise<Buffer>; unavailable: () => string | null; costLabel: string };
 }
@@ -761,7 +761,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     id: 'build.city',
     title: 'Put a real city into a game',
     description:
-      'Download a real place (its streets, lanes, buildings with their real heights, parks and water) from OpenStreetMap and save it in the build as assets/city.json for the drive kit (createDriveGame({ city: "/assets/city.json" })). For a game with several cities, call it once per city with its own path (assets/cities/tokyo.json) and list them in createDriveGame({ cities: [...] }). place: a district or city, e.g. "Downtown Los Angeles, California", "Midtown Manhattan, New York", "The Strip, Las Vegas". radius: metres around its centre (700 is a good driving area; up to 1500). Takes up to two minutes. The game must show "© OpenStreetMap contributors" (the kit does).',
+      'Download a real place (its streets, lanes, buildings with their real heights, colours, materials, roof shapes and parts — towers, domes, spires — parks, rivers and water) from OpenStreetMap and save it in the build as assets/city.json for the drive kit (createDriveGame({ city: "/assets/city.json" })). For a game with several cities, call it once per city with its own path (assets/cities/tokyo.json) and list them in createDriveGame({ cities: [...] }). place: a district or city, e.g. "Downtown Los Angeles, California", "Midtown Manhattan, New York", "The Strip, Las Vegas". radius: metres around its centre (700 is a good driving area; up to 1500). Takes up to two minutes. The game must show "© OpenStreetMap contributors" (the kit does).',
     input: z
       .object({
         build: BuildId,
@@ -770,7 +770,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
         path: z.string().regex(/^assets\/[A-Za-z0-9_/-]{1,80}\.json$/).default('assets/city.json'),
       })
       .strict(),
-    output: z.object({ path: z.string(), name: z.string(), roads: z.number(), buildings: z.number(), attribution: z.string(), use: z.string() }),
+    output: z.object({ path: z.string(), name: z.string(), roads: z.number(), buildings: z.number(), landmarks: z.array(z.string()), attribution: z.string(), use: z.string() }),
     approval: 'never',
     consequential: false,
     idempotent: true,
@@ -789,7 +789,16 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
         throw fail('city_failed', e instanceof Error ? e.message : String(e));
       }
       const rel = run(() => d.projects.writeBinary(i.build, i.path, Buffer.from(c.json)));
-      return { path: rel, name: c.name, roads: c.roads, buildings: c.buildings, attribution: c.attribution, use: `createDriveGame({ city: "/${rel}" }) — or buildCity(world, await (await fetch("/${rel}")).json(), { physics })` };
+      const landmarks = c.landmarks ?? [];
+      return {
+        path: rel,
+        name: c.name,
+        roads: c.roads,
+        buildings: c.buildings,
+        landmarks,
+        attribution: c.attribution,
+        use: `createDriveGame({ city: "/${rel}" }) — or buildCity(world, await (await fetch("/${rel}")).json(), { physics }).${landmarks.length ? ` Famous buildings here: ${landmarks.slice(0, 8).join(', ')}. Only if the user wants one to look exactly real: make it with build__model (a detailed scale model of that building, no logos) and add landmarks: [{ name: "${landmarks[0]}", model: "/assets/landmarks/x.glb" }] (in cities: [...] put landmarks on that city).` : ''}`,
+      };
     },
   });
 
@@ -798,7 +807,7 @@ export function buildCapabilities(d: BuildDeps): AnyCapability[] {
     id: 'build.model',
     title: 'Make a realistic 3D model for a game',
     description:
-      'Make a realistic 3D model (a textured .glb) from a description, for a game: a car, a vehicle, a prop. Keo makes a studio picture of it with AI, then turns the picture into a 3D model (takes a few minutes). Describe it like a car photographer would: body style, era, colour and finish, details (e.g. "a low two-door supercar, sharp LED headlights, matte black with carbon details, big rear wing"); never a real brand or logo. Use the file as a car\'s model in the drive kit (cars: [{ …, model: "/assets/cars/name.glb" }]) or with loadCarModel: the kit fits it by itself (turns it nose-forward, real size for its style, finds and cuts out its wheels so they turn, puts the physics wheels on its axles, adds lights). A car is described whole, side-on or three-quarter, all four wheels showing. Garage paint cannot recolour it, so put the colour in the description. It costs Studio credits and the user approves each one.',
+      'Make a realistic 3D model (a textured .glb) from a description, for a game: a car, a vehicle, a prop, or a famous building for a real city (createDriveGame landmarks: [{ name, model }] puts it in place of that building, at its real height). Keo makes a studio picture of it with AI, then turns the picture into a 3D model (takes a few minutes). Describe it like a car photographer would: body style, era, colour and finish, details (e.g. "a low two-door supercar, sharp LED headlights, matte black with carbon details, big rear wing"); never a real brand or logo. Use the file as a car\'s model in the drive kit (cars: [{ …, model: "/assets/cars/name.glb" }]) or with loadCarModel: the kit fits it by itself (turns it nose-forward, real size for its style, finds and cuts out its wheels so they turn, puts the physics wheels on its axles, adds lights). A car is described whole, side-on or three-quarter, all four wheels showing. Garage paint cannot recolour it, so put the colour in the description. It costs Studio credits and the user approves each one.',
     input: z
       .object({
         build: BuildId,

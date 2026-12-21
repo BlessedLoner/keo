@@ -1348,7 +1348,7 @@ export class Services {
         describe: (pngs, prompt, signal) => this.askVision(pngs, prompt, signal),
         city: async (place, radius, signal) => {
           const c = await fetchCity({ place, radius }, (url, init) => fetch(url, init) as never, signal);
-          return { json: JSON.stringify(c), name: c.name, roads: c.roads.length, buildings: c.buildings.length, attribution: c.attribution };
+          return { json: JSON.stringify(c), name: c.name, roads: c.roads.length, buildings: c.buildings.length, attribution: c.attribution, landmarks: (c.landmarks ?? []).map((l) => l.name) };
         },
         allowedFile: (p) => this.fileSearch.allowed(p),
         get siteMessages() {
