@@ -333,11 +333,8 @@ export function buildBuildings(group, city, opts = {}) {
   const rand = rng(Math.round((city.center?.lat ?? 1) * 1000) + 7);
   const shadows = opts.shadows !== false;
   const lm = new Set((opts.landmarks ?? []).map((n) => String(n).toLowerCase()));
-  const byStyle = new Map(); // facade style → wall geometries (of the merged city)
-  const roofs = { tiles: new Tris(), slate: new Tris() };
-  const gableWalls = new Map(); // facade style → Tris
   const landmarkParts = new Map(); // name → { walls: Map(style → geos), roof: Tris, gable: Map }
-  const wallMeshes = new Map(); // 200 m square → its walls for the physics
+  const plans = []; // what each building looks like; drawn after (all at once, or area by area)
   const roofOf = new Map();
   const beacons = [];
   const total = look.walls.reduce((n, w) => n + w[1], 0);
@@ -437,58 +434,19 @@ export function buildBuildings(group, city, opts = {}) {
     if (!b.roof && shape !== 'flat') rh = Math.min(rh, 8);
     roofOf.set(b, shape);
 
+    const plan = { b, base, top, rh, shape, style, wallCol };
     if (!b.hidden) {
-      const key = landmarkOf.get(b) ?? null;
-      const into = key
-        ? (landmarkParts.get(key) ?? landmarkParts.set(key, { walls: new Map(), roof: new Tris(), gable: new Map(), tiles: false }).get(key))
-        : null;
-      const wg = walls(b, base, top, wallCol);
-      const list = into ? into.walls : byStyle;
-      if (wg) {
-        if (!list.has(style)) list.set(style, []);
-        list.get(style).push(wg);
-      }
-      const gl = into ? into.gable : gableWalls;
-      if (!gl.has(style)) gl.set(style, new Tris());
       // Roof colour: the map's, else copper-green domes, the city's roof colours, dark flat roofs.
       const round = shape === 'dome' || shape === 'onion' || shape === 'cone';
       const roofHex = b.roofColor ?? (round && rand() < 0.5 ? '#6f9c88' : shape === 'flat' ? (glassy ? '#33363a' : '#4a4c50') : look.roofs[Math.floor(rand() * look.roofs.length)]);
-      const tiles = look.tiles && shape !== 'flat' && shape !== 'mansard' && !b.roofColor;
-      const rt = into ? into.roof : tiles ? roofs.tiles : roofs.slate;
-      roof(b, shape, top, rh, rt, gl.get(style), tint(roofHex, 0.05), wallCol);
+      plan.tiles = look.tiles && shape !== 'flat' && shape !== 'mansard' && !b.roofColor;
+      plan.roofCol = tint(roofHex, 0.05);
       if (b.h > 80 && !b.part) {
         const [cx, cz] = centroid(b.pts);
         beacons.push([cx, b.h + 1.5, cz]);
       }
     }
-
-    // Collisions: the outline's walls (not its parts), up to 40 m, gathered per 200 m square into one
-    // triangle mesh (a few hundred shapes for a whole city, instead of one or more per building).
-    // Courtyards stay open; cars have continuous collision, so thin walls are never driven through.
-    if (opts.physics && !b.part) {
-      const h = Math.min(b.h, 40);
-      const [cx, cz] = centroid(b.pts);
-      const key = `${Math.floor(cx / 200)},${Math.floor(cz / 200)}`;
-      let mesh = wallMeshes.get(key);
-      if (!mesh) wallMeshes.set(key, (mesh = { v: [], i: [] }));
-      for (const ring of [b.pts, ...(b.holes ?? [])]) {
-        for (let k = 0; k < ring.length; k++) {
-          const [ax, az] = ring[k];
-          const [bx, bz] = ring[(k + 1) % ring.length];
-          if (ax === bx && az === bz) continue;
-          const n = mesh.v.length / 3;
-          mesh.v.push(ax, 0, az, bx, 0, bz, bx, h, bz, ax, h, az);
-          mesh.i.push(n, n + 1, n + 2, n, n + 2, n + 3);
-        }
-      }
-    }
-  }
-  if (opts.physics) {
-    const { world: pw, RAPIER } = opts.physics;
-    for (const { v, i } of wallMeshes.values()) {
-      if (!i.length) continue;
-      pw.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(v), new Uint32Array(i)).setFriction(0.3).setRestitution(0.05));
-    }
+    plans.push(plan);
   }
 
   // Materials: one per facade style (windows glow at night), shared by the city and the landmarks.
@@ -515,16 +473,136 @@ export function buildBuildings(group, city, opts = {}) {
     return mesh;
   };
   const drawWalls = (to, wallsByStyle, gables) => {
+    const meshes = [];
     for (const style of new Set([...wallsByStyle.keys(), ...gables.keys()])) {
       const list = [...(wallsByStyle.get(style) ?? [])];
       const g = gables.get(style)?.geometry();
       if (g) list.push(g);
-      if (list.length) add(to, mergeGeometries(list), facadeMat(style));
+      if (list.length) meshes.push(add(to, mergeGeometries(list), facadeMat(style)));
+    }
+    return meshes;
+  };
+  const newBatch = () => ({ walls: new Map(), gable: new Map(), roofs: { tiles: new Tris(), slate: new Tris() }, physics: new Map() });
+  const drawOne = (p, batch) => {
+    const { b } = p;
+    if (!b.hidden) {
+      const key = landmarkOf.get(b) ?? null;
+      const into = key
+        ? (landmarkParts.get(key) ?? landmarkParts.set(key, { walls: new Map(), roof: new Tris(), gable: new Map(), tiles: false }).get(key))
+        : null;
+      const wg = walls(b, p.base, p.top, p.wallCol);
+      const list = into ? into.walls : batch.walls;
+      if (wg) {
+        if (!list.has(p.style)) list.set(p.style, []);
+        list.get(p.style).push(wg);
+      }
+      const gl = into ? into.gable : batch.gable;
+      if (!gl.has(p.style)) gl.set(p.style, new Tris());
+      const rt = into ? into.roof : p.tiles ? batch.roofs.tiles : batch.roofs.slate;
+      roof(b, p.shape, p.top, p.rh, rt, gl.get(p.style), p.roofCol, p.wallCol);
+    }
+    // Collisions: the outline's walls (not its parts), up to 40 m, gathered per 200 m square into one
+    // triangle mesh (a few hundred shapes for a whole city, instead of one or more per building).
+    // Courtyards stay open; cars have continuous collision, so thin walls are never driven through.
+    if (opts.physics && !b.part) {
+      const h = Math.min(b.h, 40);
+      const [cx, cz] = centroid(b.pts);
+      const key = `${Math.floor(cx / 200)},${Math.floor(cz / 200)}`;
+      let mesh = batch.physics.get(key);
+      if (!mesh) batch.physics.set(key, (mesh = { v: [], i: [] }));
+      for (const ring of [b.pts, ...(b.holes ?? [])]) {
+        for (let k = 0; k < ring.length; k++) {
+          const [ax, az] = ring[k];
+          const [bx, bz] = ring[(k + 1) % ring.length];
+          if (ax === bx && az === bz) continue;
+          const n = mesh.v.length / 3;
+          mesh.v.push(ax, 0, az, bx, 0, bz, bx, h, bz, ax, h, az);
+          mesh.i.push(n, n + 1, n + 2, n, n + 2, n + 3);
+        }
+      }
     }
   };
-  drawWalls(group, byStyle, gableWalls);
-  add(group, roofs.slate.geometry(), roofMats.slate);
-  add(group, roofs.tiles.geometry(), roofMats.tiles);
+  /**
+   * The steps that draw a finished batch (one merged mesh per facade style, the roofs, its walls for
+   * the physics); each returns the meshes it made. Done one at a time, so a frame never waits long.
+   */
+  const finishSteps = (batch) => {
+    const steps = [];
+    for (const style of new Set([...batch.walls.keys(), ...batch.gable.keys()])) steps.push(() => drawWalls(group, new Map([[style, batch.walls.get(style) ?? []]]), new Map([[style, batch.gable.get(style) ?? new Tris()]])));
+    steps.push(() => [add(group, batch.roofs.slate.geometry(), roofMats.slate)], () => [add(group, batch.roofs.tiles.geometry(), roofMats.tiles)]);
+    if (opts.physics) {
+      const { world: pw, RAPIER } = opts.physics;
+      for (const { v, i } of batch.physics.values()) {
+        if (!i.length) continue;
+        steps.push(() => (pw.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(v), new Uint32Array(i)).setFriction(0.3).setRestitution(0.05)), []));
+      }
+    }
+    return steps;
+  };
+  const finish = (batch) => finishSteps(batch).flatMap((step) => step().filter(Boolean));
+
+  // A small city is drawn at once. A big one (opts.area, in metres) is drawn in squares: those
+  // within opts.near of opts.from now (landmarks too), the rest later with more(), nearest first.
+  const squares = new Map();
+  const now = newBatch();
+  const from = opts.from ?? { x: 0, z: 0 };
+  for (const p of plans) {
+    const [cx, cz] = centroid(p.b.pts);
+    if (!opts.area || landmarkOf.has(p.b)) {
+      drawOne(p, now);
+      continue;
+    }
+    const key = `${Math.floor(cx / opts.area)},${Math.floor(cz / opts.area)}`;
+    if (!squares.has(key)) squares.set(key, { x: (Math.floor(cx / opts.area) + 0.5) * opts.area, z: (Math.floor(cz / opts.area) + 0.5) * opts.area, plans: [], done: 0 });
+    squares.get(key).plans.push(p);
+  }
+  const near = opts.near ?? 0;
+  const waiting = [];
+  for (const sq of squares.values()) {
+    // Near: the square's nearest edge is close to the start.
+    const dx = Math.max(0, Math.abs(sq.x - from.x) - opts.area / 2);
+    const dz = Math.max(0, Math.abs(sq.z - from.z) - opts.area / 2);
+    if (dx * dx + dz * dz < near * near) {
+      const batch = newBatch();
+      for (const p of sq.plans) drawOne(p, batch);
+      opts.onSquare?.(finish(batch));
+    } else waiting.push(sq);
+  }
+  finish(now);
+  let current = null; // the square being drawn, a few buildings a frame
+  const edge = (sq, x, z) => Math.hypot(Math.max(0, Math.abs(sq.x - x) - opts.area / 2), Math.max(0, Math.abs(sq.z - z) - opts.area / 2));
+  /**
+   * Draws more of the waiting squares (the one nearest x, z first) for about `ms` milliseconds, or
+   * `rush` ms while that square is within sight (opts.near + 300 m); each finished square is handed
+   * to opts.onSquare(meshes). Returns how many squares still wait.
+   */
+  const more = (x, z, ms = 6, rush = 22) => {
+    const start = performance.now();
+    let end = start + ms;
+    while (performance.now() < end) {
+      if (!current) {
+        if (!waiting.length) return 0;
+        let best = 0;
+        for (let i = 1; i < waiting.length; i++) if ((waiting[i].x - x) ** 2 + (waiting[i].z - z) ** 2 < (waiting[best].x - x) ** 2 + (waiting[best].z - z) ** 2) best = i;
+        current = waiting.splice(best, 1)[0];
+        current.batch = newBatch();
+      }
+      if (edge(current, x, z) < near + 300) end = start + rush;
+      if (current.done < current.plans.length) drawOne(current.plans[current.done++], current.batch);
+      else {
+        current.steps ??= finishSteps(current.batch);
+        current.meshes ??= [];
+        const step = current.steps.shift();
+        if (step) current.meshes.push(...step().filter(Boolean));
+        if (!current.steps.length) {
+          const meshes = current.meshes;
+          current = null;
+          opts.onSquare?.(meshes);
+        }
+      }
+    }
+    return waiting.length + (current ? 1 : 0);
+  };
   const landmarkGroups = new Map();
   for (const [name, parts] of landmarkParts) {
     const g = new THREE.Group();
@@ -534,7 +612,7 @@ export function buildBuildings(group, city, opts = {}) {
     group.add(g);
     landmarkGroups.set(name, g);
   }
-  return { facadeMats: [...facadeMats.values()], beacons, roofOf: (b) => roofOf.get(b) ?? 'flat', landmarkGroups, look };
+  return { facadeMats: [...facadeMats.values()], beacons, roofOf: (b) => roofOf.get(b) ?? 'flat', landmarkGroups, look, more, waiting: () => waiting.length + (current ? 1 : 0) };
 }
 
 function inside(ring, x, z) {

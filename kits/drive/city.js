@@ -210,7 +210,23 @@ export function buildCity(world, city, opts = {}) {
 
   // Buildings (buildings.js): real colours, materials, roofs and parts from the map; the city's look
   // where the map says little; listed landmarks drawn apart so a model can replace them.
-  const built = buildBuildings(group, city, { look: opts.look, landmarks: opts.landmarks, physics: opts.physics, shadows });
+  // A big city (over 3 km across) is drawn in 600 m squares: those near the start now, the rest a
+  // little each frame while you play (nearest first), so the game starts quickly.
+  const big = (city.radius ?? 0) > 1600;
+  const chunks = []; // parts hidden when far away (see update)
+  const squareMeshes = new Set();
+  const addSquare = (meshes) => {
+    const cam = world.camera.position;
+    for (const mesh of meshes) {
+      mesh.geometry.computeBoundingBox();
+      const bb = mesh.geometry.boundingBox;
+      chunks.push({ mesh, box: [bb.min.x, bb.min.z, bb.max.x, bb.max.z] });
+      squareMeshes.add(mesh);
+      mesh.visible = Math.hypot(Math.max(0, bb.min.x - cam.x, cam.x - bb.max.x), Math.max(0, bb.min.z - cam.z, cam.z - bb.max.z)) < 1500;
+    }
+  };
+  const areas = big ? { area: 600, near: opts.near ?? 800, from: city.spawn ?? { x: 0, z: 0 }, onSquare: addSquare } : {};
+  const built = buildBuildings(group, city, { look: opts.look, landmarks: opts.landmarks, physics: opts.physics, shadows, ...areas });
   const facadeMats = built.facadeMats;
   const beacons = built.beacons;
   // Red aviation lights on the skyscrapers.
@@ -267,7 +283,6 @@ export function buildCity(world, city, opts = {}) {
 
   // Small things (trees, parked cars) are drawn in 200 m squares: squares out of view are skipped
   // and squares far from the camera are hidden (in update), so a big city stays fast.
-  const chunks = [];
   const inCells = (list, xzOf) => {
     const cells = new Map();
     for (const it of list) {
@@ -672,8 +687,7 @@ export function buildCity(world, city, opts = {}) {
 
   // A big city (over 3 km across): its merged roads, walls and roofs are cut into 600 m squares,
   // and squares lost in the haze are not drawn. Smaller cities are drawn whole, as before.
-  const big = (city.radius ?? 0) > 1600;
-  if (big) chunks.push(...chunkMeshes(group, 600, new Set([ground])));
+  if (big) chunks.push(...chunkMeshes(group, 600, new Set([ground, ...squareMeshes])));
 
   let lastCull = -1;
   // Roads: a little glossy at night; in rain they turn into dark mirrors that catch every light.
@@ -708,11 +722,16 @@ export function buildCity(world, city, opts = {}) {
     landmarks: city.landmarks ?? [],
     /** The look used where the map gives no colours (a LOOKS entry from buildings.js). */
     look: built.look,
+    /** How many 600 m squares of a big city are still to be drawn (0 when it is all there). */
+    squaresLeft: () => built.waiting(),
     /** Puts a realistic model in place of a famous building: { name, model: '/assets/…glb', turn?, scale?, height? }. */
     placeLandmark: (o) => placeLandmark(group, city, built.landmarkGroups, o),
     /** Moves the traffic lights on (call once a frame with the game time in seconds). */
     update(time) {
       clockNow = time;
+      // A big city: draw a little more of the squares still waiting (a few ms a frame; more when
+      // the next one is in sight).
+      if (built.waiting()) built.more(world.camera.position.x, world.camera.position.z);
       // Hide far squares of trees and parked cars (checked four times a second).
       if (Math.abs(time - lastCull) > 0.25) {
         lastCull = time;

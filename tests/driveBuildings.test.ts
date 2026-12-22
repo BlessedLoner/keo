@@ -183,4 +183,33 @@ describe('rivers and big cities', () => {
     expect(parts.reduce((n: number, p: any) => n + p.geometry.getAttribute('position').count / 3, 0)).toBe(tris);
     for (const p of parts) expect(p.geometry.getAttribute('uv')).toBeTruthy();
   });
+
+  it('draws a big city near the start first and the rest a square at a time, the same as drawn at once', () => {
+    // 60 blocks in a row, 100 m apart, from x = 0 to 5900.
+    const blocks = Array.from({ length: 60 }, (_, k) => ({ kind: 'apartments', h: 18, pts: [[k * 100, 0], [k * 100 + 40, 0], [k * 100 + 40, 30], [k * 100, 30]] }));
+    const base = { name: 'Row', country: 'France', center: { lat: 48.85, lon: 2.35 }, roads: [], buildings: blocks };
+    const physicsFor = (walls: number[]) => ({ world: { createCollider: () => undefined }, RAPIER: { ColliderDesc: { trimesh: (_v: Float32Array, i: Uint32Array) => (walls.push(i.length / 6), { setFriction: () => ({ setRestitution: () => ({}) }) }) } } });
+    const tris = (g: THREE.Group) => g.children.reduce((n, m: any) => n + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
+
+    const whole = new THREE.Group();
+    const wallsWhole: number[] = [];
+    const once = kit.buildBuildings(whole, structuredClone(base), { physics: physicsFor(wallsWhole) });
+    expect(once.waiting()).toBe(0);
+
+    const split = new THREE.Group();
+    const wallsSplit: number[] = [];
+    const squares: number[] = [];
+    const later = kit.buildBuildings(split, structuredClone(base), { physics: physicsFor(wallsSplit), area: 600, near: 700, from: { x: 0, z: 0 }, onSquare: (ms: unknown[]) => squares.push(ms.length) });
+    // Only the squares within 700 m of the start are drawn now (x 0…1200); the other 8 wait.
+    expect(squares.length).toBe(2);
+    expect(later.waiting()).toBe(8);
+    // Drawing the rest, nearest first, a little at a time.
+    let rounds = 0;
+    while (later.more(0, 0, 1, 1) > 0 && rounds < 10000) rounds++;
+    expect(rounds).toBeGreaterThan(8);
+    expect(squares.length).toBe(10);
+    // Every wall and roof is there, and every building has its walls for the physics.
+    expect(tris(split)).toBe(tris(whole));
+    expect(wallsSplit.reduce((a, b) => a + b, 0)).toBe(wallsWhole.reduce((a, b) => a + b, 0));
+  });
 });
