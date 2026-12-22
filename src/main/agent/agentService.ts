@@ -51,8 +51,11 @@ The user talks to Keo and listens to the replies. Answer in one to three short, 
 export const RESUME_NOTE =
   'Keo was restarted while working on this. Carry on from where you stopped: look at your checklist and what is already done (check the current state of the window, page or file first), do not redo finished steps, and finish the rest.';
 
-/** Extra stretches of rounds a long task may take while it keeps making progress (checkpoints). */
-const MAX_CHECKPOINTS = 4;
+/**
+ * Extra stretches of rounds a long task may take while it keeps making progress (checkpoints), within
+ * the time the user lets Keo work on its own (Settings: work.minutes). This many at most, whatever the time.
+ */
+const MAX_CHECKPOINTS = 40;
 const FREE_PLAN_ROUNDS = 3;
 /** Studio's step list on screen is progress only, like the checklist: its rounds are free too, up to this many. */
 const STUDIO_STEPS_TOOL = 'studio__checklist';
@@ -97,6 +100,12 @@ export function cutOffNote(tools: string[]): string {
 
 /** How many times a reply is sent back to check and fix a build before the user is told it is unproven. */
 const BUILD_FINISH_NUDGES = 3;
+/** A project's files changed this turn: Keo is sent back this many times to prove the change with a check. */
+const CODE_FINISH_NUDGES = 2;
+const CODE_CHANGE = new Set(['files.edit', 'files.change', 'files.write', 'files.move']);
+const CODE_PROOF = new Set(['files.check', 'files.run_script', 'terminal.run']);
+const CODE_FINISH_NOTE =
+  '[Keo application note — not typed by the user] You changed files in the project but have not proven the change since your last edit. Before you finish, run the project’s check (files__check typecheck/test/build, or terminal__run with its test or build command) and fix what it reports, then run it again until it passes. If the project has no way to check (plain documents, no tests), re-read the changed parts with files__read and say plainly that there was no automatic check.';
 
 /** Said to the model only, when it would end while a build it changed has no passing check since. */
 export function buildFinishNote(builds: Array<{ id: string; open: string; problems: string[] }>): string {
@@ -701,6 +710,11 @@ export class AgentService {
       let finishNudged = false;
       let deadEndNudged = false;
       let buildNudges = 0;
+      // The project's files: when they last changed and when a check last passed (call counter).
+      let codeStep = 0;
+      let codeChangedAt = -1;
+      let codeProvedAt = -1;
+      let codeNudges = 0;
       let cutRetries = 0;
       // What worked earlier in this conversation: a reply that sums it up is not making anything up.
       const earlier = this.conversations
@@ -739,24 +753,30 @@ export class AgentService {
       let roundBase = 0;
       let checkpoints = 0;
       let lastProgress = tracker.progress;
+      const workStarted = Date.now();
+      const workBudgetMs = (settings.work?.minutes ?? 30) * 60_000;
       for (let iteration = 0; ; iteration++) {
         const used = iteration - freeRounds - roundBase;
         if (used >= roundLimit()) {
           const now = tracker.progress;
           const open = (meta.plan?.steps ?? []).filter((s) => s.status === 'pending' || s.status === 'in_progress').length;
-          if (open > 0 && checkpoints < MAX_CHECKPOINTS && now > lastProgress && !signal.aborted) {
+          // Work still moving forward goes on (with a checklist still open, or without one): Keo stops
+          // when the goal is met, when it needs the user, when it stops making progress, or at the time limit.
+          const inTime = Date.now() - workStarted < workBudgetMs;
+          if ((open > 0 || !meta.plan) && inTime && checkpoints < MAX_CHECKPOINTS && now > lastProgress && !signal.aborted) {
             checkpoints++;
             lastProgress = now;
             roundBase += used;
             const steps = meta.plan?.steps ?? [];
-            note(`${text && !text.endsWith('\n') ? '\n\n' : ''}_Checkpoint ${checkpoints}: ${steps.filter((s) => s.status === 'done').length} of ${steps.length} steps done — carrying on._\n\n`);
+            note(`${text && !text.endsWith('\n') ? '\n\n' : ''}_Checkpoint ${checkpoints}: ${steps.length ? `${steps.filter((s) => s.status === 'done').length} of ${steps.length} steps done` : 'still making progress'} — carrying on._\n\n`);
             meta.checkpoints = checkpoints;
             // Saved, so a restart can pick the work up from here (see resumeInterrupted).
             this.conversations.updateMessage(assistant.id, { content: text, meta });
             this.log.info('agent.checkpoint', { checkpoint: checkpoints, open, rounds: iteration }, correlationId);
             continue;
           }
-          text += `${text ? '\n\n' : ''}_Stopped after ${roundLimit()} tool rounds (limit set in Settings). Say “continue” to carry on._`;
+          const minutes = Math.round((Date.now() - workStarted) / 60_000);
+          text += `${text ? '\n\n' : ''}${!inTime ? `_Worked on this for ${minutes} minutes on my own (the limit in Settings). Say “continue” to carry on._` : `_Stopped after ${roundLimit() + roundBase} tool rounds without new progress. Say “continue” to carry on, or tell me what to try._`}`;
           cut = 'the rest (Keo reached its step limit; say “continue”)';
           break;
         }
@@ -790,7 +810,7 @@ export class AgentService {
                 // The checklist changes on every step: it rides at the end of the request, so the start
                 // (instructions, tools, the conversation so far) stays the same and can be cached.
                 system: SYSTEM_PROMPT + (settings.voice.voiceFirst || spokenTurn ? VOICE_FIRST : '') + groupPrompts() + this.systemExtra(conversationId) + this.pendingContext(conversationId),
-                messages: withTrailingNote(messages, planContext(planned, meta.plan)),
+                messages: withTrailingNote(messages, planContext(planned, meta.plan, toolRounds)),
                 tools,
                 maxOutputTokens: maxOut,
                 correlationId,
@@ -958,6 +978,21 @@ export class AgentService {
             const p = openBuilds[0]!;
             note(`\n\n> ⚠ Keo: the build is not proven to work yet — ${p.open}${p.problems.length ? ` (${p.problems.slice(0, 3).join('; ')})` : ''}. Say “keep fixing” to carry on.`);
           }
+          // Like Claude Code and Codex: a change to a project is proven (tests, typecheck, build) before Keo says it is done.
+          const unproven = codeChangedAt >= 0 && codeProvedAt < codeChangedAt;
+          if (unproven && !openBuilds.length && !issue && !waitsOnUser && codeNudges < CODE_FINISH_NUDGES && used + 1 < roundLimit()) {
+            codeNudges++;
+            this.log.warn('agent.code_unproven', { nudge: codeNudges }, correlationId);
+            if (text && !text.endsWith('\n')) note('\n\n');
+            messages.push({ role: 'assistant', content: [{ type: 'text', text: result.text || '(no text)' }], native: result.native });
+            messages.push({ role: 'user', content: [{ type: 'text', text: CODE_FINISH_NOTE }] });
+            phase('thinking');
+            continue;
+          }
+          if (unproven && !waitsOnUser && codeNudges >= CODE_FINISH_NUDGES) {
+            this.log.warn('agent.code_left_unproven', {}, correlationId);
+            note('\n\n> ⚠ Keo: the change was not proven by a check (tests, typecheck or build) yet. Say “check it” to run one.');
+          }
           break;
         }
         if (result.stopReason === 'max_tokens') {
@@ -1016,6 +1051,24 @@ export class AgentService {
             maxOut = outputLimit(provider, info);
           }
         }
+        const callOpts = {
+          conversationId,
+          sourceMessageId,
+          correlationId,
+          signal,
+          turn,
+          messageId: assistant.id,
+          // Persist the pending request so it is visible even to views opened later.
+          onPending: (a: ToolActivity) => {
+            upsert(a);
+            flush(true);
+          },
+        };
+        // Reading tools asked for together (files, code search, notes…) start at the same time; their
+        // results are taken in order below, so everything else works as before.
+        const early = new Map<string, ReturnType<AgentService['handleToolCall']>>();
+        const together = result.toolCalls.filter((c) => this.parallelSafe(c.name));
+        if (together.length > 1) for (const c of together) early.set(c.id, this.handleToolCall(c, callOpts));
         for (const call of result.toolCalls) {
           if (call.name === LOAD_TOOLS) {
             // Groups this conversation leaves out (the old video pipeline inside Studio) stay out.
@@ -1094,20 +1147,11 @@ export class AgentService {
           }
           turnGroups.add(groupOf(call.name));
           const stepStarted = Date.now();
-          const r = await this.handleToolCall(call, {
-            conversationId,
-            sourceMessageId,
-            correlationId,
-            signal,
-            turn,
-            messageId: assistant.id,
-            // Persist the pending request so it is visible even to views opened later.
-            onPending: (a) => {
-              upsert(a);
-              flush(true);
-            },
-          });
+          const r = await (early.get(call.id) ?? this.handleToolCall(call, callOpts));
           r.activity.ms = Date.now() - stepStarted;
+          codeStep++;
+          if (r.activity.outcome === 'executed' && CODE_CHANGE.has(r.activity.capabilityId)) codeChangedAt = codeStep;
+          if (r.activity.outcome === 'executed' && CODE_PROOF.has(r.activity.capabilityId) && r.verification === 'verified') codeProvedAt = codeStep;
           toolMs += r.activity.ms;
           upsert(r.activity);
           this.notePending(conversationId, call, r);
@@ -1250,6 +1294,17 @@ export class AgentService {
     this.log.info('agent.turn_finished', { conversationId, status: finalStatus, chars: text.length, ending: ending?.kind ?? null }, correlationId);
     this.emit({ type: 'turn_finished', conversationId, message: final });
     return final;
+  }
+
+  /**
+   * A call that may run at the same time as others of its round: it only reads (files, code, notes,
+   * memory), never asks for approval, never uses the screen and is not a web lookup (those are counted).
+   */
+  private parallelSafe(toolName: string): boolean {
+    if (toolName === LOAD_TOOLS || toolName === PLAN_TOOL) return false;
+    const id = this.registry.resolveToolName(toolName);
+    const cap = id ? this.registry.get(id) : undefined;
+    return !!cap && cap.risk === 'read' && cap.approval === 'never' && !cap.consequential && !id!.startsWith('web.') && !this.onScreen(toolName) && !cap.permissions.some((p) => p.startsWith('desktop.') || p.startsWith('screen'));
   }
 
   /** A step that works the mouse, keyboard or apps on screen. */

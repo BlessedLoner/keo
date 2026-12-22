@@ -40,7 +40,9 @@ export function groupOf(toolName: string): ToolGroup {
       return 'research';
     case 'agents':
       // Keo Agents (helpers in their own browser window) go with the website tools they use.
-      return op === 'start' ? 'webapps' : 'research';
+      return op === 'start' ? 'webapps' : op === 'explore' ? 'files' : 'research';
+    case 'terminal':
+      return 'files';
     case 'files':
       return op === 'search' ? 'core' : op === 'look_at_pictures' ? 'pictures' : 'files';
     case 'create':

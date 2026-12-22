@@ -54,6 +54,10 @@ import { appCapabilities } from './capabilities/apps';
 import { researchCapabilities } from './capabilities/research';
 import { screenCapabilities, type Mark } from './capabilities/screen';
 import { computerCapabilities, MESSAGING_APP, MESSAGING_TITLE } from './capabilities/computer';
+import { workModeAllows } from './agent/workMode';
+import { instructionsSection, projectInstructions } from './agent/instructions';
+import { ChatSummaries, SUMMARY_SYSTEM, summaryPrompt, toSummarise } from './agent/chatSummary';
+import { riskyCommand, terminalCapabilities } from './capabilities/terminal';
 import { comboKeys, type InputLane } from './desktop/inputLane';
 import { CapabilityError } from './capabilities/types';
 import { ControlSession, type ControlUi } from './desktop/fullControl';
@@ -1211,6 +1215,7 @@ export class Services {
         workRoot: () => path.join(d.profile.userData, 'research'),
       }),
       ...fileCapabilities(capDeps),
+      ...terminalCapabilities(),
       ...manageFileCapabilities({
         allowed: (p) => this.fileSearch.allowed(p),
         enabled: () => getSettings().files.searchEnabled,
@@ -1438,6 +1443,9 @@ export class Services {
       // Full control: Keo works the computer freely in a conversation with the user — looking,
       // clicking, typing, opening apps. Anything that sends, pays, deletes or posts still asks.
       if (getSettings().permissions.fullControl && task.conversationId && (tier === 'routine' || tier === 'important') && FULL_CONTROL_FREE.test(step.capabilityId)) return 'hands_free';
+      // Work mode (the user turned it on for this project): editing, checking, the project's own
+      // scripts, safe commands and commits there go ahead, so Keo can change, test and fix on its own.
+      if (task.conversationId && workModeAllows(step.capabilityId, step.input, getSettings().work, riskyCommand)) return 'hands_free';
       // Hands-free approves everything except critical actions (pay, buy, delete, sign in, run code).
       if (level === 'always_ask' || tier === 'critical') return null;
       if (level === 'important_only' && (tier !== 'routine' || step.capabilityId.startsWith('access.'))) return null;
@@ -1454,6 +1462,10 @@ export class Services {
 
     const context = new ContextBuilder(this.conversations, this.memory, this.projects);
     context.extraContext = (text) => this.people.context(text);
+    // Long chats: what no longer fits is summarised (not dropped), so a long task is not forgotten.
+    const summaries = new ChatSummaries(path.join(d.profile.userData, 'chat-summaries.json'));
+    context.summary = (conversationId) => summaries.get(conversationId);
+    context.onTrimmed = (conversationId, oldestKeptAt) => void this.summarise(summaries, conversationId, oldestKeptAt);
     context.folders = () => this.knownFolders();
     context.projectWork = (projectId) => {
       const w = this.projectWork(projectId);
@@ -1563,8 +1575,8 @@ export class Services {
     this.agent.minToolRounds = (conversationId) => Math.max(this.studioConversations.has(conversationId) ? 24 : 0, getSettings().permissions.fullControl ? 60 : 0);
     this.agent.systemExtra = (conversationId) =>
       this.jobs.isJobConversation(conversationId)
-        ? this.live.agentContext() + this.researchContext() + this.videoContext() + this.studioContext(conversationId) + this.jobs.jobContext(conversationId) + this.board.context(`Job: ${this.jobs.titleFor(conversationId) ?? ''}`, true)
-        : this.agentExtra(conversationId);
+        ? this.live.agentContext() + this.researchContext() + this.videoContext() + this.studioContext(conversationId) + this.jobs.jobContext(conversationId) + this.board.context(`Job: ${this.jobs.titleFor(conversationId) ?? ''}`, true) + this.instructionsContext(this.jobs.userConversation(conversationId))
+        : this.agentExtra(conversationId) + this.instructionsContext(conversationId);
     this.agentExtra = (conversationId?: string) =>
       this.live.agentContext() +
       this.researchContext() +
@@ -2309,6 +2321,50 @@ export class Services {
       await new Promise((r) => setTimeout(r, 40));
     }
     return { ok: false, result: null, error: 'Still running.', code: 'timeout' };
+  }
+
+  /** The user's standing instructions and the project's instruction files (KEO.md, AGENTS.md, CLAUDE.md). */
+  private instructionsContext(conversationId: string): string {
+    const s = this.settings.get();
+    const projectId = this.conversations.get(conversationId)?.projectId ?? null;
+    const root = projectId ? s.projectWorkspaces[projectId] : undefined;
+    const name = projectId ? (this.projects.get(projectId)?.name ?? 'this project') : '';
+    return instructionsSection(s.work.instructions, root ? { name, files: projectInstructions(root) } : null);
+  }
+
+  /** Conversations whose summary is being written now (one at a time each). */
+  private summarising = new Set<string>();
+
+  /**
+   * Brings a long chat's summary up to date with the messages that no longer fit (in the background,
+   * with the quickest model the user has; never with a fixed model).
+   */
+  private async summarise(store: ChatSummaries, conversationId: string, oldestKeptAt: string): Promise<void> {
+    if (this.summarising.has(conversationId)) return;
+    const old = store.get(conversationId);
+    const all = this.conversations.recentMessages(conversationId, 400);
+    const add = toSummarise(all, oldestKeptAt, old);
+    // A few messages at a time are not worth a call; they wait for the next ones.
+    if (add.length < 4 && !(add.length && !old)) return;
+    this.summarising.add(conversationId);
+    try {
+      const provider = this.providers.active();
+      const fast = provider.id === 'keo' && this.account.models().some((m) => m.id === 'keo-fast') ? 'keo-fast' : provider.selectedModel();
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), 60_000);
+      const r = await provider
+        .stream({ model: fast, system: SUMMARY_SYSTEM, maxOutputTokens: 900, tools: [], correlationId: `sum_${Date.now().toString(36)}`, messages: [{ role: 'user', content: [{ type: 'text', text: summaryPrompt(old, add) }] }] }, { onText: () => undefined }, stop.signal)
+        .finally(() => clearTimeout(timer));
+      const text = r.text.trim().slice(0, 2400);
+      if (text) {
+        store.set(conversationId, { upTo: add[add.length - 1]!.createdAt, text });
+        this.log.info('agent.chat_summarised', { messages: add.length, chars: text.length });
+      }
+    } catch (e) {
+      this.log.warn('agent.chat_summary_failed', { error: e instanceof Error ? e.message.slice(0, 160) : String(e) });
+    } finally {
+      this.summarising.delete(conversationId);
+    }
   }
 
   /** Files the user sent from their phone in the last day (newest first). */

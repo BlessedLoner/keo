@@ -1591,9 +1591,19 @@ function Agent({ s, patch }: { s: Settings; patch: Patch }) {
         {num('contextMessageLimit', 'Recent messages in context', 'Upper bound on history sent per request.', 2, 200)}
         {num('contextCharBudget', 'History character budget', 'Older messages beyond this are left out.', 2000, 400000)}
         {num('memoryTopK', 'Memories per request', 'Most relevant confirmed memories included.', 0, 30)}
-        {num('maxToolIterations', 'Max tool rounds per reply', 'Stops runaway tool loops.', 1, 20)}
+        {num('maxToolIterations', 'Tool rounds before a checkpoint', 'Keo saves its progress after this many steps and carries on while it is still getting somewhere.', 1, 20)}
         {num('approvalWaitSeconds', 'Wait for approval (seconds)', 'After this the reply continues and the task stays pending.', 10, 1800)}
         {num('maxBackgroundJobs', 'Background jobs at once', 'Long requests (research, video) run in the background; more wait in a queue. Only one at a time uses the mouse and keyboard.', 1, 6)}
+        <div className="field">
+          <label htmlFor="work-minutes">Work on its own for up to (minutes)</label>
+          <input id="work-minutes" className="input" type="number" min={5} max={240} defaultValue={s.work.minutes} onBlur={(e) => void patch({ work: { minutes: Math.max(5, Math.min(240, Number(e.target.value) || 30)) } })} />
+          <span className="hint">How long Keo keeps going on one goal by itself before it checks in with you. It still stops at once when it needs your OK.</span>
+        </div>
+      </div>
+      <div className="field" style={{ marginTop: 12 }}>
+        <label htmlFor="work-instructions">Standing instructions</label>
+        <textarea id="work-instructions" className="input" rows={4} maxLength={4000} defaultValue={s.work.instructions} placeholder="For example: Use British English. Keep replies short. In code, write tests for every change." onBlur={(e) => void patch({ work: { instructions: e.target.value } })} />
+        <span className="hint">Keo follows these in every task. In a project, it also follows a KEO.md, AGENTS.md or CLAUDE.md file in the project folder.</span>
       </div>
       <MorningBriefing s={s} patch={patch} />
     </section>

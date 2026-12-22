@@ -70,7 +70,9 @@ function WorkspaceCard({ projectId }: { projectId: string }) {
   const ui = useUi();
   const app = useApp();
   const folder = app.settings.data?.projectWorkspaces[projectId] ?? null;
+  const workOn = app.settings.data?.work.projects[projectId] === true;
   const [scripts, setScripts] = useState<string[] | null>(null);
+  const setWork = (on: boolean) => void invoke('settings:update', { patch: { work: { projects: { [projectId]: on } } } }).catch((e) => ui.error(errText(e)));
   const choose = async () => {
     try {
       const r = await invoke('projects:pickWorkspace', { projectId });
@@ -98,9 +100,19 @@ function WorkspaceCard({ projectId }: { projectId: string }) {
           <span className="mono">{folder}</span>
           <br />
           <span className="muted">
-            Keo can list and read files here. Every edit shows a diff and needs your OK (a backup is kept in .keo-backups); running a script{scripts && scripts.length ? ` (${scripts.join(', ')})` : ''} needs a click each time.
+            {workOn
+              ? 'Work mode is on: Keo edits files here (a backup is kept in .keo-backups), runs checks, the project’s scripts and safe commands, and commits with git, without asking each time. Installing, deleting, pushing, deploying and anything outside this folder still ask.'
+              : `Keo can list and read files here. Every edit shows a diff and needs your OK (a backup is kept in .keo-backups); running a script${scripts && scripts.length ? ` (${scripts.join(', ')})` : ''} or a command needs a click each time.`}
           </span>
         </p>
+      ) : null}
+      {folder ? (
+        <label className="row small" style={{ gap: 8, marginTop: 8, cursor: 'pointer' }}>
+          <input type="checkbox" checked={workOn} onChange={(e) => setWork(e.target.checked)} aria-label="Work mode" />
+          <span>
+            <strong>Work mode</strong> <span className="muted">— let Keo work on its own in this folder: change, test and fix until the job is done</span>
+          </span>
+        </label>
       ) : (
         <p className="muted small" style={{ marginBottom: 0 }}>Choose a folder to let Keo work on this project’s files (code, websites, documents). Keo never touches files outside it.</p>
       )}

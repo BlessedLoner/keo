@@ -13,7 +13,7 @@ export const PLAN_TOOL = 'plan__update';
 export const PLAN_TOOL_SPEC: ToolSpec = {
   name: PLAN_TOOL,
   description:
-    'Show the user your working checklist for a request that needs several steps or tools, and keep it current. Send the whole list each time: 2–8 short steps, each with a status. Call it in the same reply as your first action, then again as steps finish or fail (record key facts you found in the step note). Never use it for a simple question or a single action. It does not run anything and is not an approval (when the user wants to approve a plan before anything runs, that is task__propose_plan instead — never both).',
+    'Show the user your working checklist for a request that needs several steps or tools, and keep it current. Send the whole list each time: 2–15 short steps, each with a status. Call it in the same reply as your first action, then again as steps finish or fail (record key facts you found in the step note). Never use it for a simple question or a single action. It does not run anything and is not an approval (when the user wants to approve a plan before anything runs, that is task__propose_plan instead — never both).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -21,7 +21,7 @@ export const PLAN_TOOL_SPEC: ToolSpec = {
       steps: {
         type: 'array',
         minItems: 1,
-        maxItems: 8,
+        maxItems: 15,
         items: {
           type: 'object',
           properties: {
@@ -46,7 +46,7 @@ const STATUSES = new Set<PlanStep['status']>(['pending', 'in_progress', 'done', 
 export function parsePlan(input: unknown): { plan: WorkPlan } | { error: string } {
   const steps = (input as { steps?: unknown } | null)?.steps;
   if (!Array.isArray(steps) || steps.length === 0) return { error: 'steps must be a non-empty list.' };
-  if (steps.length > 8) return { error: 'Use at most 8 steps; merge small ones.' };
+  if (steps.length > 15) return { error: 'Use at most 15 steps; merge small ones.' };
   const out: PlanStep[] = [];
   for (const [i, s] of steps.entries()) {
     const o = (s ?? {}) as Record<string, unknown>;
@@ -88,12 +88,16 @@ export function renderPlan(plan: WorkPlan): string {
 }
 
 /** Per-turn instructions for a request that needs several steps (added to the system text for that turn only). */
-export function planContext(planned: boolean, plan: WorkPlan | undefined): string {
+export function planContext(planned: boolean, plan: WorkPlan | undefined, toolRounds = 0): string {
   if (plan) {
     return `\n\n# Your working plan (shown to the user as a checklist)\n${renderPlan(plan)}\nKeep it current with ${PLAN_TOOL} as steps finish or fail. A step is done only when its "done when" is met by something you saw in a tool result: put that in its note. Before your final answer, every step must be done, failed or skipped, and the goal must be met or you say plainly what is missing.`;
   }
+  // Work that turned out bigger than it looked: it gets a checklist too, so it is finished, not dropped.
+  if (!planned && toolRounds >= 3) {
+    return `\n\n# This is turning into several steps\nCall ${PLAN_TOOL} now with the goal and a checklist of what is done and what is left (each with doneWhen), together with your next action, and work through it to the end. Stop only when the goal is met, when you need the user's permission or an answer only they have, or when every way you can think of has failed (then say exactly what you tried).`;
+  }
   if (!planned) return '';
-  return `\n\n# This request needs several steps\nFirst be sure what the user will have at the end. In your first reply, call ${PLAN_TOOL} with that goal and a short checklist (2–8 steps, each with doneWhen: what will show the step worked, something a tool can check) together with your first action — not on its own. Then work through it: after each action, check its result (the tool's verification, or re-read the window, page or file) before marking the step done. If a step fails, do not repeat the same call: try another tool or different input, or ask the user. Record key facts in step notes, since older tool results are shortened on long runs. Finish with what was done, what was checked, and what is still open.`;
+  return `\n\n# This request needs several steps\nFirst be sure what the user will have at the end. In your first reply, call ${PLAN_TOOL} with that goal and a short checklist (2–15 steps, each with doneWhen: what will show the step worked, something a tool can check) together with your first action — not on its own. Then work through it: after each action, check its result (the tool's verification, or re-read the window, page or file) before marking the step done. If a step fails, do not repeat the same call: try another tool or different input, or ask the user. Record key facts in step notes, since older tool results are shortened on long runs. Finish with what was done, what was checked, and what is still open.`;
 }
 
 // ---------------------------------------------------------------------------

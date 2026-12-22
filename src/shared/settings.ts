@@ -254,6 +254,21 @@ export const SettingsSchema = z
       .prefault({}),
     /** Project id → workspace folder the user chose with the folder picker. */
     projectWorkspaces: z.record(z.string().regex(/^[\w-]{1,80}$/), z.string().min(3).max(400)).default({}),
+    /**
+     * How Keo works through a goal on its own. `projects`: project id → Work mode on (opt-in, off by
+     * default; only the user turns it on, in the project's page): edits, checks, the project's scripts,
+     * safe terminal commands and commits there run without a click. Sending, deploying, pushing,
+     * installing and deleting still ask. `minutes`: how long Keo keeps going on one goal by itself
+     * before it checks in. `instructions`: the user's standing instructions for every task.
+     */
+    work: z
+      .object({
+        projects: z.record(z.string().regex(/^[\w-]{1,80}$/), z.boolean()).default({}),
+        minutes: z.number().int().min(5).max(240).default(30),
+        instructions: z.string().max(4000).default(''),
+      })
+      .strict()
+      .prefault({}),
     shortcuts: z
       .object({
         commandBarEnabled: z.boolean().default(true),
