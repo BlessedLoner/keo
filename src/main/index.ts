@@ -22,6 +22,7 @@ import { pathToFileURL } from 'node:url';
 import { KEO_CLOUD } from '../shared/cloud';
 import { pushChannels } from '../shared/ipc';
 import { Win32Backend } from './desktop/backend';
+import { InputLane } from './desktop/inputLane';
 import { APP_ID, resolveProfile, type ProfileInfo } from './env/profile';
 import { createHandlers } from './ipc/handlers';
 import { originOf, registerIpc } from './ipc/router';
@@ -798,6 +799,8 @@ app.whenReady().then(() => {
         },
       studioJob: (jobId, job) => sendRenderJob(jobId, job),
         desktopBackend: new Win32Backend(profile.runtimeDir, log),
+        // Live mode's fast keyboard and mouse (its own helper, started when Live turns on).
+        inputLane: process.platform === 'win32' ? new InputLane({ runtimeDir: profile.runtimeDir, log }) : undefined,
         captureSource: new ElectronWindowCapture(),
         imageTools: electronImageTools,
         clipboard: { readText: () => clipboard.readText(), writeText: (t) => clipboard.writeText(t) },

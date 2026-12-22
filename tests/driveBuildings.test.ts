@@ -189,7 +189,7 @@ describe('rivers and big cities', () => {
     const blocks = Array.from({ length: 60 }, (_, k) => ({ kind: 'apartments', h: 18, pts: [[k * 100, 0], [k * 100 + 40, 0], [k * 100 + 40, 30], [k * 100, 30]] }));
     const base = { name: 'Row', country: 'France', center: { lat: 48.85, lon: 2.35 }, roads: [], buildings: blocks };
     const physicsFor = (walls: number[]) => ({ world: { createCollider: () => undefined }, RAPIER: { ColliderDesc: { trimesh: (_v: Float32Array, i: Uint32Array) => (walls.push(i.length / 6), { setFriction: () => ({ setRestitution: () => ({}) }) }) } } });
-    const tris = (g: THREE.Group) => g.children.reduce((n, m: any) => n + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
+    const tris = (g: any) => g.children.reduce((n: number, m: any) => n + (m.geometry.index ? m.geometry.index.count : m.geometry.getAttribute('position').count) / 3, 0);
 
     const whole = new THREE.Group();
     const wallsWhole: number[] = [];

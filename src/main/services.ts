@@ -53,7 +53,8 @@ import { accessCapabilities } from './capabilities/access';
 import { appCapabilities } from './capabilities/apps';
 import { researchCapabilities } from './capabilities/research';
 import { screenCapabilities, type Mark } from './capabilities/screen';
-import { computerCapabilities } from './capabilities/computer';
+import { computerCapabilities, MESSAGING_APP, MESSAGING_TITLE } from './capabilities/computer';
+import { comboKeys, type InputLane } from './desktop/inputLane';
 import { CapabilityError } from './capabilities/types';
 import { ControlSession, type ControlUi } from './desktop/fullControl';
 import { videoCapabilities } from './capabilities/video';
@@ -146,7 +147,9 @@ import { KEO_CLOUD } from '../shared/cloud';
 import { LiveSpeech, type LiveSocket } from './voice/liveSpeech';
 import { CallEar } from './voice/callEar';
 import { CHECK_PROMPT, checkTimes, footageToCheck, readCheck, type CaptionCheck } from './studio/burnedCaptions';
-import { LiveMode, type LiveRunResult } from './voice/liveMode';
+import { BRAIN_SYSTEM, brainPrompt, describeAction, lineReader, type BrainAction, type BrainScene } from './voice/liveBrain';
+import { LiveMode, type HandResult, type LiveRunResult } from './voice/liveMode';
+import { LiveReflexes } from './voice/liveReflexes';
 import type { LiveCommand } from './voice/liveCommands';
 import { screenMap } from './desktop/fastHands';
 import { aiVideoCost, DRAFT_SECONDS, draftCost, filmCost, parseShotPlan, SHOT_MODELS, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlan, type ShotModelId } from '../shared/studioAiVideo';
@@ -157,6 +160,8 @@ export interface ServiceDeps {
   profile: ProfileInfo;
   cipher: SecretCipher;
   desktopBackend: DesktopBackend;
+  /** Live mode's fast keyboard and mouse (the Keo app only; tests and checks leave it out). */
+  inputLane?: InputLane;
   captureSource: WindowCaptureSource;
   imageTools: ImageTools;
   testProvider?: TestProvider | null;
@@ -574,6 +579,15 @@ export class Services {
     this.tasks = new TaskOrchestrator(this.taskRepo, this.registry, this.audit, this.log, getSettings);
     this.grants = new GrantService(this.audit);
     this.desktop = new DesktopService(d.desktopBackend);
+    this.inputLane = d.inputLane ?? null;
+    if (this.inputLane?.supported()) {
+      const lane = this.inputLane;
+      this.liveMode.equip({
+        hands: { front: () => lane.front(), act: (a: BrainAction) => this.liveHand(a), releaseAll: () => lane.releaseAll(), holding: () => lane.holding() },
+        reflexes: new LiveReflexes(path.join(d.profile.userData, 'live-reflexes.json')),
+        screen: () => this.liveScreen(),
+      });
+    }
     this.control = new ControlSession({
       ui: () => {
         const u = this.ui.control;
@@ -1975,6 +1989,8 @@ export class Services {
 
   stopAll(reason?: 'user_took_over'): { cancelledTurns: number; cancelledTasks: number; revokedGrants: number } {
     this.control.end('stopped');
+    // Live lets go of every key it holds and stops what it was doing (it keeps listening).
+    this.liveMode.interrupt();
     let cancelledTurns = 0;
     const note = reason === 'user_took_over' ? 'Keo stopped because the mouse or keyboard was used while it was working, and handed the computer back. Nothing more was done. Say “continue” to carry on from here.' : undefined;
     for (const id of this.agent.activeConversations()) if (this.agent.cancel(id, note)) cancelledTurns++;
@@ -2062,7 +2078,115 @@ export class Services {
     hush: () => this.push('presence:command', { type: 'stop_speaking' }),
     changed: (v) => this.push('live:state', v),
     log: { info: (e, d) => this.log.info(e, d), warn: (e, d) => this.log.warn(e, d) },
+    brain: (scene, onAction, signal) => this.liveBrain(scene, onAction, signal),
   });
+
+  private readonly inputLane: InputLane | null;
+
+  /**
+   * Live's brain: Keo's fast model streams small actions for what the user said, one JSON line each,
+   * handed on the moment a line is complete (so the first key is pressed while the rest is still being
+   * written, and long writing is typed as it is made). Uses the user's own AI connection (OpenRouter,
+   * Keo Cloud…) and model choice: never a fixed model.
+   */
+  private async liveBrain(scene: BrainScene, onAction: (a: BrainAction) => void, signal: AbortSignal): Promise<void> {
+    const provider = this.providers.active();
+    const fast = provider.id === 'keo' && this.account.models().some((m) => m.id === 'keo-fast') ? 'keo-fast' : provider.selectedModel();
+    const reader = lineReader(onAction);
+    let text = '';
+    const r = await provider.stream(
+      {
+        model: fast,
+        system: BRAIN_SYSTEM,
+        maxOutputTokens: 3000,
+        tools: [],
+        correlationId: `liveb_${Date.now().toString(36)}`,
+        messages: [{ role: 'user', content: [{ type: 'text', text: brainPrompt(scene) }] }],
+      },
+      {
+        onText: (delta) => {
+          if (signal.aborted) return;
+          text += delta;
+          reader.push(text);
+        },
+      },
+      signal,
+    );
+    if (!signal.aborted) reader.end(r.text || text);
+  }
+
+  /** Names of things on the screen in front, for Live's brain (a quick look; empty when it cannot). */
+  private async liveScreen(): Promise<string[]> {
+    const a = await this.desktop.backend.userActivity();
+    if (!a.foreground) return [];
+    const snap = await this.desktop.backend.uiaSnapshot(a.foreground, { maxNodes: 300, maxDepth: 25, budgetMs: 500 });
+    const out = new Set<string>();
+    for (const it of screenMap(snap, 120)) if (it.control && it.name && it.name.length <= 50) out.add(it.name);
+    return [...out].slice(0, 60);
+  }
+
+  /**
+   * One quick action from Live (a key, a held key, the mouse, typing) through the fast lane, with the
+   * same rules as Keo's own key tool: only with Full control on, never into Keo's own windows, and
+   * Enter in a chat or mail app or Delete in File Explorer waits for the user's spoken yes.
+   */
+  private async liveHand(a: BrainAction): Promise<HandResult> {
+    const lane = this.inputLane;
+    if (!lane) return { ok: false, error: 'Live keys work in the Keo app on Windows.' };
+    if (!this.settings.get().permissions.fullControl) return { ok: false, error: 'Live needs Full control to use the keyboard and mouse. Turn it on in Settings, Permissions.' };
+    // Esc goes through Keo's own key tool: Esc is also Keo's stop key, which steps aside for it there.
+    if (a.do === 'key' && /^(esc|escape)$/i.test(a.key.trim()) && !a.hold_ms) {
+      const r = await this.runLiveAction('computer.keys', { combo: 'escape' }, false);
+      return { ok: r.ok, ...(r.error ? { error: r.error } : {}) };
+    }
+    try {
+      const front = await lane.front();
+      if (!front) return { ok: false, error: 'I could not tell which app is in front.' };
+      if (front.pid === process.pid) return { ok: false, error: 'Keo’s own window is in front. Click the app you want first.' };
+      const chat = MESSAGING_APP.test(front.process) || MESSAGING_TITLE.test(front.title);
+      switch (a.do) {
+        case 'key':
+        case 'down': {
+          const keys = comboKeys(a.key);
+          if (!keys) return { ok: false, error: `“${a.key}” is not a key I know.` };
+          const last = keys[keys.length - 1];
+          const shifted = keys.includes('shift');
+          if (last === 'enter' && chat && !shifted) return { ok: false, needsYes: { capabilityId: 'computer.keys', input: { combo: 'enter', effect: 'sends' }, what: `press Enter in ${front.process}`, effect: 'sends' } };
+          if (last === 'delete' && /^explorer$/i.test(front.process)) return { ok: false, needsYes: { capabilityId: 'computer.keys', input: { combo: a.key, effect: 'deletes' }, what: 'press Delete in File Explorer', effect: 'deletes' } };
+          if (a.do === 'down') await lane.down(a.key);
+          else await lane.press(a.key, a.hold_ms ?? 0);
+          break;
+        }
+        case 'up':
+          await lane.up(a.key);
+          break;
+        case 'mouse':
+          await lane.mouse(a.button, { ...(a.hold_ms ? { holdMs: a.hold_ms } : {}), ...(a.hold ? { hold: true } : {}) });
+          break;
+        case 'mouse_up':
+          await lane.mouseUp(a.button);
+          break;
+        case 'move':
+          await lane.move(a.dx, a.dy);
+          break;
+        case 'scroll':
+          await lane.wheel((a.dir === 'up' ? 1 : -1) * (a.amount ?? 5));
+          break;
+        case 'type': {
+          // In a chat a new line must not send the message: Shift+Enter there.
+          const n = await lane.type(a.text, { newLineSafe: chat });
+          if (n < 0) return { ok: false, error: 'Keo’s own window is in front. Click the app you want first.' };
+          break;
+        }
+        default:
+          return { ok: false, error: 'That is not a keyboard or mouse step.' };
+      }
+      this.audit.record({ kind: 'capability.execution', decision: 'live_instruction', capabilityId: 'live.hands', detail: { summary: describeAction(a).slice(0, 160), app: front.process } });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
 
   /**
    * A spoken sentence Live mode's reader did not recognise, mapped onto ONE step by the fast model
@@ -5213,6 +5337,7 @@ export class Services {
     await this.telegramApi.close().catch(() => undefined);
     await this.chatHost?.shutdown();
     this.desktop.backend.dispose();
+    this.inputLane?.stop();
     this.log.info('app.shutdown', {});
     this.db.close();
     // A log handed in by the app (one for every account it opens) stays open for the next account.

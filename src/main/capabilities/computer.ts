@@ -64,8 +64,8 @@ const RISKY_NAME = /\b(send|post|publish|tweet|share now|pay|buy|purchase|place 
 const CLICKABLE = /^(Button|SplitButton|MenuItem|Hyperlink|ListItem|TabItem|CheckBox|RadioButton)$/;
 
 /** Apps where Enter usually sends a message. */
-const MESSAGING_APP = /^(whatsapp(\.root)?|telegram|signal|slack|discord|teams|ms-teams|msteams|skype|outlook|olk|hxoutlook|thunderbird|mailspring|messenger|viber|zoom|element|wechat|line)$/i;
-const MESSAGING_TITLE = /\b(whatsapp|messenger|telegram|slack|discord|gmail|inbox|outlook|mail|teams|instagram|direct|chat)\b/i;
+export const MESSAGING_APP = /^(whatsapp(\.root)?|telegram|signal|slack|discord|teams|ms-teams|msteams|skype|outlook|olk|hxoutlook|thunderbird|mailspring|messenger|viber|zoom|element|wechat|line)$/i;
+export const MESSAGING_TITLE = /\b(whatsapp|messenger|telegram|slack|discord|gmail|inbox|outlook|mail|teams|instagram|direct|chat)\b/i;
 
 /** Modifiers in Full control: the Windows key too (Win+R, Win+D, Win+E…). */
 const MODIFIERS: Record<string, number> = { ctrl: 0x11, control: 0x11, shift: 0x10, alt: 0x12, win: 0x5b, windows: 0x5b, meta: 0x5b };

@@ -6,7 +6,9 @@
  * "carry on" resumes it, "stop live" ends it. Anything that sends, posts, pays, deletes or submits
  * waits for a spoken "yes" to that exact action.
  */
+import { describeAction, type BrainAction, type BrainScene } from './liveBrain';
 import { effectOf, parseLive, type LiveCommand } from './liveCommands';
+import { words } from './liveReflexes';
 import type { LiveSession, LiveSpeech } from './liveSpeech';
 
 export type LiveState = 'off' | 'starting' | 'listening' | 'working' | 'waiting_yes' | 'paused';
@@ -29,6 +31,21 @@ export interface LiveRunResult {
   error: string | null;
   /** The error's code (e.g. needs_approval). */
   code?: string | null;
+}
+
+/** What one quick action did (keys, mouse, typing); needsYes: it sends/deletes and waits for a spoken yes. */
+export interface HandResult {
+  ok: boolean;
+  error?: string;
+  needsYes?: { capabilityId: string; input: unknown; what: string; effect: string };
+}
+
+/** Keo's fast hands: the keyboard and mouse, straight to the app in front (see desktop/inputLane). */
+export interface LiveHands {
+  front(): Promise<{ process: string; title: string } | null>;
+  act(a: BrainAction): Promise<HandResult>;
+  releaseAll(): void;
+  holding(): string[];
 }
 
 export interface LiveModeDeps {
@@ -60,7 +77,28 @@ export interface LiveModeDeps {
   graceMs?: number;
   /** Words heard with no pause after them act after this long anyway (default 2500 ms). */
   flushMs?: number;
+  /**
+   * Live's brain (liveBrain): streams actions for what the user said, each handed on the moment it is
+   * complete. Without it, sentences the reader does not know go to interpret / ask as before.
+   */
+  brain?(scene: BrainScene, onAction: (a: BrainAction) => void, signal: AbortSignal): Promise<void>;
+  /** The keyboard and mouse, fast (keys a game reads, held keys, the mouse where it is). */
+  hands?: LiveHands;
+  /** Phrases learned per app: acted on straight from the words as they are heard. */
+  reflexes?: { match(app: string, heard: string[]): { phrase: string; actions: BrainAction[]; length: number } | null; learn(app: string, phrase: string, actions: BrainAction[]): void; phrases(app: string): string[] };
+  /** Names of things on the screen in front (for the brain; kept fresh in the background). */
+  screen?(): Promise<string[]>;
 }
+
+/** One brain run: the words it acts on and what it already did (kept when the user redirects it). */
+interface BrainRun {
+  said: string;
+  done: string[];
+  ctl: AbortController;
+}
+
+/** Words left over after a reflex that need nothing more ("turn right now" → "now"). */
+const FILLER = /^(now|and|ok|okay|please|again|more|then|yes|yeah|go|uh|um|so)$/i;
 
 interface Item {
   text: string;
@@ -88,8 +126,23 @@ export class LiveMode {
   private asking: AbortController | null = null;
   /** What Keo said last and until when it may still be heard (its own voice coming back through the mic). */
   private echo: { words: Set<string>; until: number } | null = null;
+  /** The brain's run now (the user's words being acted on). */
+  private brainRun: BrainRun | null = null;
+  /** Words of the sentence being heard that a reflex already acted on. */
+  private segConsumed = 0;
+  /** Reflex actions run one after another (fast; never waiting for anything else). */
+  private reflexChain: Promise<void> = Promise.resolve();
+  /** The app in front and what is on it, kept fresh while Live is on. */
+  private front: { process: string; title: string } | null = null;
+  private items: string[] = [];
+  private watch: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly d: LiveModeDeps) {}
+
+  /** Gives Live its fast hands (the Keo app on Windows; set once, before Live is used). */
+  equip(o: Pick<LiveModeDeps, 'hands' | 'reflexes' | 'screen'>): void {
+    Object.assign(this.d, o);
+  }
 
   view(): LiveView {
     return { ...this.v, queue: this.queue.map((q) => q.text) };
@@ -133,6 +186,7 @@ export class LiveMode {
       }
       this.set({ state: 'listening' });
       this.armIdle();
+      this.watchFront();
       this.say('Live. Go ahead.');
       this.d.log.info('live.started', { provider: this.session.provider });
     } catch (e) {
@@ -153,10 +207,22 @@ export class LiveMode {
     this.buffer = '';
     this.asking?.abort();
     this.asking = null;
+    this.brainRun?.ctl.abort();
+    this.brainRun = null;
+    this.segConsumed = 0;
+    if (this.watch) clearInterval(this.watch);
+    this.watch = null;
+    this.d.hands?.releaseAll();
     void s?.stop().catch(() => undefined);
     this.set({ active: false, state: 'off', error: error ?? null });
     this.d.onActive?.(false);
     this.d.log.info('live.stopped', { error: !!error, ...(error ? { why: error.slice(0, 160) } : {}) });
+  }
+
+  /** Stop everything (Esc, the stop button): held keys are let go, Live pauses and keeps listening. */
+  interrupt(): void {
+    this.d.hands?.releaseAll();
+    if (this.v.active) this.control('pause');
   }
 
   /** Microphone audio (16 kHz, 16-bit mono PCM). */
@@ -187,9 +253,67 @@ export class LiveMode {
       this.d.hush();
     }
     this.set({ heard: `${this.buffer} ${text}`.trim() });
+    this.reflex(text);
+  }
+
+  /** The app in front, checked a few times a second (fast); the screen's names when it changes. */
+  private watchFront(): void {
+    if (!this.d.hands || this.watch) return;
+    const look = async () => {
+      const f = await this.d.hands!.front().catch(() => null);
+      if (!f) return;
+      const changed = !this.front || f.process !== this.front.process || f.title !== this.front.title;
+      this.front = f;
+      // The screen's names only when the app or page changes (a quick look, queued with Keo's other reads).
+      if (this.d.screen && changed) {
+        this.items = await this.d.screen().catch(() => this.items);
+      }
+    };
+    void look();
+    this.watch = setInterval(() => void look(), 700);
+  }
+
+  /** A learned phrase at the end of what is being said: done now, from the words as they come. */
+  private reflex(text: string): boolean {
+    if (!this.d.reflexes || !this.d.hands || !this.front || this.paused || this.pendingYes) return false;
+    const w = words(text);
+    if (w.length <= this.segConsumed) return false;
+    const m = this.d.reflexes.match(this.front.process, w.slice(this.segConsumed));
+    if (!m) return false;
+    this.segConsumed = w.length;
+    const hands = this.d.hands;
+    this.d.log.info('live.reflex', { words: m.length });
+    this.set({ last: m.phrase });
+    this.reflexChain = this.reflexChain.then(async () => {
+      for (const a of m.actions) {
+        if (a.do === 'wait') await new Promise((res) => setTimeout(res, a.ms));
+        else await hands.act(a).catch(() => undefined);
+      }
+    });
+    return true;
   }
 
   private final(text: string): void {
+    // Words a reflex already acted on (while they were being said) are not acted on again.
+    let skip = this.segConsumed;
+    this.segConsumed = 0;
+    if (!skip && this.reflex(text)) {
+      // The whole sentence came at once (no partial heard): a learned phrase at its end is done now.
+      skip = this.segConsumed;
+      this.segConsumed = 0;
+    }
+    if (skip) {
+      const ws = words(text);
+      const left = ws.length - skip;
+      // What came before the phrase (if anything) still counts: "open the map and turn right".
+      text = left > 0 ? text.trim().split(/\s+/).slice(0, left).join(' ') : '';
+      if (words(text).every((x) => FILLER.test(x))) text = '';
+    }
+    if (!text.trim()) {
+      this.set({ heard: this.buffer });
+      if (this.buffer) this.schedule(this.d.flushMs ?? 2500);
+      return;
+    }
     this.buffer = `${this.buffer} ${text}`.trim();
     this.set({ heard: this.buffer });
     // The instruction is complete when the speech service says the speaker paused (onEnd), never on a
@@ -210,7 +334,10 @@ export class LiveMode {
     // for more words, so "open… Microsoft Edge" said with a pause stays one instruction.
     const cmd = parseLive(said);
     if (cmd && (cmd.kind === 'keys' || cmd.kind === 'scroll' || cmd.kind === 'control')) return this.flush();
-    this.schedule(this.d.graceMs ?? 650);
+    // What goes to the brain starts sooner: more words then simply change what it does (nothing is
+    // lost by starting). "Open… Notepad" said with a pause still waits, so it stays one instruction.
+    const grace = this.d.graceMs ?? 650;
+    this.schedule(this.d.brain && (!cmd || this.brainRun) ? Math.min(grace, this.brainRun ? 120 : 300) : grace);
   }
 
   private flush(): void {
@@ -241,7 +368,22 @@ export class LiveMode {
   heard(said: string): void {
     this.d.log.info('live.heard', { words: said.split(/\s+/).length });
     // A long sentence may hold several instructions: "open the Store, search for GTA, then scroll down".
-    const parts = said.split(/\s*(?:,?\s*\b(?:and then|then|after that|and)\b\s+|[.;,]\s+)(?=(?:open|launch|start|click|double|right|type|write|press|scroll|go|save|copy|paste|select|undo|tap|search|look up|google|close|switch to|play|zoom)\b)/i).filter((p) => p.trim());
+    const parts = splitInstructions(said);
+    if (this.d.brain && !this.pendingYes) {
+      const one = parseLive(said);
+      if (one?.kind === 'control') {
+        this.control(one.what);
+        this.set({});
+        return;
+      }
+      // Keo is already working on what the user said: the new words change or add to it. Anything the
+      // quick reader does not know as a whole goes to the brain too (it acts as the words come).
+      if (this.brainRun || !parts.every((p) => parseLive(p)) || parts.some((p) => composes(parseLive(p)))) {
+        if (this.paused) this.paused = false;
+        void this.think(said);
+        return;
+      }
+    }
     let fresh = false;
     for (const p of parts) {
       const cmd = parseLive(p);
@@ -277,6 +419,10 @@ export class LiveMode {
       return this.stop();
     }
     if (what === 'pause') {
+      // "Stop" / "wait": everything held is let go and what Keo was doing stops at once.
+      this.d.hands?.releaseAll();
+      this.brainRun?.ctl.abort();
+      this.brainRun = null;
       this.paused = true;
       this.set({ state: 'paused' });
       return;
@@ -330,7 +476,7 @@ export class LiveMode {
   }
 
   /** One instruction: a fast step, or Keo's full agent for anything bigger. */
-  private async step(item: Item): Promise<void> {
+  private async step(item: Item, fromBrain = false): Promise<void> {
     const c = item.cmd;
     const t0 = Date.now();
     let capabilityId: string;
@@ -404,10 +550,12 @@ export class LiveMode {
         input = { do: 'type', text: c.text, ...(c.target ? { target: c.target } : {}), ...(c.add ? { mode: 'add' } : {}) };
         break;
       case 'keys':
+        if (this.d.hands) return this.handStep(item, { do: 'key', key: c.combo });
         capabilityId = 'computer.keys';
         input = { combo: c.combo };
         break;
       case 'scroll':
+        if (this.d.hands) return this.handStep(item, { do: 'scroll', dir: c.direction, amount: c.amount });
         capabilityId = 'computer.keys';
         input = KEY_SCROLL(c.direction, c.amount);
         break;
@@ -428,6 +576,11 @@ export class LiveMode {
       this.set({ last: c.kind === 'type' && where ? `“${short(c.text, 50)}” — ${where}` : `${item.text} — done${res?.target ? ` (${res.target})` : ''}` });
       return;
     }
+    // Nothing by that name on the screen (a game, a picture): the brain works out what was meant.
+    if (c.kind === 'click' && this.d.brain && !fromBrain && r.code !== 'needs_approval' && /not_found|no_match|ambiguous/.test(r.code ?? '')) {
+      this.d.log.info('live.click_to_brain', {});
+      return void this.think(item.text);
+    }
     if (r.code === 'needs_approval' && c.kind === 'click') {
       const effect = effectOf(c.target) ?? effectOf(r.error ?? '') ?? 'submits';
       this.pendingYes = { item, capabilityId, input: { ...input, effect }, what: item.text };
@@ -437,6 +590,131 @@ export class LiveMode {
     }
     this.set({ last: short(r.error ?? 'That did not work.', 140) });
     this.say(short(r.error ?? 'That did not work.'));
+  }
+
+  /** One quick action through the fast hands (a spoken key, a scroll). */
+  private async handStep(item: Item, a: BrainAction): Promise<void> {
+    const t0 = Date.now();
+    const r = await this.d.hands!.act(a);
+    this.d.log.info('live.step', { kind: a.do, ok: r.ok, ms: Date.now() - t0, via: 'hands' });
+    if (r.needsYes) return this.askYes(item, r.needsYes);
+    this.set({ last: r.ok ? `${item.text} — done` : short(r.error ?? 'That did not work.', 140) });
+    if (!r.ok) this.say(short(r.error ?? 'That did not work.'));
+  }
+
+  private askYes(item: Item, y: NonNullable<HandResult['needsYes']>): void {
+    this.pendingYes = { item, capabilityId: y.capabilityId, input: y.input, what: y.what };
+    this.set({ state: 'waiting_yes', last: `Waiting for your yes: ${y.what}` });
+    this.say(`That ${y.effect}. Say yes to do it.`);
+  }
+
+  /**
+   * The brain acts on what the user said, streaming actions that run as they come. If a run is going
+   * on, it is stopped and a new one starts with all the words so far and what was already done: the
+   * user changes or adds to what Keo is doing just by talking.
+   */
+  private async think(said: string): Promise<void> {
+    const prev = this.brainRun;
+    prev?.ctl.abort();
+    const run: BrainRun = { said: prev ? `${prev.said} … ${said}`.trim() : said, done: prev ? prev.done : [], ctl: new AbortController() };
+    this.brainRun = run;
+    if (this.asking) {
+      this.asking.abort();
+      this.asking = null;
+    }
+    this.set({ state: 'working' });
+    // Steps already under way (an app opening) finish first, so typing lands in the right place.
+    while (this.draining && !run.ctl.signal.aborted) await new Promise((res) => setTimeout(res, 30));
+    if (run.ctl.signal.aborted) return;
+    const t0 = Date.now();
+    let first = 0;
+    let chain: Promise<void> = Promise.resolve();
+    const onAction = (a: BrainAction) => {
+      if (run.ctl.signal.aborted) return;
+      if (!first) {
+        first = Date.now() - t0;
+        this.d.log.info('live.brain_first', { ms: first });
+      }
+      chain = chain.then(() => (run.ctl.signal.aborted ? undefined : this.doAction(a, run)));
+    };
+    try {
+      await this.d.brain!(
+        { app: this.front, items: this.items, said: run.said, done: run.done, holding: this.d.hands?.holding() ?? [], learned: this.front && this.d.reflexes ? this.d.reflexes.phrases(this.front.process) : [] },
+        onAction,
+        run.ctl.signal,
+      );
+    } catch (e) {
+      if (!run.ctl.signal.aborted) {
+        this.d.log.warn('live.brain_failed', { error: e instanceof Error ? e.message.slice(0, 160) : String(e) });
+        this.set({ last: 'I could not work that out.' });
+        this.say('I could not work that out. Say it another way?');
+      }
+    }
+    await chain;
+    this.d.log.info('live.brain_done', { ms: Date.now() - t0, actions: run.done.length, stopped: run.ctl.signal.aborted });
+    if (this.brainRun === run) {
+      // Finished: the next words start a new instruction.
+      this.brainRun = null;
+      if (this.v.active && !this.pendingYes) this.set({ state: this.paused ? 'paused' : 'listening' });
+    }
+  }
+
+  /** One of the brain's actions. */
+  private async doAction(a: BrainAction, run: BrainRun): Promise<void> {
+    const item: Item = { text: describeAction(a), cmd: null };
+    const viaStep = async (it: Item) => {
+      await this.step(it, true);
+      // A button that sends or pays: Keo waits for the user's yes, and this run ends here.
+      if (this.pendingYes) run.ctl.abort();
+    };
+    switch (a.do) {
+      case 'click':
+        await viaStep({ text: `click ${a.target}`, cmd: { kind: 'click', target: a.target, how: a.how ?? 'click' } });
+        break;
+      case 'open':
+        await viaStep({ text: `open ${a.app}`, cmd: { kind: 'open', app: a.app } });
+        break;
+      case 'search':
+        await viaStep({ text: `search for ${a.query}`, cmd: { kind: 'search', query: a.query } });
+        break;
+      case 'wait':
+        await new Promise((res) => setTimeout(res, a.ms));
+        break;
+      case 'say':
+        this.say(a.text);
+        break;
+      case 'learn':
+        if (this.front) this.d.reflexes?.learn(this.front.process, a.phrase, a.actions);
+        break;
+      case 'agent': {
+        const ctl = new AbortController();
+        this.asking = ctl;
+        run.ctl.signal.addEventListener('abort', () => ctl.abort(), { once: true });
+        const reply = await this.d.ask(a.task, ctl.signal).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+        if (this.asking === ctl) this.asking = null;
+        if (!ctl.signal.aborted && reply) {
+          this.set({ last: short(reply, 140) });
+          this.say(short(reply));
+        }
+        break;
+      }
+      default: {
+        if (!this.d.hands) return;
+        const r = await this.d.hands.act(a);
+        if (r.needsYes) {
+          run.ctl.abort();
+          this.askYes(item, r.needsYes);
+          return;
+        }
+        if (!r.ok) {
+          this.set({ last: short(r.error ?? 'That did not work.', 140) });
+          return;
+        }
+      }
+    }
+    if (run.ctl.signal.aborted) return;
+    run.done.push(describeAction(a));
+    this.set({ last: describeAction(a) });
   }
 
   /** Opens an app through Windows' Start search (the Windows key, its name, Enter). */
@@ -460,6 +738,19 @@ export class LiveMode {
     this.echo = { words: new Set(text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []), until: Date.now() + 1500 + text.length * 80 };
     this.d.say(text);
   }
+}
+
+/**
+ * "Write a cover letter for the designer job" asks Keo to write one, not to type those words: the
+ * brain writes it (typed as it is made). "Write hello world" still types the words.
+ */
+function composes(c: LiveCommand | null): boolean {
+  return c?.kind === 'type' && !c.target && /^(me |us |him |her |them )?(a|an|some|my|the|our|another|one|two|three|\d+)\s+(\w+\s+){0,3}(cover letter|letter|e-?mails?|essays?|story|stories|poems?|paragraphs?|summary|reply|response|message|post|tweet|caption|note|article|report|intro(duction)?|bio|description|proposal|speech|script|outline|list|cv|resume|résumé|review|blog|thank you|apology)\b/i.test(c.text);
+}
+
+/** A long sentence split into its instructions: "open the Store, search for GTA, then scroll down". */
+function splitInstructions(said: string): string[] {
+  return said.split(/\s*(?:,?\s*\b(?:and then|then|after that|and)\b\s+|[.;,]\s+)(?=(?:open|launch|start|click|double|right|type|write|press|scroll|go|save|copy|paste|select|undo|tap|search|look up|google|close|switch to|play|zoom)\b)/i).filter((p) => p.trim());
 }
 
 /** The first sentence, cut short: Live mode talks in a few words. */
