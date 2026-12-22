@@ -283,7 +283,9 @@ export class VoiceMode {
     const queued: Array<Promise<void>> = [];
     const off = this.d.onReplyText?.((delta) => {
       raw += delta;
-      const end = lastSentenceEnd(raw);
+      // The first words are said as soon as one short sentence is ready ("Sure."); later parts in
+      // longer pieces, so the voice flows.
+      const end = lastSentenceEnd(raw, spokenUpTo === 0 ? 8 : 25);
       if (end <= spokenUpTo || !this.alive(session) || this.wasCut(turn)) return;
       const chunk = spokenVersion(raw.slice(spokenUpTo, end), 400);
       spokenUpTo = end;
@@ -434,8 +436,11 @@ export class VoiceMode {
   }
 }
 
-/** End (exclusive) of the last finished sentence in streamed text, outside code blocks; 0 if none. */
-export function lastSentenceEnd(text: string): number {
+/**
+ * End (exclusive) of the last finished sentence in streamed text, outside code blocks; 0 if none.
+ * `min`: the shortest first part worth saying on its own.
+ */
+export function lastSentenceEnd(text: string, min = 25): number {
   if ((text.match(/```/g)?.length ?? 0) % 2 === 1) return 0; // inside a code block
   let end = 0;
   const re = /[.!?…](?=\s)|\n\s*\n/g;
@@ -443,7 +448,7 @@ export function lastSentenceEnd(text: string): number {
     const at = m.index + m[0].length;
     // A decimal point or a short abbreviation is not the end of a sentence.
     if (m[0] === '.' && /\b(e\.g|i\.e|etc|vs|mr|mrs|ms|dr|no)\.$/i.test(text.slice(Math.max(0, at - 5), at))) continue;
-    if (at >= 25) end = at;
+    if (at >= min) end = at;
   }
   return end;
 }

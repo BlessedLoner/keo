@@ -62,7 +62,8 @@ export class ChatController {
   }
 
   /** Sends `text` (in a new conversation when none is given); returns the conversation id. */
-  async send(conversationId: string | null, text: string, o: { voice?: boolean; onDone?: (m: PhoneMessage) => void; attachments?: Attachment[] } = {}): Promise<string> {
+  /** `onText`: the reply so far, while it is written (a call says it sentence by sentence). */
+  async send(conversationId: string | null, text: string, o: { voice?: boolean; onDone?: (m: PhoneMessage) => void; onText?: (soFar: string) => void; attachments?: Attachment[] } = {}): Promise<string> {
     const s = this.d.store;
     const words = text.trim();
     const pics = (o.attachments ?? []).slice(0, 4);
@@ -83,11 +84,11 @@ export class ChatController {
     this.running.set(id, { controller, messageId: reply.id, text: '' });
     if (o.onDone) this.finished.set(reply.id, o.onDone);
     this.d.changed(id);
-    void this.run(id, reply, controller, !!o.voice);
+    void this.run(id, reply, controller, !!o.voice, o.onText);
     return id;
   }
 
-  private async run(id: string, reply: PhoneMessage, controller: AbortController, voice: boolean): Promise<void> {
+  private async run(id: string, reply: PhoneMessage, controller: AbortController, voice: boolean, onText?: (soFar: string) => void): Promise<void> {
     const s = this.d.store;
     const history = (await s.messages(id)).filter((m) => m.id !== reply.id);
     // The pictures of the latest few messages that have them go to Keo's AI as pictures.
@@ -107,6 +108,11 @@ export class ChatController {
           const cur = this.running.get(id);
           if (cur) cur.text = soFar;
           this.d.changed(id);
+          try {
+            onText?.(soFar);
+          } catch {
+            /* the listener's problem, never the reply's */
+          }
         },
         controller.signal,
         { voice, images },

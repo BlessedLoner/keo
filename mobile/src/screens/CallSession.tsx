@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KEO_CLOUD } from '../../../src/shared/cloud';
-import { CallTurns, firstAndRest, HANG_UP, openListen, PcmFramer, type ListenLine, type ListenSocket } from '../lib/call';
+import { CallTurns, firstAndRest, HANG_UP, openListen, PcmFramer, ReplySpeaker, type ListenLine, type ListenSocket } from '../lib/call';
 import { spokenText } from '../lib/voice';
 import { useKeo } from '../keo';
 import { color, font, space, type } from '../theme';
@@ -193,15 +193,38 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     if (!chat) return;
     const myTurn = ++turn.current;
     setMode('thinking');
+    // Keo starts talking on its first sentence while the rest is still being written: each part is
+    // made into speech the moment it is ready and played in order, one after another.
+    const speaker = new ReplySpeaker((md) => spokenText(md, 100_000));
+    let chain: Promise<void> = Promise.resolve();
+    let parts = 0;
+    const say = (part: string) => {
+      parts++;
+      const audio = chat.voice.speak(part).catch(() => null);
+      chain = chain.then(async () => {
+        const bytes = await audio;
+        if (!bytes || !alive.current || cut.current === myTurn) return;
+        setMode('speaking');
+        saying.current = part;
+        await play(bytes);
+      });
+    };
     try {
       let reply!: (m: { status: string; content: string; meta: Record<string, unknown> }) => void;
       const done = new Promise<{ status: string; content: string; meta: Record<string, unknown> }>((r) => (reply = r));
-      conv.current = await chat.controller.send(conv.current, text, { voice: true, onDone: (m) => reply(m as never) });
+      conv.current = await chat.controller.send(conv.current, text, {
+        voice: true,
+        onDone: (m) => reply(m as never),
+        onText: (soFar) => {
+          if (alive.current && cut.current !== myTurn) for (const p of speaker.next(soFar)) say(p);
+        },
+      });
       const m = await done;
       if (!alive.current || cut.current === myTurn) return;
-      if (m.status !== 'complete') {
-        if (m.status !== 'cancelled') await speak(typeof m.meta.error === 'string' ? m.meta.error : 'Sorry, I could not answer that.', myTurn);
-      } else await speak(m.content, myTurn);
+      if (m.status === 'complete') for (const p of speaker.end(m.content)) say(p);
+      else if (m.status !== 'cancelled' && !parts) say(typeof m.meta.error === 'string' ? m.meta.error : 'Sorry, I could not answer that.');
+      await chain;
+      saying.current = null;
     } catch (e) {
       if (alive.current) setError(e instanceof Error ? e.message : String(e));
     }

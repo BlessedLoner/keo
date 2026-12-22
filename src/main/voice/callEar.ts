@@ -1,4 +1,5 @@
 import type { LiveHandlers, LiveSession } from './liveSpeech';
+import { turnGraceMs } from './turnEnd';
 
 /**
  * The ear of a call with Keo: the microphone streams the whole call (like a phone call), words come
@@ -47,8 +48,11 @@ export class CallEar {
   private idle: ReturnType<typeof setTimeout> | null = null;
   private ready: Heard[] = [];
   private muted = false;
-  /** The person talked over Keo during this sentence. */
+  /** The person talked over Keo during this sentence (and what Keo was doing then). */
   private cutIn = false;
+  private cutWhile: 'speaking' | 'thinking' | null = null;
+  /** The last sentence handed over, and when (more words right after it while Keo thinks belong to it). */
+  private lastTurn: { text: string; at: number } | null = null;
   /** Keo's last words, with when it stopped saying them (its echo can arrive a moment later). */
   private lastSaid: { words: Set<string>; until: number } | null = null;
   private restarting: Promise<boolean> | null = null;
@@ -86,7 +90,8 @@ export class CallEar {
       ...(hints.length ? { hints } : {}),
       onPartial: (t) => this.onPartial(t),
       onFinal: (t) => this.onFinal(t),
-      onEnd: () => this.schedule(this.d.graceMs ?? 700),
+      // A sentence that sounds finished is answered at once; one that stops on "and…" waits longer.
+      onEnd: () => this.schedule(turnGraceMs([...this.finals, this.partial].join(' '), this.d.graceMs ?? 700)),
       onError: (m) => this.d.log.warn('call.ear_error', { message: m.slice(0, 120) }),
       onClosed: () => {
         // The speech service closed mid-call: open it again at the next listen.
@@ -188,6 +193,7 @@ export class CallEar {
     if (!HUSH.test(b) && n < 2 && !(final && n >= 1)) return;
     if (this.isEcho(text)) return;
     this.cutIn = true;
+    this.cutWhile = busy;
     this.d.log.info('call.interrupted', { while: busy, words: n });
     this.d.interrupt();
   }
@@ -223,7 +229,9 @@ export class CallEar {
     this.finals = [];
     this.partial = '';
     const cut = this.cutIn;
+    const cutWhile = this.cutWhile;
     this.cutIn = false;
+    this.cutWhile = null;
     this.d.hearing('');
     if (!text) return;
     if (this.isEcho(text)) {
@@ -233,10 +241,15 @@ export class CallEar {
     const b = bare(text);
     // "Stop" said over Keo only stops it talking; a bare "mm" is not a turn.
     if ((cut && HUSH.test(b)) || FILLER.test(b) && this.d.busy()) return;
-    this.deliver({ text, reason: 'ok' });
+    // Keo started on a sentence and the person went on talking before it answered ("Book a table." …
+    // "for four at eight"): the answer that was stopped is asked again with all their words.
+    const prev = this.lastTurn;
+    const whole = cut && cutWhile === 'thinking' && prev && Date.now() - prev.at < 8000 ? `${prev.text} ${text}` : text;
+    this.deliver({ text: whole, reason: 'ok' });
   }
 
   private deliver(h: Heard): void {
+    if (h.text) this.lastTurn = { text: h.text, at: Date.now() };
     if (this.idle) clearTimeout(this.idle);
     this.idle = null;
     const w = this.waiter;

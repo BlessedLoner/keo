@@ -168,6 +168,25 @@ const HUSH = /^(stop|wait|hold on|hang on|pause|shush|quiet|enough|ok(ay)? stop|
 /** Saying one of these on a call ends it. */
 export const HANG_UP = /^\W*(hang up|end (the )?call|stop the call|bye( bye)?( keo)?|goodbye( keo)?|that'?s all( for now)?)\W*$/i;
 
+/**
+ * How long to wait after the user pauses before their turn counts as finished: a sentence that sounds
+ * complete is answered at once, one that stops on "and…" or "um" waits longer. (The same rule as on
+ * the PC: src/main/voice/turnEnd.ts.)
+ */
+const GOES_ON = /\b(and|but|so|or|because|cause|cos|the|a|an|to|of|with|for|in|on|at|from|if|that|which|who|um+|uh+|er+|erm|like|my|your|his|her|their|our|is|are|was|were|i|we|you|then|also|maybe|about|into|than|when|while|what|how|can|could|would|should|will)$/i;
+export function turnGraceMs(text: string, base: number): number {
+  const t = text.trim();
+  if (!t || !base) return base;
+  const w = t.split(/\s+/);
+  const last = w[w.length - 1]!.replace(/[^\p{L}\p{N}']+/gu, '');
+  if (/,$|…$|-$/.test(t) || GOES_ON.test(last)) return base + 400;
+  if (/\?$/.test(t)) return Math.min(base, 150);
+  if (/[.!]$/.test(t) && w.length >= 2) return Math.min(base, 250);
+  // A one-word answer ("Yes.", "Thanks!") is complete too.
+  if (/[.!]$/.test(t)) return Math.min(base, 350);
+  return base;
+}
+
 const words = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').split(/\s+/).filter(Boolean);
 const bare = (t: string) => words(t).join(' ');
 
@@ -198,6 +217,9 @@ export class CallTurns {
   private ready: Heard[] = [];
   private muted = false;
   private cutIn = false;
+  private cutWhile: 'speaking' | 'thinking' | null = null;
+  /** The last sentence handed over (more words right after it while Keo thinks belong to it). */
+  private lastTurn: { text: string; at: number } | null = null;
   private lastSaid: { words: Set<string>; until: number } | null = null;
 
   constructor(private readonly d: CallTurnsDeps) {}
@@ -220,7 +242,7 @@ export class CallTurns {
   }
 
   paused(): void {
-    if (this.finals.length || this.partial) this.schedule(this.d.graceMs ?? 700);
+    if (this.finals.length || this.partial) this.schedule(turnGraceMs([...this.finals, this.partial].join(' '), this.d.graceMs ?? 700));
   }
 
   setMuted(m: boolean): void {
@@ -276,6 +298,7 @@ export class CallTurns {
     if (!HUSH.test(b) && n < 2) return;
     if (this.isEcho(text)) return;
     this.cutIn = true;
+    this.cutWhile = busy;
     this.d.interrupt();
   }
 
@@ -313,15 +336,20 @@ export class CallTurns {
     this.finals = [];
     this.partial = '';
     const cut = this.cutIn;
+    const cutWhile = this.cutWhile;
     this.cutIn = false;
+    this.cutWhile = null;
     this.d.hearing('');
     if (!text || this.isEcho(text)) return;
     const b = bare(text);
     if ((cut && HUSH.test(b)) || (FILLER.test(b) && this.d.busy())) return;
-    this.deliver({ text, reason: 'ok' });
+    // The user went on talking before Keo answered: the stopped answer is asked again with all their words.
+    const prev = this.lastTurn;
+    this.deliver({ text: cut && cutWhile === 'thinking' && prev && Date.now() - prev.at < 8000 ? `${prev.text} ${text}` : text, reason: 'ok' });
   }
 
   private deliver(h: Heard): void {
+    if (h.text) this.lastTurn = { text: h.text, at: Date.now() };
     if (this.idle) clearTimeout(this.idle);
     this.idle = null;
     const w = this.waiter;
@@ -329,6 +357,66 @@ export class CallTurns {
     if (w) return w(h);
     this.ready.push(h);
     if (this.ready.length > 3) this.ready.shift();
+  }
+}
+
+/**
+ * Keo's reply as it streams in, cut into parts to say: the first as soon as one short sentence is
+ * ready, later ones a sentence or more at a time. Status lines ("_Searching…_") are never said.
+ * `next(soFar)` gives what is newly ready; `end(final)` what is left. About `max` characters are
+ * said in all; then "The rest is in the chat."
+ */
+export class ReplySpeaker {
+  private used = 0;
+  private said = 0;
+  private full = false;
+
+  constructor(private readonly clean: (md: string) => string, private readonly max = 700) {}
+
+  /** The streamed text without a status line at its end, nor an unfinished code block. */
+  private stable(soFar: string): string {
+    let t = soFar.replace(/\n*_[^_\n]*…_\s*$/, '');
+    if ((t.match(/```/g)?.length ?? 0) % 2 === 1) t = t.slice(0, t.lastIndexOf('```'));
+    return t;
+  }
+
+  next(soFar: string): string[] {
+    const t = this.stable(soFar);
+    if (this.full || t.length <= this.used) return [];
+    const min = this.used === 0 ? 8 : 25;
+    let end = 0;
+    const re = /[.!?…](?=\s)|\n\s*\n/g;
+    for (let m = re.exec(t); m; m = re.exec(t)) {
+      const at = m.index + m[0].length;
+      if (m[0] === '.' && /\b(e\.g|i\.e|etc|vs|mr|mrs|ms|dr|no|st)\.$/i.test(t.slice(Math.max(0, at - 5), at))) continue;
+      if (at - this.used >= min) end = at;
+    }
+    if (end <= this.used) return [];
+    const part = t.slice(this.used, end);
+    this.used = end;
+    return this.take(part);
+  }
+
+  end(final: string): string[] {
+    if (this.full) return [];
+    const t = final.length >= this.used ? final.slice(this.used) : '';
+    this.used = final.length;
+    return this.take(t);
+  }
+
+  private take(md: string): string[] {
+    const s = this.clean(md);
+    if (!s) return [];
+    if (this.said + s.length <= this.max) {
+      this.said += s.length;
+      return [s];
+    }
+    this.full = true;
+    const room = this.max - this.said;
+    const cut = s.slice(0, Math.max(0, room));
+    const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '));
+    const head = stop > 0 ? cut.slice(0, stop + 1) : '';
+    return [`${head ? `${head} ` : ''}The rest is in the chat.`];
   }
 }
 
