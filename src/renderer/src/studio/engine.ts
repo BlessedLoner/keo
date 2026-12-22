@@ -1001,8 +1001,34 @@ export function drawText(ctx: CanvasRenderingContext2D, c: TextClip, t: number, 
       chars += w.text.length;
       const r = wordReveal(w.index);
       if (r <= 0) continue;
-      const color = c.highlight && spoken(w.index) ? c.highlight : w.color;
+      const now = spoken(w.index);
+      // The spoken word on a box of the highlight colour: its letters in a colour that reads on it.
+      const boxed = now && c.active === 'box' && !!c.highlight;
+      const color = boxed ? inkOn(c.highlight!) : c.highlight && now ? c.highlight : w.color;
       const x = x0 + w.x;
+      if (!perLetter && now && c.active && c.active !== 'color') {
+        const into = rt - (c.words?.[w.index]?.start ?? rt);
+        const r0 = wordReveal(w.index);
+        const s0 = c.active === 'grow' ? 1 + 0.2 * easeOut(clamp(into / 0.12)) : c.active === 'box' ? 1.06 : 1;
+        const hop = c.active === 'bounce' ? -Math.sin(Math.PI * clamp(into / 0.28)) * px * 0.28 : 0;
+        const jig = c.active === 'shake' && into < 0.25 ? Math.sin(into * 90) * px * 0.05 * (1 - into / 0.25) : 0;
+        ctx.save();
+        ctx.translate(x + w.width / 2 + jig, y + hop);
+        ctx.scale(s0, s0);
+        if (boxed) {
+          const pad = px * 0.14;
+          ctx.save();
+          ctx.globalAlpha = alpha * clamp(r0 * 2);
+          ctx.fillStyle = c.highlight!;
+          ctx.beginPath();
+          ctx.roundRect(-w.width / 2 - pad, -w.size * 0.82 - pad * 0.5, w.width + pad * 2, w.size * 1.08 + pad, px * 0.16);
+          ctx.fill();
+          ctx.restore();
+        }
+        paint(word, -w.width / 2, 0, color ?? fill, alpha * clamp(r0 * 2), blur, w.index, w.font, w.size);
+        ctx.restore();
+        continue;
+      }
       if (!perLetter) {
         // Word by word from a side (or popping): each word travels the last stretch on its own.
         const k = 1 - easeOut(r);
@@ -1049,5 +1075,27 @@ export function drawText(ctx: CanvasRenderingContext2D, c: TextClip, t: number, 
       }
     }
   });
+  // An emoji that pops in above the line when the word it stands for is said.
+  if (c.emoji && rt >= c.emoji.at) {
+    const k = clamp((rt - c.emoji.at) / 0.35);
+    const sc = k < 1 ? 0.3 + 0.7 * EASES.back(k) : 1;
+    ctx.save();
+    ctx.globalAlpha = alpha * clamp(k * 3);
+    ctx.translate(0, top - px * 0.95 - Math.sin(rt * 3) * px * 0.04);
+    ctx.scale(sc, sc);
+    ctx.rotate(Math.sin(rt * 2.4) * 0.08);
+    ctx.font = `${Math.round(px * 1.35)}px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(c.emoji.char, 0, 0);
+    ctx.restore();
+  }
   ctx.restore();
+}
+
+/** Black or white letters, whichever reads on a box of this colour. */
+function inkOn(hex: string): string {
+  const v = parseInt(hex.slice(1, 7), 16);
+  const lum = (0.299 * ((v >> 16) & 255) + 0.587 * ((v >> 8) & 255) + 0.114 * (v & 255)) / 255;
+  return lum > 0.6 ? '#111111' : '#FFFFFF';
 }

@@ -69,7 +69,7 @@ export interface StudioToolDeps {
   reframe: (projectId: string, clipId: string, o: { every?: number; signal: AbortSignal }) => Promise<{ points: number; axis: 'x' | 'y' }>;
   readAloud: (projectId: string, clipId: string, voice: string, signal: AbortSignal) => Promise<{ clip: string; seconds: number }>;
   faceless: (board: Storyboard, o: { projectId?: string; signal: AbortSignal }) => Promise<{ projectId: string; duration: number; scenes: number; pictures: number; voice: string }>;
-  captions: (projectId: string, o: { maxWords: number; style?: Partial<TextStyle>; highlight?: string | null; signal: AbortSignal }) => Promise<{ lines: Array<{ text: string; start: number; end: number }>; words: number; exact: boolean; skipped?: number; fixed?: Array<{ heard: string; meant: string }>; failed?: string[] }>;
+  captions: (projectId: string, o: { maxWords: number; style?: Partial<TextStyle>; highlight?: string | null; active?: 'color' | 'grow' | 'box' | 'bounce' | 'shake'; emoji?: boolean; safe?: boolean; signal: AbortSignal }) => Promise<{ lines: Array<{ text: string; start: number; end: number }>; words: number; exact: boolean; skipped?: number; fixed?: Array<{ heard: string; meant: string }>; failed?: string[] }>;
   /** Shows Keo's step list in the Studio page. */
   checklist: (projectId: string, steps: Step[]) => void;
   ask: (a: StudioAsk) => void;
@@ -574,6 +574,9 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
         maxWords: z.number().int().min(1).max(8).default(3),
         style: TextStyle.partial().optional().describe('Caption look; default bold white capitals with a black outline'),
         highlight: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional().describe('Colour of the word being spoken (null: none); default yellow'),
+        active: z.enum(['color', 'grow', 'box', 'bounce', 'shake']).optional().describe('How the spoken word stands out, as in modern short-form edits: color (only its colour), grow (a little bigger), box (on a box of the highlight colour), bounce (a hop), shake (a punch)'),
+        emoji: z.boolean().optional().describe('An emoji pops in above a line when a word it stands for is said (money 💰, idea 💡…)'),
+        safe: z.boolean().optional().describe('On a tall video, keep captions clear of TikTok/Reels/Shorts buttons and descriptions (default true for tall videos)'),
         evenIfInPicture: z.boolean().default(false).describe('Add them even though the footage already shows captions in the picture (only when the user said so)'),
       })
       .strict(),
@@ -611,7 +614,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
             note: `NOT added: the footage already shows captions in the picture${seen.where ? ` (${seen.where})` : ''}${seen.sample ? `, e.g. “${seen.sample}”` : ''}, so Keo's captions would double them. Tell the user, and offer: keep the ones in the video, or add Keo's anyway (studio.captions evenIfInPicture true, placed where they do not overlap, or over a box that hides the old ones).`,
           };
       }
-      const r = await d.captions(p.id, { maxWords: i.maxWords, ...(i.style ? { style: i.style } : {}), ...(i.highlight !== undefined ? { highlight: i.highlight } : {}), signal: ctx.signal }).catch((e: unknown) => {
+      const r = await d.captions(p.id, { maxWords: i.maxWords, ...(i.style ? { style: i.style } : {}), ...(i.highlight !== undefined ? { highlight: i.highlight } : {}), ...(i.active ? { active: i.active } : {}), ...(i.emoji !== undefined ? { emoji: i.emoji } : {}), safe: i.safe ?? true, signal: ctx.signal }).catch((e: unknown) => {
         throw e instanceof StudioError ? fail('studio', e.message) : e;
       });
       const note = [r.failed?.length ? `These files got NO captions (the speech service failed on them): ${r.failed.join('; ')}. Tell the user plainly; do not call the captions done — run captions again, or say which part is missing.` : '', r.skipped ? `${r.skipped} short part${r.skipped === 1 ? '' : 's'} of the speech got no captions (the speech service failed there); tell the user, and add those lines by hand or run captions again.` : ''].filter(Boolean).join(' ') || undefined;

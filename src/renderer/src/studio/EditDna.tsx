@@ -4,6 +4,7 @@ import type { Project } from '@shared/studio';
 import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
 import { errText, invoke, subscribe } from '../lib/api';
+import { LibraryShare } from './LibraryShare';
 import { dnaPreviewDraw, LiveCard } from './LiveGallery';
 
 /**
@@ -141,6 +142,7 @@ export function EditDnaPanel({ project, onAskKeo, onImport, onApplied }: { proje
         </button>
       </div>
       <ApplyStatus building={building} done={done} projectId={project.id} onClose={() => setDone(null)} />
+      <LibraryShare what="Edit DNA" />
       <VisionPicker models={models} current={current} value={usable} onChange={choose} />
       {pickRef && (
         <div className="dna-pick">
@@ -178,7 +180,7 @@ export function EditDnaPanel({ project, onAskKeo, onImport, onApplied }: { proje
         </button>
       </div>
       {view === 'shared' ? (
-        <SharedLibrary project={project} onSaved={load} />
+        <SharedLibrary project={project} onSaved={load} onApply={(b) => setApplying(b)} />
       ) : (
         <>
           <div className="lib-bar">
@@ -537,7 +539,7 @@ function DnaDetails({
 }
 
 /** Blueprints other Keo users published (Keo Cloud): find, save to your own library, report. */
-function SharedLibrary({ project, onSaved }: { project: Project; onSaved: () => void }) {
+function SharedLibrary({ project, onSaved, onApply }: { project: Project; onSaved: () => void; onApply: (b: Blueprint) => void }) {
   const ui = useUi();
   const [items, setItems] = useState<SharedDna[] | null>(null);
   const [error, setError] = useState('');
@@ -591,6 +593,22 @@ function SharedLibrary({ project, onSaved }: { project: Project; onSaved: () => 
             </div>
             <button
               className="btn sm primary"
+              disabled={!!busy}
+              title="Apply it to this project’s clips now (it is saved to your Edit DNA too)"
+              onClick={() => {
+                setBusy(`apply:${s.id}`);
+                void invoke('dna:saveShared', { sharedId: s.id })
+                  .then((b) => {
+                    onSaved();
+                    onApply(b);
+                  }, (e) => ui.error(errText(e)))
+                  .finally(() => setBusy(''));
+              }}
+            >
+              {busy === `apply:${s.id}` ? 'Opening…' : 'Apply'}
+            </button>
+            <button
+              className="btn sm"
               disabled={!!busy || s.mine}
               title={s.mine ? 'This is yours' : 'Save it to your Edit DNA'}
               onClick={() => {

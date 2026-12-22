@@ -261,6 +261,18 @@ export const SettingsSchema = z
      * installing and deleting still ask. `minutes`: how long Keo keeps going on one goal by itself
      * before it checks in. `instructions`: the user's standing instructions for every task.
      */
+    /**
+     * The shared Keo library (Keo Cloud): asked once whether to share the user's own Edit DNA and
+     * templates automatically, and on what grounds (each share can be undone or removed later).
+     */
+    library: z
+      .object({
+        asked: z.boolean().default(false),
+        autoShare: z.boolean().default(false),
+        rights: z.enum(['own', 'licensed', 'technique-only']).nullable().default(null),
+      })
+      .strict()
+      .prefault({}),
     work: z
       .object({
         projects: z.record(z.string().regex(/^[\w-]{1,80}$/), z.boolean()).default({}),

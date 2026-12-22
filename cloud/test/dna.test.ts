@@ -9,6 +9,8 @@ const USERS: Record<string, string> = { 'tok-ana': 'u-ana', 'tok-ben': 'u-ben', 
 class World {
   shared = new Map<string, Record<string, unknown>>();
   reports: Array<{ shared_id: string; user_id: string }> = [];
+  recipes = new Map<string, Record<string, unknown>>();
+  noRecipes = false;
   queries: string[] = [];
   fetch = async (input: string, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(input);
@@ -47,6 +49,15 @@ class World {
         const words = [...decodeURIComponent(url.search).matchAll(/name\.ilike\.\*([^*]+)\*/g)].map((m) => m[1]!);
         const rows = [...this.shared.values()].filter((r) => mine(r) && (q.get('hidden') ? !r.hidden : true) && (!q.get('category') || r.category === eq('category')) && words.every((w) => `${r.name} ${r.tags} ${r.description}`.toLowerCase().includes(w)));
         return j(200, rows);
+      }
+      case '/rest/v1/recipes_shared': {
+        if (this.noRecipes) return j(404, { code: 'PGRST205', message: "Could not find the table 'public.recipes_shared'" });
+        const mine = (r: Record<string, unknown>) => (!q.get('id') || r.id === eq('id')) && (!q.get('user_id') || r.user_id === eq('user_id'));
+        if (init.method === 'POST') {
+          this.recipes.set(String(body.id), { ...body, saves: 0, hidden: false, published_at: new Date(NOW).toISOString() });
+          return j(201, [{ id: body.id }]);
+        }
+        return j(200, [...this.recipes.values()].filter((r) => mine(r) && (q.get('hidden') ? !r.hidden : true)));
       }
       case '/rest/v1/dna_reports':
         if (init.method === 'POST') {
@@ -137,5 +148,41 @@ describe('The shared Edit DNA library', () => {
 
   it('needs a sign-in', async () => {
     expect((await call('/v1/dna/list', {}, 'nobody')).status).toBe(401);
+  });
+
+  it('a technique-only share never carries the reference’s own words', async () => {
+    const b = { ...blueprint(), texts: [{ id: 't1', at: 0, duration: 2, text: 'Call 0800 SECRET now' }], shots: [{ id: 's1', start: 0, end: 8, about: 'my client Jane at her shop' }] };
+    const p = await call('/v1/dna/publish', { blueprint: b, rights: 'technique-only' });
+    const kept = JSON.stringify(w.shared.get(p.body.id)!.blueprint);
+    expect(kept).not.toContain('SECRET');
+    expect(kept).not.toContain('Jane');
+    expect(kept).toContain('Your text 1');
+  });
+
+  it('names, tags and descriptions are checked, and links and handles are taken out', async () => {
+    expect((await call('/v1/dna/publish', { blueprint: blueprint('porn edit'), rights: 'own' })).body.error.code).toBe('words_not_allowed');
+    const p = await call('/v1/dna/publish', { blueprint: { ...blueprint('Glide @mybrand'), description: 'More at https://spam.example and me@x.com' }, rights: 'own' });
+    expect(w.shared.get(p.body.id)).toMatchObject({ name: 'Glide', description: 'More at and' });
+  });
+});
+
+describe('Templates in the shared library', () => {
+  const recipe = { id: 'rc_abc', name: 'Fast talking head', source: 'C:/Users/me/client video.mp4', seconds: 20, aspect: 'vertical', shots: [{ start: 0, end: 20, kind: 'camera' }], captions: { on: true, style: 'word', wordsPerLine: 2, position: 'center', uppercase: true }, look: null, transition: 'cut', endCard: { on: true, seconds: 2, text: 'Visit Jane’s Shop' }, audio: { voice: true, music: false, bpm: null, whooshOnCuts: false, musicGenre: null }, notes: 'The client Jane says…', learnedAt: '2026-12-22' };
+  it('are shared without the file, notes or (technique only) end card words, and others get them', async () => {
+    const p = await call('/v1/recipe/publish', { recipe, rights: 'technique-only' });
+    expect(p.status).toBe(200);
+    const kept = JSON.stringify(w.recipes.get(p.body.id)!.recipe);
+    expect(kept).not.toContain('client');
+    expect(kept).not.toContain('Jane');
+    const list = await call('/v1/recipe/list', { query: '', category: '' }, 'tok-ben');
+    expect(list.body.items).toEqual([expect.objectContaining({ id: p.body.id, name: 'Fast talking head', mine: false })]);
+    const got = await call('/v1/recipe/get', { id: p.body.id }, 'tok-ben');
+    expect(got.body.recipe).toMatchObject({ name: 'Fast talking head', captions: { style: 'word' } });
+  });
+  it('say plainly when the library is not set up yet', async () => {
+    w.noRecipes = true;
+    const r = await call('/v1/recipe/list', { query: '', category: '' });
+    expect(r.status).toBe(503);
+    expect(r.body.error.code).toBe('library_not_set_up');
   });
 });

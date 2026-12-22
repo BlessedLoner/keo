@@ -20,7 +20,7 @@ import { guessEmphasis, StyleError, styleOps, type StyleId, type StyleOptions } 
 import { viralPlan, type ViralId } from '../../shared/studioViral';
 import { episodeName, Series } from '../../shared/studioSeries';
 import { lookTimes, MotionEditError, motionEditOps, planBeats, type BeatKind, type MotionEditOptions } from '../../shared/studioMotionEdit';
-import { guessShotKind, lookOf, recipeOps, shotsFrom, type Recipe, type ShotKind } from '../../shared/studioRecipe';
+import { guessShotKind, lookOf, parseSharedRecipe, recipeOps, shotsFrom, type Recipe, type SharedRecipe, type ShotKind } from '../../shared/studioRecipe';
 
 export type { ProjectSummary, RenderJob };
 import { namesFor, type WordFix } from '../../shared/studioProofread';
@@ -77,6 +77,15 @@ export interface StudioDeps {
   /** Wait before trying a failed piece of speech again (tests use 0). */
   retryDelayMs?: number;
   now?: () => Date;
+  /**
+   * The shared Keo library (Keo Cloud) for templates: calls to it, the user's standing choice to
+   * share their own templates automatically (null: never by itself), and a note when one was shared.
+   */
+  library?: {
+    call: (path: string, body: unknown, signal: AbortSignal) => Promise<unknown>;
+    shareDefault: () => 'own' | 'licensed' | 'technique-only' | null;
+    shared?: (r: { id: string; name: string }) => void;
+  };
 }
 
 const VIDEO_EXT = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.wmv', '.3gp', '.mts']);
@@ -1365,14 +1374,14 @@ export class StudioService {
   async captions(
     id: string,
     t: Transcriber,
-    o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal: AbortSignal; progress?: (done: number, total: number) => void },
+    o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; active?: 'color' | 'grow' | 'box' | 'bounce' | 'shake'; emoji?: boolean; safe?: boolean; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal: AbortSignal; progress?: (done: number, total: number) => void },
   ): Promise<{ project: Project; lines: CaptionLine[]; words: number; exact: boolean; skipped: number; fixed: WordFix[]; failed: string[] }> {
     if (projectDuration(this.get(id)) === 0) throw new StudioError('The timeline is empty: add a video with speech first.');
     const heard = await this.transcribe(id, t, { signal: o.signal, ...(o.progress ? { progress: o.progress } : {}) });
     const words = this.spokenWords(this.get(id));
     if (!words.length) throw new StudioError('No spoken words were found in the timeline’s sound.');
     const lines = captionLines(words, { maxWords: o.maxWords ?? 3 });
-    const r = this.edit(id, [{ op: 'add_captions', lines, replace: true, ...(o.style ? { style: o.style } : {}), ...(o.highlight !== undefined ? { highlight: o.highlight } : {}), ...(o.animIn ? { animIn: o.animIn } : {}), ...(o.transform ? { transform: o.transform } : {}) }]);
+    const r = this.edit(id, [{ op: 'add_captions', lines, replace: true, ...(o.style ? { style: o.style } : {}), ...(o.highlight !== undefined ? { highlight: o.highlight } : {}), ...(o.animIn ? { animIn: o.animIn } : {}), ...(o.transform ? { transform: o.transform } : {}), ...(o.active ? { active: o.active } : {}), ...(o.emoji ? { emoji: true } : {}), ...(o.safe ? { safe: true } : {}) }]);
     this.d.log.info('studio.captions', { lines: lines.length, words: words.length });
     return { project: r.project, lines, words: words.length, exact: words.every((w) => w.exact), skipped: heard.skipped, fixed: heard.fixed, failed: heard.failed };
   }
@@ -1835,7 +1844,100 @@ export class StudioService {
     };
     this.saveRecipes([...this.recipes().filter((r) => r.name !== recipe.name), recipe]);
     this.d.log.info('studio.template_learned', { shots: shots.length, voice, music: recipe.audio.music });
+    void this.autoShareTemplate(recipe.id);
     return recipe;
+  }
+
+  // ---------------------------------------------------------------- templates in the shared Keo library
+
+  private libraryCall(path: string, body: unknown, signal: AbortSignal): Promise<unknown> {
+    if (!this.d.library) throw new StudioError('The shared Keo library needs a Keo account. Sign in in Settings → Providers.');
+    return this.d.library.call(path, body, signal);
+  }
+  private recipe(recipeId: string): Recipe {
+    const r = this.recipes().find((x) => x.id === recipeId);
+    if (!r) throw new StudioError('That template is not saved.');
+    return r;
+  }
+  private putRecipe(r: Recipe): Recipe {
+    this.saveRecipes(this.recipes().map((x) => (x.id === r.id ? r : x)));
+    return r;
+  }
+  /** Templates other Keo users shared (the listing). */
+  async sharedTemplates(o: { query?: string }, signal: AbortSignal): Promise<SharedRecipe[]> {
+    const r = (await this.libraryCall('/recipe/list', { query: o.query ?? '', category: '' }, signal)) as { items?: unknown };
+    return (Array.isArray(r.items) ? r.items : []).flatMap((x): SharedRecipe[] => {
+      const v = x as Record<string, unknown>;
+      if (typeof v.id !== 'string' || typeof v.name !== 'string') return [];
+      return [
+        {
+          id: v.id,
+          name: v.name.slice(0, 80),
+          tags: Array.isArray(v.tags) ? v.tags.filter((t): t is string => typeof t === 'string').slice(0, 16) : [],
+          description: typeof v.description === 'string' ? v.description.slice(0, 400) : '',
+          seconds: Number(v.seconds) || 0,
+          shots: Number(v.shots) || 0,
+          aspect: v.aspect === 'landscape' || v.aspect === 'square' ? v.aspect : 'vertical',
+          rights: v.rights === 'own' || v.rights === 'licensed' ? v.rights : 'technique-only',
+          saves: Number(v.saves) || 0,
+          mine: v.mine === true,
+          publishedAt: typeof v.published_at === 'string' ? v.published_at : '',
+        },
+      ];
+    });
+  }
+  /** Shares one of the user's templates (on the grounds given, or those they chose once); an entry already shared is updated. */
+  async publishTemplate(recipeId: string, signal: AbortSignal, rights?: 'own' | 'licensed' | 'technique-only'): Promise<Recipe> {
+    const r = this.recipe(recipeId);
+    if (r.fromLibrary) throw new StudioError('This template came from the shared library: it is already there.');
+    const why = rights ?? r.sharing?.rights ?? this.d.library?.shareDefault() ?? null;
+    if (!why) throw new StudioError('First say why you may share it (I made the video, I have a licence, or Technique only).');
+    const { source: _s, notes: _n, sharing: _sh, fromLibrary: _f, ...body } = r;
+    const recipe = why === 'technique-only' ? { ...body, endCard: { ...body.endCard, text: null } } : body;
+    const out = (await this.libraryCall('/recipe/publish', { recipe, rights: why, sharedId: r.sharing?.published?.id ?? null }, signal)) as { id?: unknown };
+    if (typeof out.id !== 'string') throw new StudioError('Keo Cloud did not share it. Please try again.');
+    this.d.log.info('studio.template_shared', {});
+    return this.putRecipe({ ...r, sharing: { rights: why, published: { id: out.id, at: (this.d.now?.() ?? new Date()).toISOString() } } });
+  }
+  /** Takes a template out of the shared library (also the Undo of an automatic share): it is not shared again by itself. */
+  async unpublishTemplate(recipeId: string, signal: AbortSignal): Promise<Recipe> {
+    const r = this.recipe(recipeId);
+    if (r.sharing?.published) await this.libraryCall('/recipe/unpublish', { id: r.sharing.published.id }, signal);
+    return this.putRecipe({ ...r, sharing: { ...(r.sharing ?? {}), published: null, declined: true } });
+  }
+  /** A shared template saved to the user's own templates (checked fully first), ready to use. */
+  async saveSharedTemplate(sharedId: string, signal: AbortSignal): Promise<Recipe> {
+    if (!/^[A-Za-z0-9_-]{6,40}$/.test(sharedId)) throw new StudioError('That is not a shared template.');
+    const own = this.recipes().find((x) => x.sharing?.published?.id === sharedId);
+    if (own) return own;
+    const got = (await this.libraryCall('/recipe/get', { id: sharedId }, signal)) as { recipe?: unknown };
+    const id = `rc_${crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10)}`;
+    const r = parseSharedRecipe(got.recipe, id, (this.d.now?.() ?? new Date()).toISOString());
+    if (!r) throw new StudioError('That shared template is damaged or from a newer Keo.');
+    const same = this.recipes().find((x) => x.fromLibrary && x.name === r.name);
+    const kept = same ? { ...r, id: same.id } : r;
+    this.saveRecipes([...this.recipes().filter((x) => x.id !== kept.id), kept]);
+    return kept;
+  }
+  async reportSharedTemplate(sharedId: string, reason: string, signal: AbortSignal): Promise<void> {
+    await this.libraryCall('/recipe/report', { id: sharedId, reason: reason.slice(0, 500) }, signal);
+  }
+  /** Shares a newly learned template when the user chose to share automatically; never fails the learning. */
+  async autoShareTemplate(recipeId: string): Promise<Recipe | null> {
+    const lib = this.d.library;
+    const rights = lib?.shareDefault() ?? null;
+    if (!lib || !rights) return null;
+    try {
+      const r = this.recipe(recipeId);
+      if (r.fromLibrary || r.sharing?.declined) return null;
+      const first = !r.sharing?.published;
+      const out = await this.publishTemplate(recipeId, AbortSignal.timeout(30_000), r.sharing?.rights ?? rights);
+      if (first) lib.shared?.({ id: out.id, name: out.name });
+      return out;
+    } catch (e) {
+      this.d.log.warn('studio.template_auto_share_failed', { reason: (e instanceof Error ? e.message : String(e)).slice(0, 160) });
+      return null;
+    }
   }
 
   /**

@@ -1,7 +1,7 @@
 import { EditDnaPanel } from './EditDna';
 import { EffectGallery, FontGallery, GALLERY_GROUPS, LookGallery, GraphicGallery, ShapeGallery, TemplateGallery, TextStyleGallery, TransitionGallery } from './LiveGallery';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CAPTIONS_TRACK, CAPTION_STYLE, findClip, LOOKS, TRANSITIONS, type Asset, type Clip, type EditOp, type Project, type TextStyle } from '@shared/studio';
+import { CAPTIONS_TRACK, CAPTION_STYLE, emojiFor, findClip, LOOKS, SAFE_ZONE, TRANSITIONS, type Asset, type Clip, type EditOp, type Project, type TextClip, type TextStyle } from '@shared/studio';
 import { EFFECT_KINDS, GENRE_LABEL, MUSIC_GENRES, type Sound } from '@shared/studioSounds';
 import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
@@ -78,7 +78,12 @@ const CATEGORIES: Record<Tab, Array<[string, string]>> = {
 };
 
 /** Caption looks applied to every line on the Captions track. */
-const CAPTION_LOOKS: Array<{ id: string; label: string; style: Partial<TextStyle>; highlight?: string | null; y?: number; css: React.CSSProperties }> = [
+const CAPTION_LOOKS: Array<{ id: string; label: string; style: Partial<TextStyle>; highlight?: string | null; y?: number; active?: 'grow' | 'box' | 'bounce' | 'shake'; emoji?: boolean; animIn?: TextClip['animIn']; css: React.CSSProperties; word?: React.CSSProperties }> = [
+  // Modern looks: the word being said stands out on its own (a box, growing, a hop), placed clear of TikTok, Reels and Shorts buttons.
+  { id: 'box-pop', label: 'Word box', style: { sizePct: 6.2, weight: 'black', color: '#FFFFFF', outline: 6, outlineColor: '#000000', shadow: 6, uppercase: true, maxWidth: 0.76, box: false, font: 'Montserrat' }, highlight: '#7C5CFF', y: 0.64, active: 'box', animIn: 'words-pop', css: { fontWeight: 900, textTransform: 'uppercase', color: '#fff', WebkitTextStroke: '1px #000' }, word: { background: '#7C5CFF', borderRadius: 4, padding: '0 3px' } },
+  { id: 'grow-green', label: 'Grow + emoji', style: { sizePct: 6.6, weight: 'black', color: '#FFFFFF', outline: 7, outlineColor: '#000000', shadow: 10, uppercase: true, maxWidth: 0.76, box: false, font: 'Montserrat' }, highlight: '#3DFF8A', y: 0.62, active: 'grow', emoji: true, animIn: 'words-pop', css: { fontWeight: 900, textTransform: 'uppercase', color: '#fff', WebkitTextStroke: '1px #000' }, word: { color: '#3DFF8A', fontSize: '1.15em' } },
+  { id: 'hop', label: 'Bounce', style: { sizePct: 6, weight: 'black', color: '#FFFFFF', color2: '#FFE29A', outline: 5, outlineColor: '#1A1033', shadow: 14, uppercase: false, maxWidth: 0.76, box: false, font: 'Montserrat' }, highlight: '#FF5FA2', y: 0.64, active: 'bounce', animIn: 'words-up', css: { fontWeight: 900, color: '#fff', WebkitTextStroke: '1px #1a1033' }, word: { color: '#FF5FA2', position: 'relative', top: -3 } },
+  { id: 'shake', label: 'Punch', style: { sizePct: 7, weight: 'black', color: '#FFFFFF', outline: 8, outlineColor: '#000000', shadow: 0, uppercase: true, maxWidth: 0.72, box: false, font: 'Montserrat' }, highlight: '#FF3B3B', y: 0.6, active: 'shake', emoji: true, animIn: 'pop', css: { fontWeight: 900, textTransform: 'uppercase', color: '#fff', WebkitTextStroke: '1.5px #000' }, word: { color: '#FF3B3B' } },
   { id: 'bold', label: 'Bold pop', style: { ...CAPTION_STYLE }, highlight: '#FFD400', css: { fontWeight: 900, textTransform: 'uppercase', WebkitTextStroke: '1px #000', color: '#fff' } },
   { id: 'clean', label: 'Clean phrase', style: { sizePct: 6.5, weight: 'black', color: '#FFFFFF', outline: 0, shadow: 16, uppercase: false, maxWidth: 0.8, box: false }, highlight: null, y: 0.5, css: { fontWeight: 900, color: '#fff', textShadow: '0 2px 6px #000' } },
   { id: 'boxed', label: 'Boxed', style: { sizePct: 4.6, weight: 'bold', color: '#FFFFFF', outline: 0, shadow: 0, uppercase: false, box: true, boxColor: '#000000C0' }, highlight: null, y: 0.78, css: { fontWeight: 700, background: 'rgba(0,0,0,.75)', color: '#fff', padding: '0 6px', borderRadius: 3 } },
@@ -489,10 +494,26 @@ function CaptionLooks({ project, onEdit }: { project: Project; onEdit: (ops: Edi
           <button
             key={l.id}
             className="lib-card"
-            onClick={() => (lines.length ? onEdit(lines.map((c) => ({ op: 'set' as const, clip: c.id, style: l.style, highlight: l.highlight ?? null, ...(l.y !== undefined ? { transform: { y: l.y } } : {}) }))) : ui.error('There are no captions yet.'))}
+            onClick={() =>
+              lines.length
+                ? onEdit(
+                    lines.map((c) => {
+                      const t = c as TextClip;
+                      const icon = l.emoji ? emojiFor(t.words?.length ? t.words : [{ text: t.text, start: 0 }]) : null;
+                      // A tall video: the modern looks sit clear of the app's buttons (x a little left of centre).
+                      const tall = project.height > project.width * 1.15;
+                      const transform = l.y !== undefined ? { y: l.y, ...(l.active && tall ? { x: SAFE_ZONE.x } : {}) } : undefined;
+                      return { op: 'set' as const, clip: c.id, style: l.style, highlight: l.highlight ?? null, active: l.active ?? null, emoji: icon, ...(l.animIn ? { animIn: l.animIn } : {}), ...(transform ? { transform } : {}) };
+                    }),
+                  )
+                : ui.error('There are no captions yet.')
+            }
           >
             <span className="lib-card-art caption-art">
-              <span style={l.css}>Say it</span>
+              <span style={l.css}>
+                Say <span style={l.word}>it</span>
+                {l.emoji ? ' 🔥' : ''}
+              </span>
             </span>
             <span>{l.label}</span>
           </button>

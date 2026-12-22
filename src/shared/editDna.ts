@@ -108,6 +108,8 @@ export const DnaCaptions = z
     box: z.boolean(),
     maxWords: z.number().int().min(1).max(8),
     animIn: TextAnimIn,
+    /** How the spoken word stands out in the reference (measured from frames in a row). */
+    active: z.enum(['color', 'grow', 'box', 'bounce', 'shake']).optional(),
     confidence: Unit.default(0.5),
   })
   .strict();
@@ -219,7 +221,7 @@ export const Blueprint = z
      * rendered, and compared frame by frame with the reference (0–1), with the cuts that line up.
      */
     quality: z
-      .object({ score: Unit, frames: Unit, cuts: Unit, camera: Unit.optional(), samples: z.number().int().min(0), note: z.string().max(300) })
+      .object({ score: Unit, frames: Unit, cuts: Unit, camera: Unit.optional(), style: Unit.optional(), samples: z.number().int().min(0), note: z.string().max(400) })
       .strict()
       .nullable()
       .optional(),
@@ -237,6 +239,8 @@ export const Blueprint = z
         rights: z.enum(['own', 'licensed', 'technique-only']).nullable(),
         /** In the online shared library (Keo Cloud) under this id, since this time; only the user publishes. */
         published: z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{6,40}$/), at: z.string().max(40) }).strict().nullable().optional(),
+        /** The user took it out of the shared library (Undo or Remove): it is never shared again by itself. */
+        declined: z.boolean().optional(),
       })
       .strict()
       .default({ state: 'private', rights: null }),
@@ -416,6 +420,7 @@ export interface DnaCaptionPlan {
   animIn: DnaText['animIn'];
   maxWords: number;
   y: number;
+  active?: 'color' | 'grow' | 'box' | 'bounce' | 'shake';
 }
 
 export interface ApplyResult {
@@ -755,6 +760,7 @@ export function blueprintOps(
           animIn: caption.animIn,
           maxWords: caption.maxWords,
           y: caption.y,
+          ...(caption.active ? { active: caption.active } : {}),
         }
       : null;
   if (parts.has('texts'))
@@ -936,4 +942,96 @@ export interface SharedDna {
   saves: number;
   mine: boolean;
   publishedAt: string;
+}
+
+/**
+ * The reference's colour grade and effects over an edit made in its style (`span` seconds from `at`):
+ * each effect at the same point of the story, its length scaled with the edit.
+ */
+export function lookAndEffectsOps(b: Blueprint, at: number, span: number): EditOp[] {
+  if (span <= 0.2) return [];
+  const k = span / Math.max(0.1, b.seconds);
+  const ops: EditOp[] = [];
+  for (const e of b.effects) {
+    const start = sec3(at + Math.min(span - 0.1, e.at * k));
+    const duration = sec3(Math.max(0.1, Math.min(e.duration * k, at + span - start)));
+    if (e.effects || e.color) ops.push({ op: 'add_adjust', start, duration, ...(e.effects ? { effects: e.effects } : {}), ...(e.color ? { color: e.color } : {}) });
+  }
+  if (b.look && Object.keys(b.look).length) ops.push({ op: 'add_adjust', start: sec3(at), duration: sec3(span), color: b.look, strength: 1 });
+  return ops;
+}
+
+/** The transition the reference uses on most of its cuts (null: mostly hard cuts, under 30% anything else). */
+export function mainTransition(b: Blueprint): { kind: (typeof TRANSITIONS)[number]; seconds: number } | null {
+  const cuts = b.shots.slice(1).map((s) => s.cutIn);
+  if (!cuts.length) return null;
+  const soft = cuts.filter((c) => c.kind !== 'cut');
+  if (soft.length < cuts.length * 0.3) return null;
+  const count = new Map<string, { n: number; s: number }>();
+  for (const c of soft) {
+    const v = count.get(c.kind) ?? { n: 0, s: 0 };
+    count.set(c.kind, { n: v.n + 1, s: v.s + (c.seconds || 0.4) });
+  }
+  const [kind, v] = [...count.entries()].sort((x, y) => y[1].n - x[1].n)[0]!;
+  return { kind: kind as (typeof TRANSITIONS)[number], seconds: Math.max(0.15, Math.min(1.2, v.s / v.n)) };
+}
+
+/**
+ * Shot cuts moved onto the beat of the user's music (the reference cuts on its beat): the add_media
+ * steps of `trackName` that follow one another, each cut moved to the nearest beat within 40% of the
+ * shots beside it, never past the footage a clip has (`room`: seconds of each asset).
+ */
+export function snapCutsToBeats(ops: EditOp[], trackName: string, beats: number[], room: Map<string, number>): { ops: EditOp[]; moved: number } {
+  type Media = Extract<EditOp, { op: 'add_media' }> & { start: number; duration: number };
+  const originals = ops.filter((o): o is Media => o.op === 'add_media' && o.trackName === trackName && typeof o.start === 'number' && typeof o.duration === 'number').sort((x, y) => x.start - y.start);
+  if (originals.length < 2 || beats.length < 4) return { ops, moved: 0 };
+  const sorted = [...beats].sort((x, y) => x - y);
+  const cur = originals.map((o) => ({ ...o }));
+  let moved = 0;
+  for (let i = 0; i + 1 < cur.length; i++) {
+    const a = cur[i]!;
+    const b = cur[i + 1]!;
+    const cut = b.start;
+    // Only shots that touch (a gap or an overlap is someone's choice).
+    if (Math.abs(a.start + a.duration - cut) > 0.02) continue;
+    const lenA = a.duration;
+    const lenB = b.duration;
+    const reach = Math.min(lenA, lenB) * 0.4;
+    let best = cut;
+    let bestD = Infinity;
+    for (const t of sorted) {
+      const d = Math.abs(t - cut);
+      if (d < bestD && d <= reach && t - a.start >= 0.3 && b.start + lenB - t >= 0.3) {
+        best = t;
+        bestD = d;
+      }
+    }
+    const shift = best - cut;
+    if (Math.abs(shift) <= 0.01) continue;
+    // A clip made longer needs the footage for it (each keeps its own in-point).
+    const fitsA = shift < 0 || (a.in ?? 0) + lenA + shift <= (room.get(a.assetId) ?? Infinity) + 1e-3;
+    const fitsB = shift > 0 || (b.in ?? 0) + lenB - shift <= (room.get(b.assetId) ?? Infinity) + 1e-3;
+    if (!fitsA || !fitsB) continue;
+    a.duration = sec3(lenA + shift);
+    b.start = sec3(cut + shift);
+    b.duration = sec3(lenB - shift);
+    moved++;
+  }
+  const map = new Map<EditOp, EditOp>(originals.map((o, i) => [o, cur[i]!]));
+  return { ops: ops.map((o) => map.get(o) ?? o), moved };
+}
+
+/**
+ * An honest score of a rebuild. The picture check rebuilds the reference from its own footage, so it
+ * mostly measures the timing; how well its style was rebuilt (text, captions, graphics, colour,
+ * effects) counts too, from what Keo could rebuild exactly, only roughly, or not at all.
+ */
+export function honestQuality(q: NonNullable<Blueprint['quality']>, report: DnaReportItem[]): NonNullable<Blueprint['quality']> {
+  const worth: Record<DnaReportItem['status'], number> = { native: 1, approximated: 0.6, 'needs-asset': 0.5, 'low-confidence': 0.25, unsupported: 0 };
+  const items = report.filter((r) => !/^Rebuild checked/.test(r.element));
+  const style = items.length ? items.reduce((n, r) => n + worth[r.status], 0) / items.length : 0.5;
+  const score = Math.round((q.score * 0.6 + style * 0.4) * 1000) / 1000;
+  const weak = items.filter((r) => r.status === 'unsupported' || r.status === 'low-confidence').map((r) => r.element.toLowerCase());
+  const note = `${q.note.replace(/ Text, graphics and colour are not part of this check\.$/, '')} Style rebuilt: ${Math.round(style * 100)}%${weak.length ? ` (weak: ${weak.slice(0, 3).join(', ')})` : ''}.`.slice(0, 400);
+  return { ...q, score, style: Math.round(style * 1000) / 1000, note };
 }

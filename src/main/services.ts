@@ -878,6 +878,14 @@ export class Services {
     this.studio = new StudioService({
       dir: this.studioRoot,
       log: this.log,
+      library: {
+        call: (p, body, signal) => this.account.call(p, body, signal),
+        shareDefault: () => {
+          const l = this.settings.get().library;
+          return l.autoShare && l.rights ? l.rights : null;
+        },
+        shared: (r) => this.push('studio:dna', { job: null, library: false, download: null, shared: { ...r, kind: 'template' } }),
+      },
       exportsDir: () => this.videoOutputRoot(),
       ...(d.studioJob ? { sendJob: d.studioJob } : {}),
       probe: (file) => (d.studioProbe ? d.studioProbe(file) : this.studio.probeInWindow(file)),
@@ -895,7 +903,11 @@ export class Services {
         ask: (pngs, prompt, signal, pick) => this.askVision(pngs, prompt, signal, pick ?? undefined),
         models: () => this.dnaVisionModels().map(({ current: _c, ...m }) => m),
       },
-      changed: (e) => this.push('studio:dna', { job: e.job ?? null, library: !!e.library, download: e.download ?? null }),
+      changed: (e) => this.push('studio:dna', { job: e.job ?? null, library: !!e.library || !!e.shared, download: e.download ?? null, shared: e.shared ?? null }),
+      shareDefault: () => {
+        const l = this.settings.get().library;
+        return l.autoShare && l.rights ? l.rights : null;
+      },
       referencesDir: () => path.join(this.videoOutputRoot(), 'Edit DNA', 'References'),
       cloud: { call: (p, body, signal) => this.account.call(`${p}`, body, signal) },
       captions: async (projectId, o) => ({ lines: (await this.studioCaptions(projectId, o)).lines.length }),
@@ -4352,7 +4364,7 @@ export class Services {
   }
 
   /** Auto-captions for a Studio project (the timeline's sound goes to studioTranscriber's service). */
-  async studioCaptions(id: string, o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal?: AbortSignal } = {}): Promise<{ lines: CaptionLine[]; words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[]; failed: string[] }> {
+  async studioCaptions(id: string, o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; active?: 'color' | 'grow' | 'box' | 'bounce' | 'shake'; emoji?: boolean; safe?: boolean; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal?: AbortSignal } = {}): Promise<{ lines: CaptionLine[]; words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[]; failed: string[] }> {
     const t = this.studioTranscriber();
     if (!t) throw new StudioError('Captions need speech-to-text: sign in to your Keo account, or add an OpenAI API key in Settings → Providers.');
     const r = await this.studio.captions(id, t, { ...o, signal: o.signal ?? new AbortController().signal });

@@ -1,6 +1,7 @@
-import { CAPTIONS_TRACK, LOOKS, type EditOp, type LookId, type TextStyle, type Transition } from './studio';
-import type { TemplateMoment } from './studioMoments';
-import type { StyleId } from './studioStyles';
+import { z } from 'zod';
+import { CAPTIONS_TRACK, LOOKS, TRANSITIONS, type EditOp, type LookId, type TextStyle, type Transition } from './studio';
+import { MOMENTS, type TemplateMoment } from './studioMoments';
+import { STYLES, type StyleId } from './studioStyles';
 
 /**
  * Templates as recipes: what Keo measures in a template video (its shots and their rhythm, which
@@ -29,6 +30,57 @@ export interface Recipe {
   moments?: TemplateMoment[];
   style?: StyleId | null;
   learnedAt: string;
+  /** In the shared Keo library (Keo Cloud), or taken out of it by the user; fromLibrary: saved from someone else's share. */
+  sharing?: { published?: { id: string; at: string } | null; declined?: boolean; rights?: 'own' | 'licensed' | 'technique-only' };
+  fromLibrary?: boolean;
+}
+
+/** A template another Keo user shared (the listing; the template itself comes when it is saved). */
+export interface SharedRecipe {
+  id: string;
+  name: string;
+  tags: string[];
+  description: string;
+  seconds: number;
+  shots: number;
+  aspect: 'vertical' | 'square' | 'landscape';
+  rights: 'own' | 'licensed' | 'technique-only';
+  saves: number;
+  mine: boolean;
+  publishedAt: string;
+}
+
+const T = z.number().min(0).max(36_000);
+/** A template from the shared library, checked fully before Keo keeps or uses it (a damaged one is refused). */
+const SharedRecipeBody = z.object({
+  name: z.string().trim().min(1).max(80),
+  seconds: z.number().min(0.5).max(36_000),
+  aspect: z.enum(['vertical', 'square', 'landscape']),
+  shots: z.array(z.object({ start: T, end: T, kind: z.enum(['camera', 'screen', 'graphic', 'end-card']) })).min(1).max(400),
+  captions: z.object({ on: z.boolean(), style: z.enum(['phrase', 'word', 'none']), wordsPerLine: z.number().int().min(1).max(12), position: z.enum(['center', 'lower', 'upper']), uppercase: z.boolean() }),
+  look: z.string().refine((v) => v in LOOKS).nullable().catch(null),
+  transition: z.union([z.literal('cut'), z.enum(TRANSITIONS)]).catch('cut'),
+  endCard: z.object({ on: z.boolean(), seconds: z.number().min(0).max(30), text: z.string().max(120).nullable() }),
+  audio: z.object({ voice: z.boolean(), music: z.boolean(), bpm: z.number().min(30).max(260).nullable(), whooshOnCuts: z.boolean(), musicGenre: z.string().max(40).nullable() }),
+  moments: z.array(z.object({ at: T, moment: z.string().refine((v) => v in MOMENTS), needs: z.string().max(200).optional() })).max(60).optional().catch(undefined),
+  style: z.string().refine((v) => v in STYLES).nullable().optional().catch(null),
+});
+export function parseSharedRecipe(v: unknown, id: string, now: string): Recipe | null {
+  const r = SharedRecipeBody.safeParse(v);
+  if (!r.success) return null;
+  const b = r.data;
+  return {
+    ...b,
+    id,
+    source: 'Keo library',
+    notes: '',
+    look: (b.look ?? null) as LookId | null,
+    transition: b.transition as Recipe['transition'],
+    moments: b.moments as TemplateMoment[] | undefined,
+    style: (b.style ?? null) as StyleId | null,
+    learnedAt: now,
+    fromLibrary: true,
+  };
 }
 
 /**

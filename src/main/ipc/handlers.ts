@@ -659,6 +659,14 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       const r = await s.studio.asKeo(() => s.studio.applyTemplate(id, recipe, endText ? { endText } : {})).catch(studioErr);
       return { cutaways: r.cutaways, captions: r.captions, music: r.music, needsWords: r.needsWords };
     },
+    'studio:sharedTemplates': ({ query }) => s.studio.sharedTemplates({ query }, AbortSignal.timeout(20_000)).catch(studioErr),
+    'studio:shareTemplate': ({ recipe, rights }) => s.studio.publishTemplate(recipe, AbortSignal.timeout(30_000), rights).catch(studioErr),
+    'studio:unshareTemplate': ({ recipe }) => s.studio.unpublishTemplate(recipe, AbortSignal.timeout(30_000)).catch(studioErr),
+    'studio:saveSharedTemplate': ({ sharedId }) => s.studio.saveSharedTemplate(sharedId, AbortSignal.timeout(30_000)).catch(studioErr),
+    'studio:reportSharedTemplate': async ({ sharedId, reason }) => {
+      await s.studio.reportSharedTemplate(sharedId, reason, AbortSignal.timeout(20_000)).catch(studioErr);
+      return { sent: true as const };
+    },
     'studio:deleteTemplate': ({ recipe }) => {
       studioCall(() => s.studio.deleteRecipe(recipe));
       return { ok: true as const };

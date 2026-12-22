@@ -672,6 +672,13 @@ export const TextClip = z
     words: z.array(z.object({ text: z.string().min(1).max(80), start: Sec, end: Sec }).strict()).max(400).optional(),
     /** Captions: the word being spoken is drawn in this colour. */
     highlight: Hex.nullable().default(null),
+    /**
+     * Captions: how the word being spoken stands out — in the highlight colour (color), a little bigger
+     * (grow), on a box of the highlight colour (box), with a hop (bounce) or a quick shake (shake).
+     */
+    active: z.enum(['color', 'grow', 'box', 'bounce', 'shake']).optional(),
+    /** Captions: an emoji that pops in above the line when a word it stands for is said (seconds from the clip's start). */
+    emoji: z.object({ at: Sec, char: z.string().min(1).max(8) }).strict().optional(),
     counter: Counter.optional(),
     /** Rich text: runs of words in their own font, colour, size or italic. */
     marks: z.array(TextMark).max(100).optional(),
@@ -1154,6 +1161,10 @@ const SetOp = z
     animOut: TextAnimOut.optional(),
     animSeconds: z.number().min(0).max(5).optional(),
     highlight: Hex.nullable().optional(),
+    /** Captions: how the spoken word stands out (null: only its colour). */
+    active: z.enum(['color', 'grow', 'box', 'bounce', 'shake']).nullable().optional(),
+    /** Captions: the emoji above the line (null: none). */
+    emoji: z.object({ at: Sec, char: z.string().min(1).max(8) }).strict().nullable().optional(),
     /** A caption's word timings (seconds from the clip's start), for the word-by-word highlight. */
     words: z.array(z.object({ text: z.string().min(1).max(80), start: Sec, end: Sec }).strict()).max(400).optional(),
     color: patchOf(ColorGrade).nullable().optional(),
@@ -1396,6 +1407,12 @@ export const EditOp = z.discriminatedUnion('op', [
       transform: TransformPatch.optional(),
       highlight: Hex.nullable().optional(),
       animIn: TextAnimIn.optional(),
+      /** How the spoken word stands out (see TextClip.active). */
+      active: z.enum(['color', 'grow', 'box', 'bounce', 'shake']).optional(),
+      /** An emoji above a line when a word it stands for is said (money 💰, idea 💡, fire 🔥…). */
+      emoji: z.boolean().optional(),
+      /** Kept clear of TikTok, Reels and Shorts buttons and descriptions on a tall video. */
+      safe: z.boolean().optional(),
       replace: z.boolean().default(true),
     })
     .strict(),
@@ -1410,6 +1427,51 @@ export const EditOp = z.discriminatedUnion('op', [
 export type EditOp = z.infer<typeof EditOp>;
 
 export class EditError extends Error {}
+
+/**
+ * Where captions stay readable on a tall video posted to TikTok, Reels or Shorts: above the
+ * description and the music line (the bottom fifth), below the top bar, and clear of the column of
+ * buttons on the right (x: the centre moves a little left, maxWidth: the widest line).
+ */
+export const SAFE_ZONE = { top: 0.14, bottom: 0.7, x: 0.47, maxWidth: 0.76 } as const;
+
+/** Words and the emoji they stand for (whole words; the first one said in a line is used). */
+const EMOJI: Array<[RegExp, string]> = [
+  [/^(money|cash|paid|pay|rich|dollars?|pounds?|profit|income|salary|budget)$/, '💰'],
+  [/^(fire|hot|lit|insane|crazy)$/, '🔥'],
+  [/^(idea|ideas|tip|tips|hack|hacks|trick|secret|secrets)$/, '💡'],
+  [/^(love|loved|heart|lovely)$/, '❤️'],
+  [/^(time|hours?|minutes?|today|tomorrow|deadline|fast|quick|quickly)$/, '⏰'],
+  [/^(grow|growth|growing|more|increase|scale|up)$/, '📈'],
+  [/^(win|won|winner|best|top|champion|success)$/, '🏆'],
+  [/^(funny|laugh|lol|joke|hilarious)$/, '😂'],
+  [/^(wow|mind|shocked|unbelievable|wild)$/, '🤯'],
+  [/^(launch|start|started|rocket|boost)$/, '🚀'],
+  [/^(phone|app|apps|iphone|android)$/, '📱'],
+  [/^(food|eat|eating|dinner|lunch|breakfast|recipe)$/, '🍔'],
+  [/^(travel|trip|flight|holiday|vacation)$/, '✈️'],
+  [/^(music|song|songs|beat|sing)$/, '🎵'],
+  [/^(warning|careful|danger|mistake|mistakes|never|stop)$/, '⚠️'],
+  [/^(yes|right|correct|done|easy)$/, '✅'],
+  [/^(no|wrong|fail|failed)$/, '❌'],
+  [/^(think|thinking|why|question|wonder)$/, '🤔'],
+  [/^(look|see|watch|eyes)$/, '👀'],
+  [/^(star|amazing|perfect|incredible)$/, '⭐'],
+  [/^(world|global|everyone|people)$/, '🌍'],
+  [/^(work|working|job|business|career)$/, '💼'],
+  [/^(learn|learning|study|school|book|books)$/, '📚'],
+  [/^(gym|workout|strong|fitness|health|healthy)$/, '💪'],
+];
+/** The emoji for a caption line: the first word said that stands for one, and when it is said. */
+export function emojiFor(words: Array<{ text: string; start: number }>): { at: number; char: string } | null {
+  for (const w of words)
+    for (const part of w.text.toLowerCase().split(/\s+/)) {
+      const plainWord = part.replace(/[^\p{L}\p{N}]+/gu, '');
+      const hit = EMOJI.find(([re]) => re.test(plainWord));
+      if (hit) return { at: w.start, char: hit[1] };
+    }
+  return null;
+}
 
 const rid = (prefix: string, rand: () => string) => `${prefix}_${rand()}`;
 const defaultRand = () => Math.random().toString(36).slice(2, 12).padEnd(8, '0');
@@ -2285,6 +2347,12 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
           only('words', c.type === 'text');
           (c as TextClip).words = op.words.map((w) => ({ text: w.text, start: round(w.start), end: round(Math.max(w.start, w.end)) }));
         }
+        for (const k of ['active', 'emoji'] as const)
+          if (op[k] !== undefined) {
+            only('animation', c.type === 'text');
+            if (op[k] === null) delete (c as TextClip)[k];
+            else ((c as TextClip)[k] as unknown) = op[k];
+          }
         for (const k of ['animIn', 'animOut', 'animSeconds', 'highlight'] as const)
           if (op[k] !== undefined) {
             only('animation', c.type === 'text');
@@ -2488,11 +2556,14 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
           t = { id: rid('tr', rand), kind: 'text', name: CAPTIONS_TRACK, hidden: false, muted: false, clips: [] };
           p.tracks.push(t);
         } else if (op.replace) t.clips = [];
-        const style = { ...CAPTION_STYLE, ...(op.style ?? {}) };
-        const transform = { y: 0.74, ...(op.transform ?? {}) };
+        const safe = op.safe && p.height > p.width * 1.15 ? SAFE_ZONE : null;
+        const style = { ...CAPTION_STYLE, ...(op.style ?? {}), ...(safe ? { maxWidth: Math.min(safe.maxWidth, op.style?.maxWidth ?? CAPTION_STYLE.maxWidth ?? 0.86) } : {}) };
+        const at = { y: 0.74, ...(op.transform ?? {}) };
+        const transform = safe ? { ...at, x: Math.min(at.x ?? 0.5, safe.x), y: Math.max(safe.top, Math.min(safe.bottom, at.y ?? 0.74)) } : at;
         for (const l of op.lines) {
           const start = round(l.start);
           const duration = round(Math.max(0.1, l.end - l.start));
+          const icon = op.emoji ? emojiFor(l.words?.length ? l.words : [{ text: l.text, start: l.start, end: l.end }]) : null;
           t.clips.push(
             TextClip.parse({
               id: rid('cl', rand),
@@ -2508,6 +2579,8 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
               ...(l.words?.length ? { words: l.words.map((w) => ({ text: w.text, start: round(Math.max(0, w.start - start)), end: round(Math.max(0, Math.max(w.start, w.end) - start)) })) } : {}),
               ...(l.marks?.length ? { marks: resolveMarks(l.text, l.marks) } : {}),
               highlight: op.highlight === undefined ? '#FFD400' : op.highlight,
+              ...(op.active ? { active: op.active } : {}),
+              ...(icon ? { emoji: { at: round(Math.max(0, icon.at - start)), char: icon.char } } : {}),
             }),
           );
         }

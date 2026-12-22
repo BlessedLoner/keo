@@ -8,10 +8,12 @@ interface Toast {
   id: number;
   kind: 'info' | 'error' | 'success';
   text: string;
+  /** A button on the toast (Undo…). */
+  action?: { label: string; run: () => void };
 }
 
 interface UiApi {
-  toast(text: string, kind?: Toast['kind']): void;
+  toast(text: string, kind?: Toast['kind'], action?: Toast['action']): void;
   error(text: string): void;
   confirm(opts: { title: string; body: ReactNode; confirmLabel?: string; danger?: boolean }): Promise<boolean>;
   prompt(opts: { title: string; label: string; initial?: string; confirmLabel?: string }): Promise<string | null>;
@@ -35,10 +37,10 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [dialog, setDialog] = useState<DialogState>(null);
   const nextId = useRef(1);
 
-  const toast = useCallback((text: string, kind: Toast['kind'] = 'info') => {
+  const toast = useCallback((text: string, kind: Toast['kind'] = 'info', action?: Toast['action']) => {
     const id = nextId.current++;
-    setToasts((t) => [...t.slice(-4), { id, kind, text }]);
-    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 9000 : 4500);
+    setToasts((t) => [...t.slice(-4), { id, kind, text, ...(action ? { action } : {}) }]);
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' || action ? 9000 : 4500);
   }, []);
   const error = useCallback((text: string) => toast(text, 'error'), [toast]);
   const confirm = useCallback<UiApi['confirm']>(
@@ -59,6 +61,17 @@ export function UiProvider({ children }: { children: ReactNode }) {
           <div key={t.id} className={`toast ${t.kind}`}>
             <Icon name={t.kind === 'error' ? 'warn' : t.kind === 'success' ? 'check' : 'info'} size={16} />
             <div className="grow">{t.text}</div>
+            {t.action && (
+              <button
+                className="btn sm"
+                onClick={() => {
+                  t.action!.run();
+                  setToasts((x) => x.filter((y) => y.id !== t.id));
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
             <button className="btn ghost icon sm" aria-label="Dismiss" onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
               <Icon name="x" size={14} />
             </button>
