@@ -290,7 +290,10 @@ describe.runIf(!!browser)('Helpers in Keo’s browser (local pretend pages)', { 
     // A helper may not switch to a tab that is not its own.
     const userTab = mine[0]!.tab;
     await expect(b.inLane('job-a', () => b.switchTab(userTab))).rejects.toThrow(/not one of this helper/);
-    await b.closeLane('job-b');
+    // While a helper's page is still closing it is never listed as the user's own tab.
+    const closing = b.closeLane('job-b');
+    expect((await b.tabs()).map((t) => t.title)).toEqual(['Keo chat page']);
+    await closing;
     expect(b.laneInfo('job-b')).toBeNull();
     expect((await b.tabs()).map((t) => t.title)).toEqual(['Keo chat page']);
   });

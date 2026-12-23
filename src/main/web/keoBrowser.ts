@@ -164,6 +164,8 @@ export class KeoBrowser {
    * lane's own; outside, lanes' windows are left out.
    */
   private readonly lanes = new Map<string, { tab: string | null; pages: Set<string>; shown?: boolean }>();
+  /** Pages of finished helpers that are still closing: never the user's own tabs. */
+  private readonly closing = new Set<string>();
   private readonly laneNow = new AsyncLocalStorage<string>();
   private get current(): string | null {
     const lane = this.laneNow.getStore();
@@ -313,6 +315,7 @@ export class KeoBrowser {
     this.proc = null;
     this.pages.clear();
     this.byTag.clear();
+    this.closing.clear();
     this.mainCurrent = null;
     this.mainHidden = false;
     for (const l of this.lanes.values()) {
@@ -365,6 +368,7 @@ export class KeoBrowser {
       const p = this.pages.get(info.targetId);
       if (p) Object.assign(p, { url: info.url, title: info.title });
     } else if (method === 'Target.targetDestroyed') {
+      this.closing.delete(params.targetId as string);
       const p = this.pages.get(params.targetId as string);
       if (p) {
         this.byTag.delete(p.docTag);
@@ -857,6 +861,7 @@ export class KeoBrowser {
   }
 
     private inAnyLane(tab: string): boolean {
+    if (this.closing.has(tab)) return true;
     for (const l of this.lanes.values()) if (l.pages.has(tab)) return true;
     return false;
   }
@@ -925,9 +930,11 @@ export class KeoBrowser {
   /** Closes a helper's windows (it finished or was stopped). */
   async closeLane(lane: string): Promise<void> {
     const l = this.lanes.get(lane);
+    if (l && this.running()) for (const t of l.pages) this.closing.add(t);
     this.lanes.delete(lane);
     if (!l || !this.running()) return;
-    for (const t of l.pages) await this.cdp!.send('Target.closeTarget', { targetId: t }).catch(() => undefined);
+    // Its pages stay marked until the browser says they are gone (or could not close them).
+    for (const t of [...l.pages]) await this.cdp!.send('Target.closeTarget', { targetId: t }).catch(() => this.closing.delete(t));
   }
 
   private async placeWindow(targetId: string, shown: boolean): Promise<void> {
