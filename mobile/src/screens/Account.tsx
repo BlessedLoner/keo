@@ -8,6 +8,7 @@ import { REPLY_STYLES, type ReplyStyle } from '../lib/chatEngine';
 import { useKeo } from '../keo';
 import { color, font, radius, space, type } from '../theme';
 import { Button } from '../ui';
+import { DeleteAccount } from './DeleteAccount';
 
 /**
  * The profile button (top right of every tab) and the profile: who is signed in, the plan and what is
@@ -18,6 +19,7 @@ export function AccountButton() {
   const { session, remote, auth, chat } = useKeo();
   const inset = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [info, setInfo] = useState<AccountInfo | null>(null);
   const [style, setStyle] = useState<ReplyStyle>('auto');
   const letter = (session?.email ?? '?').slice(0, 1).toUpperCase();
@@ -121,14 +123,15 @@ export function AccountButton() {
               <Pressable accessibilityRole="link" onPress={() => void Linking.openURL('https://heykeo.com/privacy.html')}>
                 <Row icon="shield-outline" title="Privacy policy" note="What Keo keeps and why." />
               </Pressable>
-              <Pressable accessibilityRole="link" onPress={() => void Linking.openURL('mailto:support@heykeo.com?subject=Delete%20my%20Keo%20account')}>
-                <Row icon="trash-outline" title="Delete my account" note="Email support; your chats and account data are erased." last />
+              <Pressable accessibilityRole="button" onPress={() => setDeleting(true)}>
+                <Row icon="trash-outline" title="Delete my account" note="Your account, synced chats and published sites are erased for good." last />
               </Pressable>
             </View>
 
             <Button kind="ghost" danger label="Sign out" onPress={signOut} />
           </ScrollView>
         </View>
+        {deleting && <DeleteAccount onClose={() => setDeleting(false)} />}
       </Modal>
     </>
   );

@@ -2,8 +2,8 @@ import Constants from 'expo-constants';
 import * as Crypto from 'expo-crypto';
 import * as Device from 'expo-device';
 import * as SecureStore from 'expo-secure-store';
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AppState, Platform } from 'react-native';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AppState, Linking, Platform } from 'react-native';
 import { KEO_CLOUD } from '../../src/shared/cloud';
 import { KeoAuth, type Session } from './lib/auth';
 import { RemoteClient, type RemoteView, type WsLike } from './lib/remoteClient';
@@ -15,9 +15,10 @@ import type { ChatStore } from './lib/chatStore';
 import { PhoneSync } from './lib/phoneSync';
 import { VoiceApi } from './lib/voice';
 import { CreateApi } from './lib/create';
-import { openChatStore } from './sqliteStore';
+import { deleteChatStore, openChatStore } from './sqliteStore';
 import { streamPost } from './streamPost';
 import { imageDataUrl } from './media';
+import { crashToken } from './Crash';
 
 /**
  * The app's shared state: the Keo account (secure storage), and Keo Remote's live view of the PC.
@@ -49,6 +50,8 @@ interface KeoState {
   chat: ChatServices | null;
   /** Bumped whenever chats change (screens re-read). */
   chatRev: number;
+  /** Deletes the Keo account in Keo Cloud, then everything of it on this phone. */
+  deleteAccount: () => Promise<void>;
 }
 
 const Ctx = createContext<KeoState | null>(null);
@@ -66,7 +69,22 @@ export function KeoProvider({ children }: { children: ReactNode }) {
   const clientRef = useRef<RemoteClient | null>(null);
 
   if (!authRef.current) {
-    authRef.current = new KeoAuth({ fetch: (u, i) => fetch(u, i), storage: secure('keo.session'), supabaseUrl: KEO_CLOUD.supabaseUrl, anonKey: KEO_CLOUD.anonKey, changed: (s) => setSession(s) });
+    authRef.current = new KeoAuth({
+      fetch: (u, i) => fetch(u, i),
+      storage: secure('keo.session'),
+      supabaseUrl: KEO_CLOUD.supabaseUrl,
+      anonKey: KEO_CLOUD.anonKey,
+      accountPageUrl: KEO_CLOUD.accountPageUrl,
+      gatewayUrl: KEO_CLOUD.gatewayUrl,
+      changed: (s) => setSession(s),
+      google: {
+        open: (url) => Linking.openURL(url),
+        pending: secure('keo.google'),
+        randomBytes: (n) => Crypto.getRandomBytes(n),
+        sha256: async (text) => new Uint8Array(await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>)),
+      },
+    });
+    crashToken.get = () => authRef.current!.token();
   }
   const auth = authRef.current;
   if (!clientRef.current) {
@@ -158,7 +176,15 @@ export function KeoProvider({ children }: { children: ReactNode }) {
     };
   }, [session?.userId, auth, client]);
 
-  const value = useMemo(() => ({ ready, session, remote, auth, client, chat, chatRev }), [ready, session, remote, auth, client, chat, chatRev]);
+  const deleteAccount = useCallback(async () => {
+    const userId = auth.current()?.userId;
+    await auth.deleteAccount();
+    // Signed out now. What this phone kept of the account goes too.
+    await secure('keo.device').delete().catch(() => undefined);
+    if (userId) await deleteChatStore(userId).catch(() => undefined);
+  }, [auth]);
+
+  const value = useMemo(() => ({ ready, session, remote, auth, client, chat, chatRev, deleteAccount }), [ready, session, remote, auth, client, chat, chatRev, deleteAccount]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 

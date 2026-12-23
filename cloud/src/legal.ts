@@ -1,12 +1,12 @@
 /**
  * Keo's Terms of Service, Privacy Policy and Refund Policy, served by Keo Cloud (/terms, /privacy,
- * /refunds). The support address comes from KEO_SUPPORT_EMAIL (wrangler.toml or Cloudflare →
+ * /refunds), and how to delete an account (/delete-account; Google Play links to it). The support address comes from KEO_SUPPORT_EMAIL (wrangler.toml or Cloudflare →
  * Settings → Variables); until it is set the pages say it is coming soon.
  */
 
-const UPDATED = '26 November 2026';
+const UPDATED = '23 December 2026';
 
-type Kind = 'terms' | 'privacy' | 'refunds';
+type Kind = 'terms' | 'privacy' | 'refunds' | 'delete-account';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -18,6 +18,31 @@ function contact(email: string | undefined): string {
 
 function body(kind: Kind, email: string | undefined): { title: string; html: string } {
   const mail = contact(email);
+  if (kind === 'delete-account')
+    return {
+      title: 'Delete your account',
+      html: `
+<p>You can delete your Keo account, and what Keo Cloud keeps with it, at any time.</p>
+<h2>In the Keo phone app</h2>
+<ul>
+  <li>Tap your letter at the top right, then <strong>Delete my account</strong>, and follow the steps.</li>
+</ul>
+<h2>Without the app</h2>
+<p>Write to ${mail} from the email address of your Keo account and ask us to delete it.</p>
+<h2>What is deleted</h2>
+<ul>
+  <li>Your account, sign-in, plan, AI allowance and unused Studio credits. A paid plan stops renewing first.</li>
+  <li>Your chats synced through Keo Cloud, your connected devices and files waiting between them.</li>
+  <li>Sites you published with Keo, with the messages their forms received, and what you shared to the Keo library.</li>
+</ul>
+<h2>What stays</h2>
+<ul>
+  <li>Payment records the law requires us to keep, without your account.</li>
+  <li>If you had free Studio credits: a scrambled code made from your email, so that free credits are given once per person. It is used for nothing else.</li>
+  <li>Chats, projects and files saved on your own computer: they are yours, and you can delete them there.</li>
+</ul>
+<p>Deleting an account cannot be undone.</p>`,
+    };
   if (kind === 'refunds')
     return {
       title: 'Refund and Cancellation Policy',
@@ -83,7 +108,7 @@ function body(kind: Kind, email: string | undefined): { title: string; html: str
 </ul>
 <p>We do not sell your personal information, and we do not use your conversations to train AI models.</p>
 <h2>How long we keep it</h2>
-<p>We keep your account details while you have an account. Usage and payment records are kept as long as needed for billing, accounting and the law. When you ask us to delete your account, we delete your account details; payment records the law requires us to keep are kept for that time only.</p>
+<p>We keep your account details while you have an account. Usage and payment records are kept as long as needed for billing, accounting and the law. You can <a href="/delete-account">delete your account</a> in the Keo phone app or by asking us; we then delete your account details, synced chats and published sites; payment records the law requires us to keep are kept for that time only. If you had free Studio credits, we keep a scrambled code made from your email, only so that free credits are given once per person.</p>
 <h2>Your rights</h2>
 <p>You can ask to see, correct or delete the personal information we hold about you, or object to how we use it — including under Nigeria’s Data Protection Act 2023 and, where it applies, the GDPR. Contact ${mail}.</p>
 <h2>Children</h2>

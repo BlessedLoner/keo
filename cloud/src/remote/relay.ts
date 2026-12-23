@@ -30,6 +30,7 @@ interface DOState {
     list<T>(o: { prefix: string; startAfter?: string; limit?: number }): Promise<Map<string, T>>;
     setAlarm(at: number): Promise<void>;
     deleteAlarm(): Promise<void>;
+    deleteAll(): Promise<void>;
   };
   acceptWebSocket(ws: DOWebSocket, tags?: string[]): void;
   getWebSockets(tag?: string): DOWebSocket[];
@@ -78,6 +79,20 @@ export async function handleRemote(req: Request, route: string, env: RemoteEnv, 
   return relay.fetch(new Request(req.url, { method: req.method, headers, body: req.method === 'GET' || req.method === 'HEAD' ? null : req.body }));
 }
 
+/** A wiped relay stays shut this long: a PC still syncing must not put chats back while the account goes. */
+const SHUT_MS = 60 * 60_000;
+
+/**
+ * Deletes everything the account's relay keeps: devices, synced chats, waiting files, history. Only
+ * Keo Cloud itself calls this (account deletion); no route from outside reaches it.
+ */
+export async function wipeRelay(env: RemoteEnv, userId: string): Promise<boolean> {
+  if (!env.RELAY) return true;
+  const relay = env.RELAY.get(env.RELAY.idFromName(userId));
+  const r = await relay.fetch(new Request('https://relay/wipe', { method: 'POST', headers: { 'x-keo-user': userId, 'x-keo-op': 'account/wipe' } })).catch(() => null);
+  return !!r?.ok;
+}
+
 // -- the Durable Object -------------------------------------------------------------------------------
 
 interface Attachment {
@@ -113,6 +128,8 @@ export class KeoRelay {
 
   async fetch(req: Request): Promise<Response> {
     const op = req.headers.get('x-keo-op') ?? '';
+    if (op === 'account/wipe') return this.wipe();
+    if (await this.shut()) return fail(410, 'This Keo account was deleted.', 'account_deleted', 'authentication_error');
     try {
       if (op === 'connect') return await this.connect(req);
       if (op === 'state' && req.method === 'GET') return json(200, await this.core.snapshot());
@@ -161,6 +178,29 @@ export class KeoRelay {
     }
   }
 
+  private async shut(): Promise<boolean> {
+    return Number((await this.state.storage.get<number>('wiped')) ?? 0) > Date.now() - SHUT_MS;
+  }
+
+  private async wipe(): Promise<Response> {
+    // Shut first, so nothing is written back between the two.
+    await this.state.storage.put('wiped', Date.now());
+    for (const ws of this.state.getWebSockets()) {
+      this.closing.add(ws);
+      try {
+        ws.send(JSON.stringify({ type: 'revoked' } satisfies ServerMessage));
+        ws.close(4001, 'account deleted');
+      } catch {
+        /* already gone */
+      }
+    }
+    await this.state.storage.deleteAlarm();
+    await this.state.storage.deleteAll();
+    await this.state.storage.put('wiped', Date.now());
+    this.chats = null;
+    return json(200, { ok: true });
+  }
+
   /** The account's synced chats (the key is derived from the account id the Worker set). */
   private async chatStore(req: Request): Promise<ChatStore> {
     if (this.chats) return this.chats;
@@ -195,7 +235,7 @@ export class KeoRelay {
 
   async webSocketMessage(ws: DOWebSocket, message: string | ArrayBuffer): Promise<void> {
     const a = ws.deserializeAttachment() as Attachment | null;
-    if (!a?.deviceId || typeof message !== 'string') return;
+    if (!a?.deviceId || typeof message !== 'string' || (await this.shut())) return;
     const out: ServerMessage[] = await this.core.message(a.deviceId, message);
     for (const m of out) ws.send(JSON.stringify(m));
     if (out.some((m) => m.type === 'revoked')) ws.close(4001, 'device removed');
@@ -204,6 +244,8 @@ export class KeoRelay {
 
   async webSocketClose(ws: DOWebSocket): Promise<void> {
     const a = ws.deserializeAttachment() as Attachment | null;
+    // Closed by the wipe: there is no device left to mark as offline.
+    if (await this.shut()) return void this.closing.delete(ws);
     this.closing.add(ws);
     try {
       if (a?.deviceId) await this.core.disconnected(a.deviceId);

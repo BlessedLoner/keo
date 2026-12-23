@@ -23,9 +23,11 @@ import { Call } from './src/screens/Call';
 import { Chat } from './src/screens/Chat';
 import { Create } from './src/screens/Create';
 import { color, font } from './src/theme';
+import { CrashScreen, KeoBoundary, takeLastCrash, watchCrashes } from './src/Crash';
 import { Intro } from './src/Intro';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
+watchCrashes();
 
 type Tabs = { Chat: undefined; Call: undefined; Create: undefined; 'My PC': undefined; 'Needs you': undefined };
 const Tab = createBottomTabNavigator<Tabs>();
@@ -44,10 +46,12 @@ export default function App() {
   if (!loaded && !error) return null;
   return (
     <SafeAreaProvider>
-      <KeoProvider>
-        <StatusBar style="light" />
-        <Root />
-      </KeoProvider>
+      <KeoBoundary>
+        <KeoProvider>
+          <StatusBar style="light" />
+          <Root />
+        </KeoProvider>
+      </KeoBoundary>
     </SafeAreaProvider>
   );
 }
@@ -59,6 +63,8 @@ function Root() {
   const rise = useRef(new Animated.Value(0)).current;
   const reveal = useCallback(() => Animated.timing(rise, { toValue: 1, duration: 480, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start(), [rise]);
   const done = useCallback(() => setIntro(false), []);
+  // Keo closed by itself last time: say so once, with the choice to send the report.
+  const [last, setLast] = useState(takeLastCrash);
 
   useEffect(() => {
     if (ready) void SplashScreen.hideAsync().catch(() => undefined);
@@ -83,6 +89,7 @@ function Root() {
   return (
     <View style={{ flex: 1, backgroundColor: color.bg }}>
       <Animated.View style={{ flex: 1, opacity: rise, transform: [{ translateY: rise.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }] }}>{session ? <Tabs /> : <SignIn />}</Animated.View>
+      {last && !intro && <CrashScreen crash={last} before onContinue={() => setLast(null)} />}
       {intro && <Intro onReveal={reveal} onDone={done} />}
     </View>
   );

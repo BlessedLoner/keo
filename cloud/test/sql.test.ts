@@ -245,3 +245,61 @@ describe('Live mode minutes (update 14)', () => {
     expect(row).toEqual({ live_seconds: 60, voice_seconds: 0 });
   });
 });
+
+describe('free credits, once per person (008, 017)', () => {
+  let n = 0;
+  const join_ = async (email: string | null) => {
+    const id = `00000000-0000-0000-0001-${String(++n).padStart(12, '0')}`;
+    await db.query('insert into auth.users (id, email) values ($1, $2)', [id, email]);
+    return id;
+  };
+  const leave = (id: string) => db.query('delete from auth.users where id = $1', [id]);
+  const trial = async (id: string) => (await one<{ g: boolean }>('select public.give_trial($1, 150) as g', [id])).g;
+  const bought = async (id: string) => Number((await one<{ b: number }>('select coalesce(sum(bought), 0) as b from public.studio_credits where user_id = $1', [id])).b);
+  const redeem = (id: string, code = 'FRIEND22') => db.query('select public.redeem_referral($1, $2, 200, 14, 20)', [id, code]);
+
+  it('an invite gives both people their credits', async () => {
+    const friend = await join_('friend@example.test');
+    await db.query("insert into public.referral_codes (user_id, code) values ($1, 'FRIEND22')", [friend]);
+    const cat = await join_('cat@example.test');
+    await redeem(cat);
+    expect([await bought(cat), await bought(friend)]).toEqual([200, 200]);
+    await expect(redeem(cat)).rejects.toThrow('already_referred');
+    // Cat deletes the account and comes back: nothing more for either of them.
+    await leave(cat);
+    const again = await join_('Cat+2@example.test');
+    await expect(redeem(again)).rejects.toThrow('already_referred');
+    expect([await bought(again), await bought(friend)]).toEqual([0, 200]);
+    // A refused code (a typo) does not use up the invite.
+    const dee = await join_('dee@example.test');
+    await expect(redeem(dee, 'NOSUCH22')).rejects.toThrow('no_such_code');
+    await redeem(dee);
+    expect(await bought(dee)).toBe(200);
+  });
+
+  it('the trial is given once, also after deleting the account and making it again', async () => {
+    const eve = await join_('e.ve@gmail.com');
+    expect([await trial(eve), await trial(eve), await bought(eve)]).toEqual([true, false, 150]);
+    await leave(eve);
+    for (const email of ['e.ve@gmail.com', 'Eve+new@googlemail.com']) {
+      const id = await join_(email);
+      expect([await trial(id), await trial(id), await bought(id)]).toEqual([false, false, 0]);
+      await leave(id);
+    }
+    // Someone else, and an account without an email, still get theirs.
+    expect([await trial(await join_('e.ve@example.test')), await trial(await join_('eve@example.test')), await trial(await join_(null))]).toEqual([true, true, true]);
+  });
+
+  it('those who had them before the update are remembered; it keeps no email and nobody else can read it', async () => {
+    const old = await join_('old@example.test');
+    await trial(old);
+    await db.exec('delete from public.free_credits_given');
+    await db.exec(readFileSync(join(DIR, '017_free_credits_once.sql'), 'utf8'));
+    await leave(old);
+    expect(await trial(await join_('old@example.test'))).toBe(false);
+    const rows = (await db.query<{ email_code: string }>('select email_code from public.free_credits_given')).rows;
+    for (const r of rows) expect(r.email_code).toMatch(/^[0-9a-f]{64}$/);
+    const open = (await db.query<{ t: boolean; f: boolean }>("select has_table_privilege('authenticated', 'public.free_credits_given', 'select') as t, has_function_privilege('authenticated', 'public.first_free_credits(uuid, text)', 'execute') as f")).rows[0];
+    expect(open).toEqual({ t: false, f: false });
+  });
+});

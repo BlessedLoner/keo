@@ -100,8 +100,17 @@ Done:
 - Pictures in chat (2026-11-28): add up to four photos (library or camera) to a message; Keo's AI sees the latest three picture messages; only picture names sync, never the phone's file locations. Tests: `tests/mobilePictures.test.ts`.
 - Files between phone and PC (2026-11-28): through the account's relay, in 512 KB pieces, checked whole (SHA-256) by Keo Cloud and again by the receiver, up to 25 MB a file and 100 MB waiting per account, deleted from Keo Cloud once received or after 24 hours (and when a device is removed). Phone → PC lands in the PC's Downloads\Keo (never overwriting; a note in the "From your phone" chat says where). PC → phone through Keo's new `phone.send_file` tool (consequential: it always asks first, on the PC or with the PIN on the phone). My PC tab: send a photo, video or document; save, put in the gallery or share what the PC sent. Tests: `cloud/test/remoteFiles.test.ts`, `tests/remoteFiles.test.ts`.
 
+### Step 3 — Ready for people (started 2026-12-23)
+
+Built, not yet tried on a real phone:
+- Sign-in: Continue with Google (PKCE; comes back to `keo://signed-in`, which must be in Supabase's Redirect URLs), create an account (signs in by itself once the email is confirmed), forgot password.
+- Delete my account, in the app (type DELETE): Keo Cloud stops a paid plan first, then removes published sites, synced chats and devices, and the account (`cloud/src/accountDelete.ts`); the phone then removes its own copy. Public page for Google Play: `https://cloud.heykeo.com/delete-account`.
+- A crash screen instead of a blank one; a report is sent only when the user presses Send, with personal details taken out.
+- Tests: `tests/mobileAuth.test.ts`, `cloud/test/accountDelete.test.ts`.
+- Free trial and invite credits are given once per person, also after deleting the account (`cloud/supabase/017_free_credits_once.sql`, which also repairs invite codes; to be run in Supabase).
+
 Not done yet (next):
-- Continue with Google on the phone; richer PC progress (Studio exports, builds, background jobs).
+- Richer PC progress (Studio exports, builds, background jobs).
 - Quick video edit (phone clips into a reel; needs Android's own video tool, Media3, in a native module), Share to Keo, pictures in chat.
 - An Expo account + project id (needed for push and for building the app), then a test build on a real phone.
 - Deploying: the owner runs `npx wrangler deploy` in `cloud/` and adds the `KEO_SYNC_KEY` secret when ready.

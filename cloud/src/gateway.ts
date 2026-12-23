@@ -19,6 +19,7 @@ import { handleSites, serveSite } from './sites';
 import { acceptListen, chooseProvider, LISTEN_COST_PER_SECOND } from './listen';
 import { deepgramWords } from './wordTimes';
 import { handleRemote, type RemoteEnv } from './remote/relay';
+import { handleAccountDelete } from './accountDelete';
 
 export interface Env {
   SUPABASE_URL: string;
@@ -686,7 +687,7 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
     if (req.method === 'GET' && route === '/account') return accountPage(env);
     // Keo's plans and payment page.
     if (req.method === 'GET' && route === '/upgrade') return upgradePage();
-    if (req.method === 'GET' && (route === '/terms' || route === '/privacy' || route === '/refunds')) return legalPage(route.slice(1) as 'terms' | 'privacy' | 'refunds', env);
+    if (req.method === 'GET' && (route === '/terms' || route === '/privacy' || route === '/refunds' || route === '/delete-account')) return legalPage(route.slice(1) as 'terms' | 'privacy' | 'refunds' | 'delete-account', env);
     // The owner's admin page and its data (only the emails in ADMIN_EMAILS).
     const adminAnswer = await handleAdmin(req, route, env, { fetch: deps.fetch, now, db });
     if (adminAnswer) return adminAnswer;
@@ -723,6 +724,10 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
     // Publishing a build as a site at <name>.heykeo.com.
     const sites = await handleSites(req, route, env, { fetch: deps.fetch, db, account: () => account(req, db, now) });
     if (sites) return sites;
+
+    // The user deletes their Keo account (from the phone app).
+    const gone = await handleAccountDelete(req, route, env, { fetch: deps.fetch, db });
+    if (gone) return gone;
 
     // Keo Remote: the phone and the PC, through the account's relay.
     const remote = await handleRemote(req, route, env as RemoteEnv, db);

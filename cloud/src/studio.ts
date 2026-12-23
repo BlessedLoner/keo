@@ -435,7 +435,7 @@ export async function handleStudio(
       const why = e instanceof Error ? e.message : '';
       if (why.includes('no_such_code')) return fail(404, 'There is no such invite code: check it with your friend.', 'no_such_code', 'invalid_request_error');
       if (why.includes('own_code')) return fail(400, 'That is your own invite code: share it with friends instead.', 'own_code', 'invalid_request_error');
-      if (why.includes('already_referred')) return fail(409, 'This account has already used an invite code.', 'already_referred', 'invalid_request_error');
+      if (why.includes('already_referred')) return fail(409, 'You have already used an invite code: it works once per person.', 'already_referred', 'invalid_request_error');
       if (why.includes('too_old')) return fail(403, 'Invite codes are for new accounts (in their first 14 days).', 'too_old', 'invalid_request_error');
       return fail(502, 'The invite could not be used right now. Try again in a minute.', 'referral_failed', 'api_error');
     }

@@ -255,16 +255,31 @@ export async function handleSites(
   return json(200, { name: slug, url: address(slug), files: decoded.length, bytes: total, updated: !!existing });
 }
 
-async function removeVersion(env: Env, fetch: Fetch, slug: string, version: number, oldFiles: string[]): Promise<void> {
+/** Takes down every site of an account (it is being deleted). False when some files could not be removed. */
+export async function removeSites(env: Env, fetch: Fetch, db: Supabase, userId: string): Promise<boolean> {
+  const rows = await db.rest<SiteRow[]>(`published_sites?user_id=eq.${encodeURIComponent(userId)}&select=slug,user_id,version,files`).catch(() => null);
+  if (!rows) return false;
+  for (const r of rows) {
+    if (!(await removeVersion(env, fetch, r.slug, r.version, r.files))) return false;
+    await db.rest(`published_sites?slug=eq.${encodeURIComponent(r.slug)}&user_id=eq.${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  }
+  return true;
+}
+
+/** Deletes a version's files; false when the storage refused. */
+async function removeVersion(env: Env, fetch: Fetch, slug: string, version: number, oldFiles: string[]): Promise<boolean> {
+  let ok = true;
   // The bundle, and any files of a site published before bundles.
   const files = [PACK, INDEX, ...oldFiles];
   for (let i = 0; i < files.length; i += 100) {
-    await fetch(`${env.SUPABASE_URL}/storage/v1/object/sites`, {
+    const r = await fetch(`${env.SUPABASE_URL}/storage/v1/object/sites`, {
       method: 'DELETE',
       headers: { ...auth(env), 'content-type': 'application/json' },
       body: JSON.stringify({ prefixes: files.slice(i, i + 100).map((f) => `${slug}/${version}/${f}`) }),
-    }).catch(() => undefined);
+    }).catch(() => null);
+    if (!r?.ok) ok = false;
   }
+  return ok;
 }
 
 /** The request as it came, to its usual place (the Worker's own fetch; replaceable in tests). */

@@ -1,3 +1,4 @@
+import { File } from 'expo-file-system';
 import * as SQLite from 'expo-sqlite';
 import { originOf, previewOf, type ChatStore, type DirtyRow, type PhoneConversation, type PhoneMessage, type SaveOptions } from './lib/chatStore';
 
@@ -5,8 +6,27 @@ import { originOf, previewOf, type ChatStore, type DirtyRow, type PhoneConversat
  * The phone's chats in SQLite (one database per Keo account, so signing in with another account
  * never mixes chats). Same behaviour as MemoryChatStore, which the tests use.
  */
+const fileOf = (userId: string) => `keo-${userId.replace(/[^A-Za-z0-9-]/g, '')}.db`;
+
+/** Deletes an account's chats from this phone, with the pictures and videos they hold (its Keo account was deleted). */
+export async function deleteChatStore(userId: string): Promise<void> {
+  const db = await SQLite.openDatabaseAsync(fileOf(userId));
+  const kept = [...(await db.getAllAsync<{ t: string }>('SELECT value AS t FROM meta')), ...(await db.getAllAsync<{ t: string }>('SELECT meta AS t FROM messages'))];
+  for (const uri of new Set(kept.flatMap((r) => r.t.match(/file:\/\/[^"\\]*\/keo-creations\/[^"\\]+/g) ?? []))) {
+    try {
+      new File(uri).delete();
+    } catch {
+      /* already gone */
+    }
+  }
+  // Emptied first: the app may still hold the file open, and then it can only be removed later.
+  await db.execAsync('DELETE FROM messages; DELETE FROM conversations; DELETE FROM dirty; DELETE FROM meta; VACUUM;');
+  await db.closeAsync();
+  await SQLite.deleteDatabaseAsync(fileOf(userId)).catch(() => undefined);
+}
+
 export async function openChatStore(userId: string): Promise<ChatStore> {
-  const db = await SQLite.openDatabaseAsync(`keo-${userId.replace(/[^A-Za-z0-9-]/g, '')}.db`);
+  const db = await SQLite.openDatabaseAsync(fileOf(userId));
   await db.execAsync(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);

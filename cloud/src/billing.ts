@@ -91,6 +91,28 @@ class Paystack {
   }
 }
 
+/**
+ * Stops a paid plan from renewing (before its account is deleted). True when nothing will be charged
+ * any more; false when that is not certain.
+ */
+export async function stopRenewal(env: Env, fetch: Fetch, p: BillingProfile): Promise<boolean> {
+  const code = p.paystack_subscription;
+  if (!code) return true;
+  if (!env.PAYSTACK_SECRET_KEY) return false;
+  const ps = new Paystack(env, fetch);
+  try {
+    // Paystack's own word on it: the status kept here can be behind.
+    const s = await ps.call<{ status?: string; email_token?: string }>('GET', `/subscription/${encodeURIComponent(code)}`);
+    if (['cancelled', 'non-renewing', 'complete', 'completed'].includes(s.status ?? '')) return true;
+    const token = s.email_token ?? p.paystack_email_token;
+    if (!token) return false;
+    await ps.call('POST', '/subscription/disable', { code, token });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface Price {
   plan: string;
   currency: string;
