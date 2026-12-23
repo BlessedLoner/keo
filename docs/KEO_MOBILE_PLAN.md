@@ -110,6 +110,7 @@ Built, not yet tried on a real phone:
 - Free trial and invite credits are given once per person, also after deleting the account (`cloud/supabase/017_free_credits_once.sql`, which also repairs invite codes; to be run in Supabase).
 
 - The PC on a call (2026-12-23): "open Chrome on my PC" goes straight to the PC's instant steps (no AI in between; `src/shared/liveCommands.ts` `straightToPc`, `src/main/voice/phoneSteps.ts`); bigger work runs in the background while the call goes on, with short spoken news (result, now and then the PC's real step, approvals; `mobile/src/lib/pcCall.ts`). Sending, paying and deleting still ask: "no" can be said, approving always takes the PIN on the screen. Needs a Keo Cloud deploy, a new PC version and a new phone build. Tests: `tests/mobilePcCall.test.ts`, `tests/remoteLink.test.ts`.
+- Create caught up with the PC (2026-12-23): every AI video model of `src/shared/videoModels.ts` (one list and one set of prices for phone, PC and Keo Cloud), Auto with its reason, real or anime, from a first picture, words alone or up to 6 photos, up to 45 s in one take; "Cheap draft first" (Kling 4.5, 480p) that becomes the same clip in 1080p, also from Recent for 14 days. Needs only a new phone build.
 
 Not done yet (next):
 - Richer PC progress (Studio exports, builds, background jobs).

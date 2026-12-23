@@ -158,6 +158,7 @@ import { LiveReflexes } from './voice/liveReflexes';
 import type { LiveCommand } from '../shared/liveCommands';
 import { screenMap } from './desktop/fastHands';
 import { AiVideoPlan, aiVideoCost, DRAFT_SECONDS, draftCost, filmCost, parseShotPlan, SHOT_MODELS, shotModel, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlanIn, type PlanModel, type ShotModelId } from '../shared/studioAiVideo';
+import { ANIME_FRAME, ANIME_MOTION, REAL_MOTION, REAL_PHOTO } from '../shared/videoLook';
 
 export interface ServiceDeps {
   /** Where Keo's installed packages are (the builder's libraries); default: ./node_modules. */
@@ -314,18 +315,6 @@ const KEO_MODE_OPEN =
   /^\s*(?:(?:hey|ok|okay)\s+keo[,.!\s]*)?(?:please\s+)?(?:open|start|show|enter|launch|activate|turn\s+on|go\s+(?:in)?to)\s+(?:the\s+)?keo\s*mode\b|^\s*(?:(?:hey|ok|okay)\s+keo[,.!\s]*)?(?:please\s+)?(?:call\s+keo|start\s+(?:a\s+)?call|(?:open|start)\s+(?:the\s+)?call\s+(?:mode|tab))\s*[.!]*$/i;
 const KEO_MODE_CLOSE = /^\s*(?:please\s+)?(?:close|exit|leave|stop|hide|end|turn\s+off|quit)\s+(?:the\s+)?keo\s*mode\b|^\s*(?:please\s+)?(?:(?:end|stop|close)\s+(?:the\s+)?call|hang\s+up)\s*[.!]*$/i;
 
-/** Added to every AI frame: what makes a picture read as a real photo instead of an AI one. */
-const REAL_PHOTO =
-  'Candid, unretouched photo shot on a full-frame camera with a 35mm lens at eye level: real skin with pores, fine lines and small imperfections, natural flyaway hairs, true-to-life colours, real uneven daylight with soft shadows, slight depth of field, subtle film grain. Nothing glossy, airbrushed, plastic or doll-like; no perfect symmetry; ordinary background details; no text, no watermark.';
-/** Added to every AI shot's motion: natural, real-camera movement. */
-const REAL_MOTION =
-  'Filmed like real footage: natural speed (not slow motion), a handheld camera with very subtle sway, natural blinking and breathing, real weight and physics, the face and clothes stay exactly the same, no morphing, no cuts.';
-/** Added to every anime frame: a modern anime series' look, not a photo. */
-const ANIME_FRAME =
-  'Modern anime key visual, as a frame from a high-budget anime series: clean confident line art, cel shading with soft gradients, expressive eyes, detailed painted background with depth, cinematic light (rim light, glow), rich colours. Not a photo, not 3D, not western cartoon; no text, no watermark.';
-/** Added to every anime shot's motion: anime animation, the characters kept on model. */
-const ANIME_MOTION =
-  'Animated like a modern anime series: expressive, energetic motion with clear poses, hair and clothes moving in the wind, dynamic camera, the characters stay exactly on model (same face, hair, eyes and outfit), clean line art in every frame, no morphing, no cuts.';
 /** The motion wording for a look. */
 const motionFor = (look?: 'real' | 'anime') => (look === 'anime' ? ANIME_MOTION : REAL_MOTION);
 
