@@ -155,7 +155,7 @@
 .preview-overlay .guide.v { left: 50%; top: 0; bottom: 0; width: 1px; }
 .preview-overlay .guide.h { top: 50%; left: 0; right: 0; height: 1px; }
 /* Transport: time on the left, play controls in the middle, preview options on the right. */
-.studio-transport { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; padding: 8px 14px 10px; }
+.studio-transport { container-type: inline-size; display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); align-items: center; gap: 12px; padding: 8px 14px 10px; }
 .studio-transport .tp-center { display: flex; align-items: center; gap: 6px; }
 .studio-transport .tp-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
 .studio-transport .play { width: 36px; height: 36px; padding: 0; border-radius: 50%; background: transparent; color: var(--text); border: 1.5px solid var(--line-strong); display: inline-flex; align-items: center; justify-content: center; }
@@ -180,6 +180,9 @@
 
 /* Preview options, full screen and safe zones */
 .studio-transport .select.preview-opt { width: auto; flex: none; min-width: 0; height: 28px; line-height: normal; padding: 0 22px 0 8px; font-size: 12px; }
+/* Narrow preview: the lists shrink, then the total time goes, so nothing slides under the play buttons. */
+@container (max-width: 640px) { .studio-transport .select.preview-opt { max-width: 104px; } }
+@container (max-width: 530px) { .studio-transport .tp-left .muted { display: none; } .studio-transport .select.preview-opt { max-width: 84px; } }
 .studio-stage.fullscreen { position: fixed; inset: 0; z-index: 75; background: #000; }
 .safe-zones { position: absolute; inset: 0; pointer-events: none; }
 .safe-zones .zone { position: absolute; background: rgba(255, 61, 94, 0.22); border: 1px dashed rgba(255, 120, 140, 0.8); color: #ffd0d8; font-size: 10px; display: flex; align-items: center; justify-content: center; text-align: center; }
