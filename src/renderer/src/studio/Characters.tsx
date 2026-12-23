@@ -69,7 +69,7 @@ export function Characters({ list, onChange }: { list: Character[]; onChange: (l
   return (
     <div className="characters">
       <p className="muted small">
-        Your characters, for every video. Start a script paragraph with a name and a colon (“Kira: Welcome back!”) and that line is read in their voice, with their picture when the scene has none.
+        Your characters, for every video. Start a script paragraph with a name and a colon (“Maya: Welcome back!”) and that line is read in their voice, with their picture when the scene has none.
       </p>
       <div className="character-grid">
         {list.map((c) => (
@@ -254,7 +254,7 @@ function CharacterEditor({
       <div className="faceless-grid">
         <div className="field">
           <label htmlFor="ch-name">Name</label>
-          <input id="ch-name" className="input" value={name} maxLength={40} placeholder="Kira" autoFocus={!character} onChange={(e) => setName(e.target.value)} />
+          <input id="ch-name" className="input" value={name} maxLength={40} placeholder="Maya" autoFocus={!character} onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="field">
           <label htmlFor="ch-voice">Voice</label>

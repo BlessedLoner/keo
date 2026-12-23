@@ -103,7 +103,7 @@ export function AiVideoCreator({ initial, onDone, onCancel, onCharacters }: { in
             maxLength={8000}
             value={description}
             disabled={!!busy}
-            placeholder="Kira sits at an outdoor café in Paris in a black designer dress, her fluffy Alaskan Malamute beside her. The camera slowly moves towards her; she strokes the dog, sips her coffee and smiles at the camera. Warm afternoon sun, cinematic, photorealistic."
+            placeholder="Maya sits at an outdoor café in Lisbon in a red summer dress, her golden retriever beside her. The camera slowly moves towards her; she strokes the dog, sips her coffee and smiles at the camera. Warm afternoon sun, cinematic, photorealistic."
             onChange={(e) => {
               setDescription(e.target.value);
               setPlan(null);
