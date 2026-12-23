@@ -54,7 +54,7 @@ export function asReference(b64: string, mime: string | undefined): { data: stri
 export async function keepAttachment(id: string, uri: string, mime: string | undefined): Promise<string> {
   const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
   const to = new File(folder(), `chat-${id}.${ext}`);
-  new File(uri).copy(to);
+  await new File(uri).copy(to);
   return to.uri;
 }
 

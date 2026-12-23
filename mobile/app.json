@@ -67,7 +67,16 @@
         }
       ],
       "expo-asset",
-      "expo-sharing",
+      [
+        "expo-sharing",
+        {
+          "android": {
+            "enabled": true,
+            "singleShareMimeTypes": ["text/*", "image/*", "video/*", "audio/*", "application/*"],
+            "multipleShareMimeTypes": ["image/*", "video/*", "audio/*", "application/*", "*/*"]
+          }
+        }
+      ],
       "expo-video",
       [
         "expo-image-picker",

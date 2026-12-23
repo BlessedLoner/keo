@@ -4,7 +4,9 @@ import * as ImagePicker from 'expo-image-picker';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useState } from 'react';
 import type { RemoteFile } from '../../../src/shared/remoteProtocol';
-import { keepPieces, piecesOfFile, saveToGallery, share } from '../media';
+import { keepPieces, saveToGallery, share } from '../media';
+import { useWaiting } from '../handoff';
+import { sendToPc } from '../sendToPc';
 import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RemoteTask } from '../../../src/shared/remoteProtocol';
@@ -27,6 +29,11 @@ export function MyPC() {
   const [openChat, setOpenChat] = useState<string | 'new' | null>(null);
   const [sheet, setSheet] = useState<'files' | 'activity' | null>(null);
   const [allChats, setAllChats] = useState(false);
+  // Something shared to Keo for the PC: a new chat there, with it in the message.
+  const waiting = useWaiting();
+  useEffect(() => {
+    if (waiting === 'pc') setOpenChat('new');
+  }, [waiting]);
   const [chats, setChats] = useState<ConversationSummary[]>([]);
   // "Started 5 min ago" moves on by itself.
   const [clock, setClock] = useState(Date.now());
@@ -263,14 +270,9 @@ function Files({ pcId, pcName }: { pcId: string; pcName: string }) {
     for (const [i, file] of picked.entries()) {
       try {
         setSending({ name: file.name, done: 0, n: i + 1, of: picked.length });
-        // Read from storage one piece at a time, so a long video does not fill the phone's memory.
-        const src = piecesOfFile(file.uri);
-        try {
-          const pc = remote.snapshot.devices.find((d) => d.id === pcId);
-          await client.sendFile(pcId, { name: file.name, mime: file.mime, size: src.size, read: src.read }, (done) => setSending({ name: file.name, done, n: i + 1, of: picked.length }), pc);
-        } finally {
-          src.close();
-        }
+        const pc = remote.snapshot.devices.find((d) => d.id === pcId);
+        if (!pc) throw new Error('This PC is not on your account any more.');
+        await sendToPc(client, pc, file, (done) => setSending({ name: file.name, done, n: i + 1, of: picked.length }));
       } catch (e) {
         failed.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
       }

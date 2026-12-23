@@ -33,6 +33,12 @@ import {
 } from '../lib/create';
 import { newId } from '../lib/chatStore';
 import { useKeo } from '../keo';
+import { hand, take, useWaiting } from '../handoff';
+import { clock, newReel, parseReels, totalSeconds, type Reel } from '../lib/reel';
+import { primaryPc } from '../lib/remoteState';
+import { canEdit, dropReel, thumbOf, type Given } from '../reelFiles';
+import { sendToPc } from '../sendToPc';
+import { Editor } from './reel/Editor';
 import { asReference, keepFromUrl, keepPicture, saveToGallery, share } from '../media';
 import { color, font, radius, space, type } from '../theme';
 import { Button, Glass, Screen } from '../ui';
@@ -42,13 +48,72 @@ import { AccountButton } from './Account';
  * Create: pictures and designs, and AI video, on the phone — the same allowance and Studio credits
  * as the PC. Every credit price is shown before anything is paid; failed work gives credits back.
  */
-type Page = { name: 'home' } | { name: 'picture' } | { name: 'video'; frame?: Picture };
+type Page = { name: 'home'; show?: Creation } | { name: 'picture' } | { name: 'video'; frame?: Picture } | { name: 'reel'; reel: Reel; files: Given[] };
 
 export function Create() {
   const [page, setPage] = useState<Page>({ name: 'home' });
+  const { save: saveReel } = useReels();
+  const { save } = useCreations();
+  // Something shared to Keo, or a finished clip to edit.
+  const waiting = useWaiting();
+  useEffect(() => {
+    if (waiting === 'reel') {
+      const h = take('reel');
+      if (h) setPage({ name: 'reel', reel: newReel(), files: h.files });
+    } else if (waiting === 'video') {
+      const h = take('video');
+      if (h) setPage({ name: 'video', frame: h.frame });
+    }
+  }, [waiting]);
+  if (page.name === 'reel')
+    return (
+      <Editor
+        key={page.reel.id}
+        start={page.reel}
+        incoming={page.files}
+        save={saveReel}
+        onBack={() => setPage({ name: 'home' })}
+        onMade={async (r, made) => {
+          const c: Creation = { id: made.id, kind: 'video', prompt: r.title, uri: made.uri, createdAt: new Date().toISOString(), credits: 0, made: `Edited on this phone, ${clock(made.seconds)}${made.smaller ? '. Made in 720p: this phone could not make 1080p' : ''}` };
+          await save(c);
+          setPage({ name: 'home', show: c });
+        }}
+      />
+    );
   if (page.name === 'picture') return <PicturePage onBack={() => setPage({ name: 'home' })} onVideo={(frame) => setPage({ name: 'video', frame })} />;
-  if (page.name === 'video') return <VideoPage frame={page.frame} onBack={() => setPage({ name: 'home' })} />;
-  return <Home onOpen={setPage} />;
+  if (page.name === 'video') return <VideoPage key={page.frame?.preview ?? 'new'} frame={page.frame} onBack={() => setPage({ name: 'home' })} />;
+  return <Home key={page.show?.id ?? 'home'} show={page.show ?? null} onOpen={setPage} />;
+}
+
+/** The videos being edited on this phone (their clips are in Keo's own folder). */
+function useReels() {
+  const { chat } = useKeo();
+  const [items, setItems] = useState<Reel[]>([]);
+  const all = useCallback(async () => parseReels((await chat?.store.getMeta('reels')) ?? null), [chat]);
+  const put = useCallback(
+    async (next: Reel[]) => {
+      await chat?.store.setMeta('reels', JSON.stringify(next));
+      setItems(next);
+    },
+    [chat],
+  );
+  useEffect(() => void all().then(setItems).catch(() => undefined), [all]);
+  const save = useCallback(
+    async (r: Reel) => {
+      const rest = (await all()).filter((x) => x.id !== r.id);
+      // Nothing was added: nothing to keep.
+      await put(r.clips.length ? [r, ...rest] : rest);
+    },
+    [all, put],
+  );
+  const remove = useCallback(
+    async (id: string) => {
+      await put((await all()).filter((x) => x.id !== id));
+      dropReel(id);
+    },
+    [all, put],
+  );
+  return { items, save, remove };
 }
 
 // -- what the phone keeps about things it made (per account, in the chat database's notes) -------------
@@ -86,11 +151,12 @@ function useCredits(): [Credits | null, () => void] {
   return [c, load];
 }
 
-function Home({ onOpen }: { onOpen: (p: Page) => void }) {
+function Home({ onOpen, show }: { onOpen: (p: Page) => void; show: Creation | null }) {
   const { chat } = useKeo();
   const { items, save } = useCreations();
   const [credits, reloadCredits] = useCredits();
-  const [open, setOpen] = useState<Creation | null>(null);
+  const [open, setOpen] = useState<Creation | null>(show);
+  const reels = useReels();
 
   // Videos still being made when the user left: looked at again until they are done.
   const waiting = items.filter((x) => x.pending && !following.has(x.id));
@@ -138,7 +204,31 @@ function Home({ onOpen }: { onOpen: (p: Page) => void }) {
         <Text style={type.small}>{credits ? `${credits.total.toLocaleString()} Studio credits` : 'Studio credits: checking…'} · quick pictures come from your plan</Text>
         <Card icon="image-outline" title="Picture or design" body="Describe it, or start from a photo." onPress={() => onOpen({ name: 'picture' })} />
         <Card icon="film-outline" title="AI video" body="From words, a picture or your photos. Real or anime, with sound." onPress={() => onOpen({ name: 'video' })} />
-        <Card icon="cut-outline" title="Quick video edit" body="Your clips into a reel with captions and music — coming soon. For now, edit in Keo Studio on your PC." disabled />
+        {canEdit ? (
+          <Card icon="cut-outline" title="Quick video edit" body="Your clips into one video: cut, words, captions and music. No credits." onPress={() => onOpen({ name: 'reel', reel: newReel(), files: [] })} />
+        ) : (
+          <Card icon="cut-outline" title="Quick video edit" body="On Android for now. Here, edit in Keo Studio on your PC." disabled />
+        )}
+        {canEdit && reels.items.length > 0 && (
+          <>
+            <Text style={[type.label, { marginTop: space.md }]}>EDITING</Text>
+            <View style={styles.grid}>
+              {reels.items.map((r) => (
+                <ReelTile
+                  key={r.id}
+                  reel={r}
+                  onPress={() => onOpen({ name: 'reel', reel: r, files: [] })}
+                  onDelete={() =>
+                    Alert.alert('Delete this edit?', 'Its clips are removed from Keo. Videos you already saved, and your gallery, stay.', [
+                      { text: 'Cancel', style: 'cancel' },
+                      { text: 'Delete', style: 'destructive', onPress: () => void reels.remove(r.id) },
+                    ])
+                  }
+                />
+              ))}
+            </View>
+          </>
+        )}
         {items.length > 0 && (
           <>
             <Text style={[type.label, { marginTop: space.md }]}>RECENT</Text>
@@ -164,6 +254,24 @@ function Home({ onOpen }: { onOpen: (p: Page) => void }) {
         />
       )}
     </Screen>
+  );
+}
+
+function ReelTile({ reel, onPress, onDelete }: { reel: Reel; onPress: () => void; onDelete: () => void }) {
+  const [pic, setPic] = useState<string | null>(null);
+  const first = reel.clips[0];
+  useEffect(() => {
+    if (first?.kind === 'photo') setPic(first.uri);
+    else if (first) void thumbOf(first.uri, first.from).then(setPic).catch(() => undefined);
+  }, [first]);
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`Edit, ${clock(totalSeconds(reel))}`} accessibilityHint="Hold to delete" style={styles.tile} onPress={onPress} onLongPress={onDelete}>
+      {pic ? <Image source={{ uri: pic }} style={StyleSheet.absoluteFill} /> : <Ionicons name="cut-outline" size={24} color={color.text2} />}
+      <Text style={styles.length}>{clock(totalSeconds(reel))}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Delete this edit" onPress={onDelete} hitSlop={8} style={styles.bin}>
+        <Ionicons name="trash-outline" size={14} color="#ffffff" />
+      </Pressable>
+    </Pressable>
   );
 }
 
@@ -205,6 +313,7 @@ function Viewer({ c, credits, finish, onClose }: { c: Creation; credits: Credits
         }}
       />
       {c.uri && !c.pending ? <SaveShare uri={c.uri} /> : null}
+      {c.uri.startsWith('file:') && !c.pending ? <More c={c} /> : null}
     </View>
   );
 }
@@ -221,6 +330,41 @@ function VideoResult({ uri }: { uri: string }) {
     p.play();
   });
   return <VideoView player={player} style={styles.result} contentFit="contain" nativeControls />;
+}
+
+/** A finished picture or video: into a video edit, or to the PC. */
+function More({ c }: { c: Creation }) {
+  const { remote, client } = useKeo();
+  const [sending, setSending] = useState<number | null>(null);
+  const pc = primaryPc(remote.snapshot);
+  const name = c.uri.split('/').pop()!;
+  const mime = c.kind === 'video' ? 'video/mp4' : `image/${name.split('.').pop()!.replace('jpg', 'jpeg')}`;
+  const send = async () => {
+    setSending(0);
+    try {
+      await sendToPc(client, pc!, { uri: c.uri, name, mime }, setSending);
+      Alert.alert('Sent', `It is on its way to ${pc!.name}.`);
+    } catch (e) {
+      Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(null);
+    }
+  };
+  if (!canEdit && !pc) return null;
+  return (
+    <View style={{ flexDirection: 'row', gap: space.sm }}>
+      {canEdit && (
+        <View style={{ flex: 1 }}>
+          <Button kind="ghost" label="Use in a video" onPress={() => hand({ to: 'reel', files: [{ uri: c.uri, name, mime }] })} />
+        </View>
+      )}
+      {pc && (
+        <View style={{ flex: 1 }}>
+          <Button kind="ghost" label={sending === null ? 'Send to PC' : `Sending ${Math.round(sending * 100)}%`} disabled={sending !== null} onPress={() => void send()} />
+        </View>
+      )}
+    </View>
+  );
 }
 
 function SaveShare({ uri }: { uri: string }) {
@@ -667,6 +811,8 @@ function Chips<T extends string>({ value, options, onChange, disabled }: { value
 const styles = StyleSheet.create({
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   tile: { width: '31.5%', aspectRatio: 1, borderRadius: radius.sm, overflow: 'hidden', backgroundColor: color.glass2, alignItems: 'center', justifyContent: 'center' },
+  length: { position: 'absolute', left: 6, bottom: 5, fontFamily: font.medium, fontSize: 11, color: '#ffffff', backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 5, borderRadius: 5, overflow: 'hidden' },
+  bin: { position: 'absolute', right: 5, top: 5, width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center' },
   result: { width: '100%', aspectRatio: 1, borderRadius: radius.md, backgroundColor: color.glass },
   prompt: { minHeight: 90, borderRadius: radius.md, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass, color: color.text, padding: space.md, fontFamily: font.regular, fontSize: 15, textAlignVertical: 'top' },
   chip: { paddingHorizontal: space.md, paddingVertical: 8, borderRadius: radius.pill, borderWidth: 1, borderColor: color.hair2 },

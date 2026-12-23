@@ -22,6 +22,7 @@ import { SignIn } from './src/screens/SignIn';
 import { Call } from './src/screens/Call';
 import { Chat } from './src/screens/Chat';
 import { Create } from './src/screens/Create';
+import { ShareTo } from './src/screens/ShareTo';
 import { color, font } from './src/theme';
 import { CrashScreen, KeoBoundary, takeLastCrash, watchCrashes } from './src/Crash';
 import { Intro } from './src/Intro';
@@ -89,6 +90,7 @@ function Root() {
   return (
     <View style={{ flex: 1, backgroundColor: color.bg }}>
       <Animated.View style={{ flex: 1, opacity: rise, transform: [{ translateY: rise.interpolate({ inputRange: [0, 1], outputRange: [28, 0] }) }] }}>{session ? <Tabs /> : <SignIn />}</Animated.View>
+      {session && !intro && !last && <ShareTo go={(tab) => nav.isReady() && nav.navigate(tab)} />}
       {last && !intro && <CrashScreen crash={last} before onContinue={() => setLast(null)} />}
       {intro && <Intro onReveal={reveal} onDone={done} />}
     </View>

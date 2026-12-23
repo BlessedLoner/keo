@@ -36,6 +36,13 @@ export class VoiceApi {
     return (j.text ?? '').trim();
   }
 
+  /** What is said in a recording (WAV), with each word's time; the times are null when only the text came back. */
+  async timedWords(base64: string): Promise<{ text: string; words: Array<{ text: string; start: number; end: number }> | null }> {
+    const r = await this.post('transcribe', { audio: base64, format: 'wav', language: 'en', words: true });
+    const j = (await r.json().catch(() => ({}))) as { text?: string; words?: Array<{ text: string; start: number; end: number }> };
+    return { text: (j.text ?? '').trim(), words: Array.isArray(j.words) ? j.words : null };
+  }
+
   /** Keo's voice saying `text` (WAV bytes). */
   async speak(text: string, voice: 'female' | 'male' = 'female'): Promise<Uint8Array> {
     const r = await this.post('speech', { text: text.slice(0, 4000), voice });

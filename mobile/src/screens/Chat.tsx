@@ -16,6 +16,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { newId } from '../lib/chatStore';
 import type { Attachment } from '../lib/chatController';
 import { keepAttachment } from '../media';
+import { take, useWaiting } from '../handoff';
 import { Voice } from './Voice';
 
 /**
@@ -26,6 +27,11 @@ export function Chat() {
   const { chat } = useKeo();
   const [open, setOpen] = useState<string | null>(null);
   const [history, setHistory] = useState(false);
+  // Something shared to Keo starts a new chat.
+  const waiting = useWaiting();
+  useEffect(() => {
+    if (waiting === 'chat') setOpen(null);
+  }, [waiting]);
   if (!chat)
     return (
       <Screen title="Chat" right={<AccountButton />}>
@@ -160,6 +166,16 @@ export function Thread({
   const [pics, setPics] = useState<Attachment[]>([]);
   /** A message sent to the PC that has no reply yet (PC chats only). */
   const [sentToPc, setSentToPc] = useState<{ text: string; at: string } | null>(null);
+
+  // What was shared to Keo is put in the message; the user writes the rest and sends it.
+  const waiting = useWaiting();
+  useEffect(() => {
+    if (id || waiting !== (pc ? 'pc' : 'chat')) return;
+    const h = take(pc ? 'pc' : 'chat');
+    if (!h) return;
+    setText((t) => (t.trim() ? `${t}\n${h.text}` : h.text));
+    if (h.to === 'chat') setPics((p) => [...p, ...h.pics].slice(0, 4));
+  }, [waiting, id, pc]);
 
   const addPicture = () =>
     Alert.alert('Add a picture', undefined, [
