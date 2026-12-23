@@ -39,7 +39,9 @@ class World {
   picture: ((t: Task) => Promise<string | null>) | null = null;
   enabledSetting = false;
   // Keo's own systems, as fakes.
-  sent: Array<{ conversationId: string; text: string }> = [];
+  sent: Array<{ conversationId: string; text: string; voice?: boolean }> = [];
+  /** Spoken steps the PC did at once (all of them, unless a test says otherwise). */
+  quick: ((text: string) => { done: true; say: string } | { done: false; already: string[] }) | null = null;
   cancelled: string[] = [];
   active: string[] = [];
   tasks: Task[] = [];
@@ -117,9 +119,10 @@ class World {
       handledFile: path.join(this.dir, 'handled.json'),
       picture: (t) => (this.picture ? this.picture(t) : Promise.resolve(null)),
       filesDir: path.join(this.dir, 'Downloads', 'Keo'),
+      quick: async (text) => this.quick?.(text) ?? { done: false, already: [] },
       agent: {
-        send: (conversationId, text) => {
-          this.sent.push({ conversationId, text });
+        send: (conversationId, text, opts) => {
+          this.sent.push({ conversationId, text, ...(opts?.voice ? { voice: true } : {}) });
           return { userMessageId: 'm-user', done: Promise.resolve({ id: 'm-reply', conversationId, role: 'assistant', content: 'The homepage and pricing are done. I am on sign-in now.', status: this.replyStatus, createdAt: '', meta: {} } as Message) };
         },
         cancel: (c) => (this.active.includes(c) ? (this.cancelled.push(c), (this.active = this.active.filter((x) => x !== c)), true) : false),
@@ -219,6 +222,36 @@ describe('Keo Remote on the PC', () => {
     await w.phoneSays({ type: 'command.send', clientId: 'ask-3', targetDeviceId: w.pcId(), kind: 'ask', text: 'Make a poster', conversationId: 'phonechosen123' });
     await flush();
     expect(w.sent[2]).toEqual({ conversationId: 'phonechosen123', text: 'Make a poster' });
+  });
+
+  it('said on a call: plain steps are done at once, the rest goes to the agent as spoken words, without a notification for what was heard', async () => {
+    const w = new World();
+    await w.link.enable();
+    await flush();
+    await w.addPhone();
+    const say = async (clientId: string, text: string, over: Record<string, unknown> = {}) => {
+      await w.phoneSays({ type: 'command.send', clientId, targetDeviceId: w.pcId(), kind: 'ask', text, conversationId: 'call-1', spoken: true, ...over });
+      await flush();
+      return (await w.snap()).commands.find((c) => c.clientId === clientId)!;
+    };
+    w.quick = (t) => (t === 'open Chrome' ? { done: true, say: 'Opened Chrome.' } : t.startsWith('open Gmail') ? { done: false, already: ['Opened Gmail.'] } : { done: false, already: [] });
+    expect(await say('s1', 'open Chrome')).toMatchObject({ status: 'done', result: 'Opened Chrome.', spoken: true });
+    expect(w.sent).toEqual([]);
+    expect(await say('s2', 'open Gmail and click Send')).toMatchObject({ status: 'done' });
+    expect(w.sent).toEqual([{ conversationId: 'call-1', text: 'open Gmail and click Send\n\n(Already done just now, do not repeat: Opened Gmail.)', voice: true }]);
+    // Typed on the phone: never the quick path.
+    expect((await say('s3', 'open Chrome', { spoken: undefined })).result).toContain('The homepage');
+    // Busy: a change stops the old work and goes to the same chat; something new gets its own.
+    w.active = ['call-1'];
+    await say('s4', 'no, make it blue');
+    expect([w.cancelled, w.sent.at(-1)!.conversationId]).toEqual([['call-1'], 'call-1']);
+    w.active = ['call-1'];
+    await say('s5', 'find me a cheap flight');
+    expect([w.cancelled, w.sent.at(-1)!.conversationId]).toEqual([['call-1'], 'conv-phone']);
+    // Stopped is not a failure.
+    w.active = [];
+    w.replyStatus = 'cancelled';
+    expect(await say('s6', 'make a poster')).toMatchObject({ status: 'rejected', result: 'Stopped.' });
   });
 
   it('shows the phone each chat turn’s real stage and latest step, and when it finishes', async () => {

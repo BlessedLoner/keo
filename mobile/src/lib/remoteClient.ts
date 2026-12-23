@@ -286,6 +286,13 @@ export class RemoteClient {
     }
   }
 
+  /** Said on a call: sent to the PC at once; its answer comes back in the snapshot's commands, under this id. */
+  async say(pcId: string, text: string, conversationId: string): Promise<string> {
+    const clientId = this.id();
+    await this.request(clientId, { type: 'command.send', clientId, targetDeviceId: pcId, kind: 'ask', text, conversationId, projectId: null, spoken: true });
+    return clientId;
+  }
+
   cancelTask(pcId: string, taskId: string): Promise<void> {
     const clientId = this.id();
     return this.request(clientId, { type: 'command.send', clientId, targetDeviceId: pcId, kind: 'cancel_task', taskId });

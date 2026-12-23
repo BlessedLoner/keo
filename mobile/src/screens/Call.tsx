@@ -25,7 +25,7 @@ export function Call() {
       <View style={styles.center}>
         <KeoFace size={120} />
         <Text style={[type.title, { textAlign: 'center' }]}>Talk to Keo</Text>
-        <Text style={[type.body, { textAlign: 'center', color: color.text2 }]}>Like a phone call: just talk, and Keo answers when you stop. Talk over it to interrupt. Say “hang up” or tap End call when you’re done.</Text>
+        <Text style={[type.body, { textAlign: 'center', color: color.text2 }]}>Like a phone call: just talk, and Keo answers when you stop. Talk over it to interrupt. It can run your PC too: “open Chrome on my PC”. Say “hang up” or tap End call when you’re done.</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Call Keo" onPress={start} disabled={!chat} style={({ pressed }) => [styles.call, pressed && { transform: [{ scale: 0.95 }] }, !chat && { opacity: 0.5 }]}>
           <Ionicons name="call" size={34} color="#fff" />
         </Pressable>

@@ -7,7 +7,7 @@
  * waits for a spoken "yes" to that exact action.
  */
 import { describeAction, type BrainAction, type BrainScene } from './liveBrain';
-import { effectOf, parseLive, type LiveCommand } from './liveCommands';
+import { composes, effectOf, parseLive, splitInstructions, type LiveCommand } from '../../shared/liveCommands';
 import { words } from './liveReflexes';
 import type { LiveSession, LiveSpeech } from './liveSpeech';
 
@@ -738,19 +738,6 @@ export class LiveMode {
     this.echo = { words: new Set(text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []), until: Date.now() + 1500 + text.length * 80 };
     this.d.say(text);
   }
-}
-
-/**
- * "Write a cover letter for the designer job" asks Keo to write one, not to type those words: the
- * brain writes it (typed as it is made). "Write hello world" still types the words.
- */
-function composes(c: LiveCommand | null): boolean {
-  return c?.kind === 'type' && !c.target && /^(me |us |him |her |them )?(a|an|some|my|the|our|another|one|two|three|\d+)\s+(\w+\s+){0,3}(cover letter|letter|e-?mails?|essays?|story|stories|poems?|paragraphs?|summary|reply|response|message|post|tweet|caption|note|article|report|intro(duction)?|bio|description|proposal|speech|script|outline|list|cv|resume|résumé|review|blog|thank you|apology)\b/i.test(c.text);
-}
-
-/** A long sentence split into its instructions: "open the Store, search for GTA, then scroll down". */
-function splitInstructions(said: string): string[] {
-  return said.split(/\s*(?:,?\s*\b(?:and then|then|after that|and)\b\s+|[.;,]\s+)(?=(?:open|launch|start|click|double|right|type|write|press|scroll|go|save|copy|paste|select|undo|tap|search|look up|google|close|switch to|play|zoom)\b)/i).filter((p) => p.trim());
 }
 
 /** The first sentence, cut short: Live mode talks in a few words. */

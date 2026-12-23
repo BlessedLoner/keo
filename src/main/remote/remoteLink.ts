@@ -1,3 +1,4 @@
+import { whileBusy, type PhoneSteps } from '../voice/phoneSteps';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,11 +62,13 @@ export interface RemoteLinkDeps {
   handledFile: string;
   now?: () => number;
   agent: {
-    send(conversationId: string, text: string): { userMessageId: string; done: Promise<Message> };
+    send(conversationId: string, text: string, opts?: { voice?: boolean }): { userMessageId: string; done: Promise<Message> };
     cancel(conversationId: string): boolean;
     activeConversations(): string[];
   };
   conversations: { get(id: string): Conversation | null; create(title: string, projectId?: string | null, withId?: string): Conversation };
+  /** Plain spoken steps done at once, without AI (see voice/phoneSteps). */
+  quick?(text: string): Promise<PhoneSteps>;
   /** A small picture of the page a waiting step acts on (a JPEG data URL), when there is one. */
   picture?(task: Task): Promise<string | null>;
   tasks: {
@@ -535,6 +538,7 @@ export class RemoteLink {
         // A new chat the phone started on this PC keeps the id the phone chose (the phone opens it straight away).
         const title = (c.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 48) || 'From your phone';
         const conv = (c.conversationId && this.d.conversations.get(c.conversationId)) || this.d.conversations.create(title, c.projectId, c.conversationId ?? undefined);
+        if (c.spoken) return await this.runSpoken(c, conv.id, update);
         // Exactly as if typed on this PC: the same agent, tools and approvals.
         const r = this.d.agent.send(conv.id, c.text ?? '');
         update('accepted', null);
@@ -549,6 +553,35 @@ export class RemoteLink {
     } catch (e) {
       update('failed', e instanceof Error ? e.message : String(e));
     }
+  }
+
+  /**
+   * Said on a phone call: plain steps ("open Chrome") are done at once; the rest is Keo's agent, with
+   * the same approvals as always. New words while it works start something new next to it, or change
+   * what it is doing ("no, the blue one").
+   */
+  private async runSpoken(c: RemoteCommand, conversationId: string, update: (status: 'accepted' | 'done' | 'failed' | 'rejected', result: string | null) => void): Promise<void> {
+    const text = c.text ?? '';
+    update('accepted', null);
+    const quick = (await this.d.quick?.(text).catch(() => null)) ?? { done: false as const, already: [] };
+    if (quick.done) return update('done', quick.say);
+    let conv = conversationId;
+    if (this.d.agent.activeConversations().includes(conv)) {
+      const kind = whileBusy(text);
+      if (kind === 'new') conv = this.d.conversations.create(text.replace(/\s+/g, ' ').slice(0, 48), c.projectId).id;
+      else {
+        if (kind === 'change') this.d.agent.cancel(conv);
+        // 'after' waits as long as the work takes; a change only until the old work has stopped.
+        const until = this.now() + (kind === 'change' ? 10_000 : 2 * 3_600_000);
+        while (this.now() < until && this.d.agent.activeConversations().includes(conv)) await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    const r = this.d.agent.send(conv, quick.already.length ? `${text}\n\n(Already done just now, do not repeat: ${quick.already.join(' ')})` : text, { voice: true });
+    const reply = await r.done;
+    if (reply.status === 'complete') update('done', reply.content.trim() || 'Done.');
+    // Stopped, or changed by the user's next words: nothing went wrong.
+    else if (reply.status === 'cancelled' || reply.status === 'interrupted') update('rejected', 'Stopped.');
+    else update('failed', reply.content.trim() || 'Keo could not finish this.');
   }
 
   private cancelOne(taskId: string): string {

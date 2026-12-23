@@ -376,7 +376,9 @@ export class RelayCore {
         const updated = await this.setCommand({ ...c, status: m.status, result: m.result ?? c.result, updatedAt: this.iso() });
         if (m.status !== 'accepted') {
           await this.activity({ kind: 'command', title: m.status === 'done' ? `Done: ${label(updated)}` : `Couldn’t do: ${label(updated)}`, detail: updated.result, deviceId: s.id, taskId: updated.taskId });
-          await this.notify(m.status === 'done' ? 'answers' : 'failed', m.status === 'done' ? 'Your PC answered' : 'Your PC couldn’t do it', updated.result ?? label(updated), `keo://command/${updated.commandId}`);
+          // Answered while the user is still on the call: they heard it.
+          if (!(updated.spoken && this.d.now() - Date.parse(updated.createdAt) < 20_000))
+            await this.notify(m.status === 'done' ? 'answers' : 'failed', m.status === 'done' ? 'Your PC answered' : 'Your PC couldn’t do it', updated.result ?? label(updated), `keo://command/${updated.commandId}`);
         }
         return [];
       }
@@ -417,6 +419,7 @@ export class RelayCore {
       conversationId: m.conversationId ?? null,
       projectId: m.projectId ?? null,
       taskId: m.taskId ?? null,
+      ...(m.spoken ? { spoken: true } : {}),
       createdAt: this.iso(now),
       expiresAt: this.iso(now + COMMAND_TTL_MS),
       status: online ? 'delivered' : 'queued',

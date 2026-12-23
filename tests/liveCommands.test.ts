@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { effectOf, parseLive } from '../src/main/voice/liveCommands';
+import { effectOf, parseLive } from '../src/shared/liveCommands';
 
 describe('Live mode: spoken sentences straight into steps (no AI model)', () => {
   it('opens, clicks, types, presses, scrolls', () => {
@@ -39,7 +39,7 @@ describe('Live mode: spoken sentences straight into steps (no AI model)', () => 
 
 describe('pauses the speech service writes as full stops', () => {
   it('"Type. Hello. World from Keo Live." is still a type step, with all the words', async () => {
-    const { parseLive } = await import('../src/main/voice/liveCommands');
+    const { parseLive } = await import('../src/shared/liveCommands');
     expect(parseLive('Type. Hello. World from Keo Live.')).toEqual({ kind: 'type', text: 'Hello. World from Keo Live', target: null });
     expect(parseLive('Open, Notepad.')).toEqual({ kind: 'open', app: 'Notepad' });
   });

@@ -196,6 +196,8 @@ export interface RemoteCommand {
   conversationId: string | null;
   projectId: string | null;
   taskId: string | null;
+  /** Said on a call: the PC does plain steps at once and answers in words to be heard. */
+  spoken?: boolean;
   createdAt: string;
   expiresAt: string;
   status: CommandStatus;
@@ -251,7 +253,7 @@ export type DesktopMessage =
 
 /** From a phone. */
 export type PhoneMessage =
-  | { type: 'command.send'; clientId: string; targetDeviceId: string; kind: CommandKind; text?: string | null; conversationId?: string | null; projectId?: string | null; taskId?: string | null }
+  | { type: 'command.send'; clientId: string; targetDeviceId: string; kind: CommandKind; text?: string | null; conversationId?: string | null; projectId?: string | null; taskId?: string | null; spoken?: boolean }
   /** inputHash: the exact action the phone showed; a changed action needs a new approval. */
   | { type: 'approval.decide'; approvalId: string; inputHash: string; decision: 'approve' | 'deny'; pin: string }
   /** This phone's Expo push token and what it wants to hear about. */
@@ -373,6 +375,7 @@ export function parseClientMessage(raw: string, kind: DeviceKind): ClientMessage
         conversationId: (m.conversationId as string | null | undefined) ?? null,
         projectId: (m.projectId as string | null | undefined) ?? null,
         taskId: (m.taskId as string | null | undefined) ?? null,
+        ...(m.kind === 'ask' && m.spoken === true ? { spoken: true } : {}),
       };
     }
     case 'push.register': {

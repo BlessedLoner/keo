@@ -43,6 +43,13 @@ export interface NextStepOffer {
   options: string[];
 }
 
+/** On a call: the PC is asked through the call, which goes on while the PC works (see pcCall). */
+export interface CallPc {
+  /** `reply`: words that already answer the user, so they are said at once, with no more AI in between. */
+  ask(request: string, signal: AbortSignal): Promise<{ answer: string; reply: string }>;
+  context(): string | null;
+}
+
 export interface ReplyResult {
   text: string;
   /** What Keo did on the way (shown under the reply). */
@@ -145,11 +152,12 @@ export class ChatEngine {
   constructor(private readonly d: ChatEngineDeps) {}
 
   /** `images`: pictures (data URLs) by message id, for the messages that have them (the latest few). */
-  async reply(history: PhoneMessage[], onText: (soFar: string) => void, signal: AbortSignal, o: { voice?: boolean; images?: Record<string, string[]> } = {}): Promise<ReplyResult> {
+  async reply(history: PhoneMessage[], onText: (soFar: string) => void, signal: AbortSignal, o: { voice?: boolean; images?: Record<string, string[]>; pc?: CallPc } = {}): Promise<ReplyResult> {
     const steps: ReplyResult['steps'] = [];
     const style = (await this.d.replyStyle?.().catch(() => 'auto' as const)) ?? 'auto';
+    const pcState = o.pc ? [this.d.pcContext(), o.pc.context()].filter(Boolean).join('\n') || null : this.d.pcContext();
     const messages: Array<Record<string, unknown>> = [
-      { role: 'system', content: systemPrompt(this.d.pcContext(), this.d.now?.() ?? new Date(), o.voice, { search: !!this.d.search, style }) },
+      { role: 'system', content: systemPrompt(pcState, this.d.now?.() ?? new Date(), o.voice, { search: !!this.d.search, style }) },
       ...history
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.content.trim() || o.images?.[m.id]?.length) && m.status !== 'streaming')
         .slice(-30)
@@ -213,7 +221,14 @@ export class ChatEngine {
         else {
           onText(`${shown}_Asking your PC…_`);
           try {
-            answer = await this.d.askPc(request, signal);
+            if (o.pc) {
+              const r = await o.pc.ask(request, signal);
+              answer = r.answer;
+              if (calls.length === 1) {
+                steps.push({ kind: 'ask_pc', request, answer });
+                return done(`${shown}${r.reply}`);
+              }
+            } else answer = await this.d.askPc(request, signal);
           } catch (e) {
             answer = `Could not reach the PC: ${e instanceof Error ? e.message : String(e)}`;
           }

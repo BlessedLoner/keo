@@ -1,4 +1,4 @@
-import type { ChatEngine } from './chatEngine';
+import type { CallPc, ChatEngine } from './chatEngine';
 import { titleFrom } from './chatEngine';
 import { newId, type ChatStore, type PhoneMessage } from './chatStore';
 
@@ -63,7 +63,7 @@ export class ChatController {
 
   /** Sends `text` (in a new conversation when none is given); returns the conversation id. */
   /** `onText`: the reply so far, while it is written (a call says it sentence by sentence). */
-  async send(conversationId: string | null, text: string, o: { voice?: boolean; onDone?: (m: PhoneMessage) => void; onText?: (soFar: string) => void; attachments?: Attachment[] } = {}): Promise<string> {
+  async send(conversationId: string | null, text: string, o: { voice?: boolean; onDone?: (m: PhoneMessage) => void; onText?: (soFar: string) => void; attachments?: Attachment[]; pc?: CallPc } = {}): Promise<string> {
     const s = this.d.store;
     const words = text.trim();
     const pics = (o.attachments ?? []).slice(0, 4);
@@ -84,11 +84,25 @@ export class ChatController {
     this.running.set(id, { controller, messageId: reply.id, text: '' });
     if (o.onDone) this.finished.set(reply.id, o.onDone);
     this.d.changed(id);
-    void this.run(id, reply, controller, !!o.voice, o.onText);
+    void this.run(id, reply, controller, !!o.voice, o.onText, o.pc);
     return id;
   }
 
-  private async run(id: string, reply: PhoneMessage, controller: AbortController, voice: boolean, onText?: (soFar: string) => void): Promise<void> {
+  /** Keeps what was said on a call outside Keo's AI: a command that went straight to the PC, the PC's news. */
+  async note(conversationId: string | null, user: string | null, reply: string): Promise<string> {
+    const s = this.d.store;
+    const at = this.d.now?.() ?? Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const conv = (conversationId ? await s.conversation(conversationId) : null) ?? { id: newId(), title: titleFrom(user ?? 'Call'), projectId: null, createdAt: iso(at), updatedAt: iso(at) };
+    await s.saveConversation({ ...conv, updatedAt: iso(at + 1) });
+    if (user) await s.saveMessage({ id: newId(), conversationId: conv.id, role: 'user', content: user, status: 'complete', createdAt: iso(at), meta: { from: 'phone', spoken: true } });
+    await s.saveMessage({ id: newId(), conversationId: conv.id, role: 'assistant', content: reply, status: 'complete', createdAt: iso(at + 1), meta: { from: 'phone' } });
+    this.d.changed(conv.id);
+    this.d.synced?.();
+    return conv.id;
+  }
+
+  private async run(id: string, reply: PhoneMessage, controller: AbortController, voice: boolean, onText?: (soFar: string) => void, pc?: CallPc): Promise<void> {
     const s = this.d.store;
     const history = (await s.messages(id)).filter((m) => m.id !== reply.id);
     // The pictures of the latest few messages that have them go to Keo's AI as pictures.
@@ -115,7 +129,7 @@ export class ChatController {
           }
         },
         controller.signal,
-        { voice, images },
+        { voice, images, ...(pc ? { pc } : {}) },
       );
       final = {
         ...reply,

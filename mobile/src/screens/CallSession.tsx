@@ -6,21 +6,27 @@ import { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KEO_CLOUD } from '../../../src/shared/cloud';
+import { straightToPc } from '../../../src/shared/liveCommands';
+import type { RemoteApproval } from '../../../src/shared/remoteProtocol';
 import { CallTurns, firstAndRest, HANG_UP, openListen, PcmFramer, ReplySpeaker, type ListenLine, type ListenSocket } from '../lib/call';
+import { newId } from '../lib/chatStore';
+import { PcOnCall, SAYS_NO, SAYS_YES, STOP_WORK } from '../lib/pcCall';
 import { spokenText } from '../lib/voice';
 import { useKeo } from '../keo';
 import { color, font, space, type } from '../theme';
-import { KeoFace } from '../ui';
+import { Button, KeoFace } from '../ui';
+import { Review } from './Review';
 
 /**
  * A call with Keo, like a phone call: the microphone stays on, Keo answers as soon as you stop
  * talking, and you can talk over it to interrupt. Mute, type instead, or end the call. Each call is
- * saved as a chat.
+ * saved as a chat. It also runs the user's PC: simple commands go straight there, bigger work goes on
+ * while they talk, and Keo speaks up when it is done or needs their OK (with the PIN, on the screen).
  */
 type Mode = 'connecting' | 'listening' | 'thinking' | 'speaking';
 
 export function CallSession({ onClose }: { onClose: () => void }) {
-  const { chat, auth } = useKeo();
+  const { chat, auth, client, remote } = useKeo();
   const inset = useSafeAreaInsets();
   const [mode, setModeState] = useState<Mode>('connecting');
   const [hearing, setHearing] = useState('');
@@ -42,8 +48,30 @@ export function CallSession({ onClose }: { onClose: () => void }) {
   /** The reply being handled; one the user talked over is not said. */
   const turn = useRef(0);
   const cut = useRef(-1);
+  /** The turn whose words the PC is already acting on. */
+  const acted = useRef(-1);
+  const [pcLine, setPcLine] = useState<string | null>(null);
+  const [approval, setApproval] = useState<RemoteApproval | null>(null);
+  const [review, setReview] = useState<RemoteApproval | null>(null);
   const level = useRef(new Animated.Value(0)).current;
   const pulse = useRef(new Animated.Value(0)).current;
+
+  const pc = useRef(
+    new PcOnCall({
+      snapshot: () => client.current().snapshot,
+      say: (pcId, text, c) => client.say(pcId, text, c),
+      cancelTask: (pcId, id) => client.cancelTask(pcId, id),
+      conversationId: `call-${newId()}`,
+      onNews: () => turns.nudge(),
+    }),
+  ).current;
+  const look = () => {
+    pc.view();
+    setPcLine(pc.status());
+    setApproval(pc.waitingApproval());
+  };
+  // The PC's news, as it comes and once a second.
+  useEffect(look, [remote]);
 
   const setMode = (m: Mode) => {
     modeRef.current = m;
@@ -65,6 +93,7 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     new CallTurns({
       busy: () => (modeRef.current === 'speaking' || modeRef.current === 'thinking' ? modeRef.current : null),
       saying: () => saying.current,
+      acted: () => acted.current === turn.current,
       hearing: (t) => alive.current && setHearing(t),
       interrupt: () => {
         // Talked over: Keo stops at once, and a reply still being written is stopped.
@@ -91,7 +120,10 @@ export function CallSession({ onClose }: { onClose: () => void }) {
   });
 
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
+    const t = setInterval(() => {
+      setNow(Date.now());
+      look();
+    }, 1000);
     return () => clearInterval(t);
   }, []);
 
@@ -132,15 +164,30 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** Short words said often ("Done.") are made into speech once. */
+  const ready = useRef(new Map<string, Promise<Uint8Array | null>>()).current;
+  const voiceOf = (text: string): Promise<Uint8Array | null> => {
+    if (!chat) return Promise.resolve(null);
+    const have = ready.get(text);
+    if (have) return have;
+    const made = chat.voice.speak(text).catch(() => null);
+    if (text.length <= 48) {
+      ready.set(text, made);
+      // One that failed is made again next time.
+      void made.then((b) => !b && ready.delete(text));
+    }
+    return made;
+  };
+
   const speak = async (text: string, myTurn: number) => {
     if (!chat) return;
     const words = spokenText(text);
     if (!words) return;
     const [first, rest] = firstAndRest(words);
     // The rest is made into speech while the first sentence plays.
-    const restAudio = rest ? chat.voice.speak(rest).catch(() => null) : Promise.resolve(null);
+    const restAudio = rest ? voiceOf(rest) : Promise.resolve(null);
     for (const [part, audio] of [
-      [first, chat.voice.speak(first)],
+      [first, voiceOf(first)],
       [rest, restAudio],
     ] as const) {
       if (!part) continue;
@@ -189,8 +236,56 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     });
   };
 
+  /** Says something that did not come from Keo's AI, and keeps it in the call's chat. */
+  const answer = async (user: string | null, words: string, myTurn: number) => {
+    conv.current = (await chat?.controller.note(conv.current, user, words).catch(() => conv.current)) ?? conv.current;
+    if (alive.current && cut.current !== myTurn) await speak(words, myTurn);
+    if (alive.current && cut.current !== myTurn) setMode('listening');
+  };
+
+  /** What needs no AI: yes or no to an approval, stopping the PC's work, a plain step on the PC. False: it does. */
+  const atOnce = async (text: string): Promise<boolean> => {
+    const open = pc.waitingApproval();
+    const straight = pc.online() ? straightToPc(text, pc.onPc()) : null;
+    const says = open && SAYS_NO.test(text) ? 'no' : open && SAYS_YES.test(text) ? 'yes' : STOP_WORK.test(text) && pc.working() ? 'stop' : straight ? 'go' : null;
+    if (!says) return false;
+    const myTurn = ++turn.current;
+    acted.current = myTurn;
+    setMode('thinking');
+    let words: string;
+    try {
+      if (says === 'no') {
+        await client.decide(open!.approvalId, open!.inputHash, 'deny');
+        words = 'Okay, I won’t do it.';
+      } else if (says === 'yes') {
+        // A voice is not proof of who is talking: approving always takes the PIN.
+        words = client.current().snapshot.pinSet ? 'Enter your PIN on the screen to approve it.' : 'Approve it on your PC. To approve from here, set a PIN in Keo on your PC first.';
+        if (client.current().snapshot.pinSet) setReview(open);
+      } else if (says === 'stop') words = (await pc.stopWork()) ? 'Stopped.' : 'I couldn’t stop it from here. Use Stop in My PC.';
+      else words = (await pc.ask(straight!, 4000)).text;
+    } catch (e) {
+      words = e instanceof Error ? e.message : String(e);
+    }
+    await answer(text, words, myTurn);
+    return true;
+  };
+
+  /** The PC's news, said while nobody is talking. */
+  const sayNews = async () => {
+    const n = pc.takeNews();
+    if (!n) return;
+    const myTurn = ++turn.current;
+    if (n.kind === 'approval') void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => undefined);
+    if (n.kind === 'progress') {
+      // Where it is: said, not kept in the chat.
+      await speak(n.text, myTurn);
+      if (alive.current && cut.current !== myTurn) setMode('listening');
+    } else await answer(null, n.text, myTurn);
+  };
+
   const handle = async (text: string) => {
     if (!chat) return;
+    if (await atOnce(text)) return;
     const myTurn = ++turn.current;
     setMode('thinking');
     // Keo starts talking on its first sentence while the rest is still being written: each part is
@@ -200,7 +295,7 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     let parts = 0;
     const say = (part: string) => {
       parts++;
-      const audio = chat.voice.speak(part).catch(() => null);
+      const audio = voiceOf(part);
       chain = chain.then(async () => {
         const bytes = await audio;
         if (!bytes || !alive.current || cut.current === myTurn) return;
@@ -214,6 +309,14 @@ export function CallSession({ onClose }: { onClose: () => void }) {
       const done = new Promise<{ status: string; content: string; meta: Record<string, unknown> }>((r) => (reply = r));
       conv.current = await chat.controller.send(conv.current, text, {
         voice: true,
+        pc: {
+          context: () => pc.context(),
+          ask: async (request, signal) => {
+            acted.current = myTurn;
+            const r = await pc.ask(request, 5000, signal);
+            return { answer: r.text, reply: r.text };
+          },
+        },
         onDone: (m) => reply(m as never),
         onText: (soFar) => {
           if (alive.current && cut.current !== myTurn) for (const p of speaker.next(soFar)) say(p);
@@ -248,6 +351,10 @@ export function CallSession({ onClose }: { onClose: () => void }) {
       setMode('listening');
       while (alive.current) {
         cut.current = -1;
+        if (pc.hasNews() && !turns.talking()) {
+          await sayNews();
+          continue;
+        }
         const h = await turns.listen();
         if (!alive.current) return;
         if (!h.text) {
@@ -322,6 +429,23 @@ export function CallSession({ onClose }: { onClose: () => void }) {
             {word}
           </Text>
           <Text style={[type.small, { textAlign: 'center', color: color.text3 }]}>{hint}</Text>
+          {pcLine ? (
+            <View style={[styles.pill, { maxWidth: '100%' }]}>
+              <Ionicons name="desktop-outline" size={14} color={color.text2} />
+              <Text style={[type.small, { flexShrink: 1 }]} numberOfLines={1}>
+                {pcLine}
+              </Text>
+            </View>
+          ) : null}
+          {approval ? (
+            <View style={styles.approval}>
+              <Text style={[type.label, { color: color.warn }]}>NEEDS YOUR OK</Text>
+              <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={3}>
+                {approval.action}
+              </Text>
+              <Button label="Review and decide" onPress={() => setReview(approval)} />
+            </View>
+          ) : null}
           {error ? <Text style={[type.small, { color: color.bad, textAlign: 'center' }]}>{error}</Text> : null}
           {needSettings ? (
             <Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()} style={styles.settingsBtn}>
@@ -338,6 +462,8 @@ export function CallSession({ onClose }: { onClose: () => void }) {
             </Pressable>
           </View>
         ) : null}
+
+        {review ? <Review a={review} pinSet={remote.snapshot.pinSet} onClose={() => setReview(null)} decide={(d, pin) => client.decide(review.approvalId, review.inputHash, d, pin)} /> : null}
 
         <View style={styles.dock}>
           <Round label={muted ? 'Unmute' : 'Mute'} icon={muted ? 'mic-off' : 'mic'} on={muted} onPress={toggleMute} />
@@ -378,6 +504,7 @@ const styles = StyleSheet.create({
   ring: { position: 'absolute', width: 180, height: 180, borderRadius: 90, borderWidth: 2, borderColor: '#ffffff' },
   state: { fontFamily: font.semibold, fontSize: 24, color: color.text, letterSpacing: -0.5, textAlign: 'center' },
   settingsBtn: { alignSelf: 'center', marginTop: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 999, borderWidth: 1, borderColor: color.hair2 },
+  approval: { alignSelf: 'stretch', gap: space.sm, padding: space.lg, borderRadius: 22, borderWidth: 1, borderColor: 'rgba(245,165,36,0.4)', backgroundColor: color.glass2 },
   typeRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginBottom: space.lg, paddingLeft: space.lg, paddingRight: 6, height: 48, borderRadius: 999, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass2 },
   input: { flex: 1, color: color.text, fontFamily: font.regular, fontSize: 15 },
   send: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#e8e9ec', alignItems: 'center', justifyContent: 'center' },

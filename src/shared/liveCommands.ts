@@ -102,3 +102,34 @@ export function effectOf(name: string): 'sends' | 'posts' | 'pays' | 'deletes' |
   if (/\b(install|update now)\b/.test(n)) return 'installs';
   return null;
 }
+
+/**
+ * "Write a cover letter for the designer job" asks Keo to write one, not to type those words: the
+ * brain writes it (typed as it is made). "Write hello world" still types the words.
+ */
+export function composes(c: LiveCommand | null): boolean {
+  return c?.kind === 'type' && !c.target && /^(me |us |him |her |them )?(a|an|some|my|the|our|another|one|two|three|\d+)\s+(\w+\s+){0,3}(cover letter|letter|e-?mails?|essays?|story|stories|poems?|paragraphs?|summary|reply|response|message|post|tweet|caption|note|article|report|intro(duction)?|bio|description|proposal|speech|script|outline|list|cv|resume|résumé|review|blog|thank you|apology)\b/i.test(c.text);
+}
+
+/** A long sentence split into its instructions: "open the Store, search for GTA, then scroll down". */
+export function splitInstructions(said: string): string[] {
+  return said.split(/\s*(?:,?\s*\b(?:and then|then|after that|and)\b\s+|[.;,]\s+)(?=(?:open|launch|start|click|double|right|type|write|press|scroll|go|save|copy|paste|select|undo|tap|search|look up|google|close|switch to|play|zoom)\b)/i).filter((p) => p.trim());
+}
+
+/**
+ * What the user said on a phone call, when it is plainly for their PC and Keo's instant steps know it:
+ * those words, to send straight there with no AI in between. Null: Keo's AI decides (it may still ask
+ * the PC). `onPc`: they were just telling the PC what to do, so "scroll down" is meant for it too.
+ */
+export function straightToPc(said: string, onPc: boolean): string | null {
+  const PC = /[,\s]*\b(?:on|in|at) (?:my|the) (?:pc|computer|laptop|desktop)\b/i;
+  const named = PC.test(said);
+  const text = said.replace(PC, '').replace(/^\W*(?:(?:hey |ok(?:ay)? )?keo[,\s]+)?(?:(?:can|could|would) you |please )*/i, '').replace(/\s+/g, ' ').trim();
+  const steps = splitInstructions(text).map((p) => ({ p: p.trim(), c: parseLive(p) }));
+  if (!steps.length || steps.some(({ c }) => !c || c.kind === 'control' || composes(c))) return null;
+  if (named) return text;
+  // "Pick one for me" is talk, not a click.
+  if (onPc) return steps.some(({ p, c }) => c!.kind === 'click' && !/^(double|right|click|tap|press)/i.test(p)) ? null : text;
+  // Out of the blue only "open <app>": Keo cannot open anything on the phone, so it means the PC.
+  return steps[0]!.c!.kind === 'open' && /^(open|launch)\b(?! (?:up|an?|my|your)\b)/i.test(steps[0]!.p) ? text : null;
+}

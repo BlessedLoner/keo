@@ -196,6 +196,8 @@ export interface CallTurnsDeps {
   /** What Keo is saying now (its own voice comes back through the phone's microphone). */
   saying(): string | null;
   interrupt(): void;
+  /** What the user said last was already acted on (their PC is doing it): words after it are not joined to it. */
+  acted?(): boolean;
   /** The user's words while they talk (a live caption). */
   hearing(text: string): void;
   graceMs?: number;
@@ -287,6 +289,21 @@ export class CallTurns {
     });
   }
 
+  /** Keo has something to say by itself: ends the wait for the user, unless they are talking now. */
+  nudge(): void {
+    if (this.talking() || !this.waiter) return;
+    if (this.idle) clearTimeout(this.idle);
+    this.idle = null;
+    const w = this.waiter;
+    this.waiter = null;
+    w({ text: null, reason: 'news' });
+  }
+
+  /** The user is in the middle of a sentence, or said something not handled yet. */
+  talking(): boolean {
+    return !!(this.finals.length || this.partial || this.ready.length);
+  }
+
   private maybeCutIn(text: string): void {
     const busy = this.d.busy();
     if (busy === 'speaking') this.noteSaying();
@@ -345,7 +362,7 @@ export class CallTurns {
     if ((cut && HUSH.test(b)) || (FILLER.test(b) && this.d.busy())) return;
     // The user went on talking before Keo answered: the stopped answer is asked again with all their words.
     const prev = this.lastTurn;
-    this.deliver({ text: cut && cutWhile === 'thinking' && prev && Date.now() - prev.at < 8000 ? `${prev.text} ${text}` : text, reason: 'ok' });
+    this.deliver({ text: cut && cutWhile === 'thinking' && !this.d.acted?.() && prev && Date.now() - prev.at < 8000 ? `${prev.text} ${text}` : text, reason: 'ok' });
   }
 
   private deliver(h: Heard): void {

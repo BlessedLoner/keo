@@ -152,9 +152,10 @@ import { LiveSpeech, type LiveSocket } from './voice/liveSpeech';
 import { CallEar } from './voice/callEar';
 import { CHECK_PROMPT, checkTimes, footageToCheck, readCheck, type CaptionCheck } from './studio/burnedCaptions';
 import { BRAIN_SYSTEM, brainPrompt, describeAction, lineReader, type BrainAction, type BrainScene } from './voice/liveBrain';
+import { phoneSteps } from './voice/phoneSteps';
 import { LiveMode, type HandResult, type LiveRunResult } from './voice/liveMode';
 import { LiveReflexes } from './voice/liveReflexes';
-import type { LiveCommand } from './voice/liveCommands';
+import type { LiveCommand } from '../shared/liveCommands';
 import { screenMap } from './desktop/fastHands';
 import { AiVideoPlan, aiVideoCost, DRAFT_SECONDS, draftCost, filmCost, parseShotPlan, SHOT_MODELS, shotModel, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlanIn, type PlanModel, type ShotModelId } from '../shared/studioAiVideo';
 
@@ -1656,6 +1657,8 @@ export class Services {
       handledFile: path.join(d.profile.userData, 'remote-handled.json'),
       // A helper's filled-in page goes with its approval, so the phone shows what would be sent.
       picture: (task) => this.agents.phonePicture(task.conversationId),
+      // Said on a phone call: plain steps at once, with Live's own rules (what sends, pays or deletes is refused here).
+      quick: (text) => phoneSteps(text, (id, input) => this.runLiveAction(id, input, false)),
       agent: this.agent,
       conversations: this.conversations,
       tasks: { list: () => this.tasks.list(100), get: (id) => this.taskRepo.get(id), approveStep: (s, h) => this.tasks.approveStep(s, h), denyStep: (s) => this.tasks.denyStep(s), cancel: (id) => this.tasks.cancel(id) },

@@ -109,6 +109,8 @@ Built, not yet tried on a real phone:
 - Tests: `tests/mobileAuth.test.ts`, `cloud/test/accountDelete.test.ts`.
 - Free trial and invite credits are given once per person, also after deleting the account (`cloud/supabase/017_free_credits_once.sql`, which also repairs invite codes; to be run in Supabase).
 
+- The PC on a call (2026-12-23): "open Chrome on my PC" goes straight to the PC's instant steps (no AI in between; `src/shared/liveCommands.ts` `straightToPc`, `src/main/voice/phoneSteps.ts`); bigger work runs in the background while the call goes on, with short spoken news (result, now and then the PC's real step, approvals; `mobile/src/lib/pcCall.ts`). Sending, paying and deleting still ask: "no" can be said, approving always takes the PIN on the screen. Needs a Keo Cloud deploy, a new PC version and a new phone build. Tests: `tests/mobilePcCall.test.ts`, `tests/remoteLink.test.ts`.
+
 Not done yet (next):
 - Richer PC progress (Studio exports, builds, background jobs).
 - Quick video edit (phone clips into a reel; needs Android's own video tool, Media3, in a native module), Share to Keo, pictures in chat.
