@@ -78,6 +78,13 @@ export interface RemoteLinkDeps {
     denyStep(stepId: string): Task;
     cancel(taskId: string): Task;
   };
+  /** Exports, videos being made, Edit DNA and background jobs (see liveWork). */
+  work?: {
+    list(): Array<Omit<RemoteTask, 'deviceId'>>;
+    jobOf(conversationId: string): string | null;
+    stop(taskId: string): string | null;
+    stopAll(): { stopped: string[]; notStopped: string[] };
+  };
   /** The user's setting turned on or off from here (the PC was removed on another device). */
   setEnabled(on: boolean): void;
   changed?: () => void;
@@ -94,6 +101,8 @@ const PING_MS = 25_000;
 const QUIET_MS = 70_000;
 const MAX_BACKOFF_MS = 60_000;
 const UPDATE_EVERY_MS = 1_000;
+/** Keo's builder at work (not only looking at the user's sites). */
+const BUILDS = /^build\.(start|write|edit|append|add_files|update|check|picture|model|city)$/;
 const TASK_TERMINAL: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled']);
 
 export class RemoteLink {
@@ -372,15 +381,35 @@ export class RemoteLink {
     this.onPhone.clear();
     for (const a of snapshot.approvals) if (a.status === 'pending' && a.deviceId === this.credential()?.deviceId) this.onPhone.set(a.stepId, a.inputHash);
     this.sendStatus();
+    for (const t of this.d.work?.list() ?? []) if (!this.reported.has(t.taskId)) this.reported.set(t.taskId, t);
     for (const t of this.reported.values()) this.send({ type: 'task.update', task: t });
     this.tasksChanged();
+    // Work from before Keo was closed is not running any more: the phone must not show it as if it were.
+    const me = this.credential()?.deviceId;
+    for (const { deviceId, ...t } of snapshot.tasks)
+      if (deviceId === me && !TASK_TERMINAL.has(t.state) && !this.reported.has(t.taskId))
+        this.send({ type: 'task.update', task: { ...t, state: 'cancelled', stage: null, progress: null, latest: 'Keo was closed or restarted while this ran.', updatedAt: new Date(this.now()).toISOString() } });
   }
 
   // -- what this PC is doing --------------------------------------------------------
 
+  /** Work outside a chat turn started, moved on or ended. */
+  workChanged(t: Omit<RemoteTask, 'deviceId'>, now: boolean): void {
+    if (!this.enabled) return;
+    this.report(t, now);
+    if (now) this.sendStatus();
+  }
+
   /** Keo's agent events: each chat turn is a task the phone can follow. */
   agentEvent(e: AgentEvent): void {
-    if (!this.enabled) return;
+    if (!this.enabled || e.type === 'text_delta') return;
+    // A background job is one piece of work with its own name; how it ends comes from the job itself.
+    const job = this.d.work?.jobOf(e.conversationId);
+    if (job) {
+      const t = this.reported.get(job);
+      if (t && !TASK_TERMINAL.has(t.state) && e.type !== 'turn_started' && e.type !== 'turn_finished') this.step(t, e);
+      return;
+    }
     const at = new Date(this.now()).toISOString();
     if (e.type === 'turn_started') {
       const c = this.d.conversations.get(e.conversationId);
@@ -390,21 +419,28 @@ export class RemoteLink {
     }
     const t = 'messageId' in e ? this.reported.get(e.messageId) : e.type === 'turn_finished' ? this.reported.get(e.message.id) : undefined;
     if (!t) return;
-    if (e.type === 'phase') {
-      const waiting = e.phase === 'waiting_approval';
-      this.report({ ...t, state: waiting ? 'waiting_approval' : 'running', stage: (e.detail ?? phaseWords(e.phase)).slice(0, 200), updatedAt: at }, waiting !== (t.state === 'waiting_approval'));
-    } else if (e.type === 'tool_activity') {
-      this.report({ ...t, latest: e.activity.summary.slice(0, 500), updatedAt: at }, false);
-    } else if (e.type === 'plan') {
-      const steps = e.plan.steps ?? [];
-      const done = steps.filter((s) => s.status === 'done').length;
-      this.report({ ...t, stage: steps.length ? `Step ${Math.min(done + 1, steps.length)} of ${steps.length}` : t.stage, updatedAt: at }, false);
-    } else if (e.type === 'turn_finished') {
+    if (e.type === 'turn_finished') {
       const st = e.message.status;
       const state: RemoteTask['state'] = st === 'complete' ? 'completed' : st === 'cancelled' || st === 'interrupted' ? 'cancelled' : 'failed';
       const text = e.message.content.replace(/\s+/g, ' ').trim();
       this.report({ ...t, state, stage: null, latest: state === 'completed' ? text.slice(0, 500) || t.latest : t.latest, error: state === 'failed' ? text.slice(0, 1000) || 'Keo could not finish.' : null, updatedAt: at }, true);
       this.sendStatus();
+    } else this.step(t, e);
+  }
+
+  /** Where a turn is: its stage, its latest action, its plan. */
+  private step(t: Omit<RemoteTask, 'deviceId'>, e: AgentEvent): void {
+    const at = new Date(this.now()).toISOString();
+    if (e.type === 'phase') {
+      const waiting = e.phase === 'waiting_approval';
+      this.report({ ...t, state: waiting ? 'waiting_approval' : 'running', stage: (e.detail ?? phaseWords(e.phase)).slice(0, 200), updatedAt: at }, waiting !== (t.state === 'waiting_approval'));
+    } else if (e.type === 'tool_activity') {
+      // A chat that makes a site, an app or a game is shown as a build.
+      this.report({ ...t, ...(t.kind === 'chat' && BUILDS.test(e.activity.capabilityId) ? { kind: 'build' as const } : {}), latest: e.activity.summary.slice(0, 500), updatedAt: at }, false);
+    } else if (e.type === 'plan') {
+      const steps = e.plan.steps ?? [];
+      const done = steps.filter((s) => s.status === 'done').length;
+      this.report({ ...t, stage: steps.length ? `Step ${Math.min(done + 1, steps.length)} of ${steps.length}` : t.stage, updatedAt: at }, false);
     }
   }
 
@@ -585,8 +621,10 @@ export class RemoteLink {
   }
 
   private cancelOne(taskId: string): string {
+    const work = this.d.work?.stop(taskId);
+    if (work) return work;
     const chat = this.reported.get(taskId);
-    if (chat?.kind === 'chat' && chat.conversationId) return this.d.agent.cancel(chat.conversationId) ? `Stopped: ${chat.title}.` : `“${chat.title}” had already finished.`;
+    if ((chat?.kind === 'chat' || chat?.kind === 'build') && chat.conversationId) return this.d.agent.cancel(chat.conversationId) ? `Stopped: ${chat.title}.` : `“${chat.title}” had already finished.`;
     const task = this.d.tasks.get(taskId);
     if (!task) return 'That task is not on this PC any more.';
     if (TASK_TERMINAL.has(task.state)) return `“${task.title}” had already ${task.state === 'completed' ? 'finished' : task.state}.`;
@@ -598,6 +636,10 @@ export class RemoteLink {
   private stopAll(): string {
     const stopped: string[] = [];
     const notStopped: string[] = [];
+    // Jobs first, as jobs: stopping only their chat would start the next one waiting.
+    const work = this.d.work?.stopAll();
+    stopped.push(...(work?.stopped ?? []));
+    notStopped.push(...(work?.notStopped ?? []));
     for (const conv of this.d.agent.activeConversations()) {
       const title = this.d.conversations.get(conv)?.title ?? 'a chat';
       (this.d.agent.cancel(conv) ? stopped : notStopped).push(title);

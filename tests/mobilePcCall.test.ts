@@ -78,7 +78,7 @@ describe('On a call: work on the PC', () => {
   });
 
   it('says where it is now and then, only what the PC reported, and less and less', async () => {
-    const { pc, doing, after, finish } = call();
+    const { w, pc, doing, after, finish } = call();
     await pc.ask('make a poster', 1);
     after(10);
     expect(pc.hasNews()).toBe(false);
@@ -86,6 +86,10 @@ describe('On a call: work on the PC', () => {
     after(6);
     expect(pc.takeNews()).toEqual({ kind: 'progress', text: 'Opened the design page' });
     expect(pc.status()).toBe('Home PC: Opened the design page');
+    // An export the PC counts is said with its real percentage.
+    w.snap.tasks = [...w.snap.tasks, { ...w.snap.tasks[0]!, taskId: 'e', kind: 'studio', title: 'Exporting “Ad”', progress: 0.42 }];
+    expect(pc.status()).toBe('Home PC: Exporting “Ad”: 42 percent done');
+    w.snap.tasks = w.snap.tasks.slice(0, 1);
     after(20);
     expect(pc.hasNews()).toBe(false);
     after(25);

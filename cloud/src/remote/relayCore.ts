@@ -334,7 +334,7 @@ export class RelayCore {
         if (finished && task.state !== 'cancelled') {
           const ok = task.state === 'completed';
           await this.activity({ kind: ok ? 'task_done' : 'task_failed', title: ok ? `Done: ${task.title}` : `Didn’t finish: ${task.title}`, detail: ok ? task.latest : task.error, deviceId: s.id, taskId: task.taskId });
-          await this.notify(ok ? 'finished' : 'failed', ok ? 'Keo finished' : 'Keo couldn’t finish', task.title, `keo://task/${task.taskId}`);
+          if (!task.quiet) await this.notify(ok ? 'finished' : 'failed', ok ? 'Keo finished' : 'Keo couldn’t finish', task.title, `keo://task/${task.taskId}`);
         }
         await this.prune('task:', KEEP_TASKS, (t: RemoteTask) => (TERMINAL_REMOTE_TASK.has(t.state) ? 0 : 1) * 1e15 + Date.parse(t.updatedAt));
         return [];

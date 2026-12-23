@@ -258,6 +258,13 @@ describe('Keo Remote push notifications', () => {
     await w.say(pc.device.id, { type: 'task.update', task: task({ state: 'completed' }) });
     expect(w.notes.length).toBe(before);
     expect((await w.snapshot()).devices.find((d) => d.id === phone.device.id)!.push).toBe(true);
+    // Work a chat asked for ends quietly: the chat's own reply is the notification.
+    await w.say(phone.device.id, { type: 'push.register', token: 'ExponentPushToken[pixel-token-123]', prefs: {} });
+    for (const quiet of [true, false]) {
+      await w.say(pc.device.id, { type: 'task.update', task: task({ taskId: `q_${quiet}`, state: 'running', canStop: false }) });
+      await w.say(pc.device.id, { type: 'task.update', task: task({ taskId: `q_${quiet}`, state: 'completed', ...(quiet ? { quiet } : {}) }) });
+      expect(w.notes.length).toBe(before + (quiet ? 0 : 1));
+    }
   });
 
   it('stops pushing to a phone that uninstalled Keo or was removed, and warns the phones when a device is added', async () => {

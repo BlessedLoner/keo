@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { RelayCore, type RelaySocket } from '../cloud/src/remote/relayCore';
 import { RemoteLink, type WsLike } from '../src/main/remote/remoteLink';
 import { Logger } from '../src/main/logging/logger';
+import type { WorkTask } from '../src/main/remote/liveWork';
 import type { AgentEvent, Message, Task, TaskStep } from '../src/shared/domain';
 import type { RemoteSnapshot } from '../src/shared/remoteProtocol';
 
@@ -40,7 +41,9 @@ class World {
   enabledSetting = false;
   // Keo's own systems, as fakes.
   sent: Array<{ conversationId: string; text: string; voice?: boolean }> = [];
-  /** Spoken steps the PC did at once (all of them, unless a test says otherwise). */
+  /** Work outside chats (jobs, exports). */
+  work = { tasks: [] as WorkTask[], job: null as string | null, stopped: [] as string[] };
+  /** Spoken steps the PC did at once (none, unless a test says otherwise). */
   quick: ((text: string) => { done: true; say: string } | { done: false; already: string[] }) | null = null;
   cancelled: string[] = [];
   active: string[] = [];
@@ -119,6 +122,12 @@ class World {
       handledFile: path.join(this.dir, 'handled.json'),
       picture: (t) => (this.picture ? this.picture(t) : Promise.resolve(null)),
       filesDir: path.join(this.dir, 'Downloads', 'Keo'),
+      work: {
+        list: () => this.work.tasks,
+        jobOf: (c) => (c === 'hidden-1' ? this.work.job : null),
+        stop: (id) => (this.work.tasks.some((t) => t.taskId === id) ? (this.work.stopped.push(id), 'Stopping it.') : null),
+        stopAll: () => ({ stopped: this.work.tasks.map((t) => t.title), notStopped: [] }),
+      },
       quick: async (text) => this.quick?.(text) ?? { done: false, already: [] },
       agent: {
         send: (conversationId, text, opts) => {
@@ -270,6 +279,54 @@ describe('Keo Remote on the PC', () => {
     t = (await w.snap()).tasks[0]!;
     expect(t).toMatchObject({ state: 'completed', latest: 'The site is ready to preview.' });
     expect((await w.snap()).activity[0]).toMatchObject({ kind: 'task_done', title: 'Done: Bakery website' });
+  });
+
+  it('exports and background jobs reach the phone with their progress and can be stopped there; old work is not left “running”', async () => {
+    const w = new World();
+    await w.link.enable();
+    await flush();
+    await w.addPhone();
+    const at = new Date().toISOString();
+    const base: WorkTask = { taskId: 'export_ex_1', kind: 'studio', title: 'Exporting “Ad”', state: 'running', stage: 'Making the video', latest: null, progress: 0.4, conversationId: null, projectId: null, startedAt: at, updatedAt: at, outputs: [], error: null, canStop: true };
+    w.work.tasks = [base];
+    w.link.workChanged(base, true);
+    const job: WorkTask = { ...base, taskId: 'job_1', kind: 'job', title: 'Find 20 cafes', stage: 'Working', progress: null };
+    w.work.job = 'job_1';
+    w.link.workChanged(job, true);
+    // The job's hidden chat is not a second entry: its steps are the job's, and its reply does not end the job.
+    w.link.agentEvent({ type: 'turn_started', conversationId: 'hidden-1', messageId: 'h1', correlationId: 'c' });
+    w.link.agentEvent({ type: 'phase', conversationId: 'hidden-1', messageId: 'h1', phase: 'tool', detail: 'Reading a page' });
+    w.link.agentEvent({ type: 'turn_finished', conversationId: 'hidden-1', message: { id: 'h1', status: 'complete', content: 'x' } as never });
+    await new Promise((r) => setTimeout(r, 1100));
+    await flush();
+    let tasks = (await w.snap()).tasks;
+    expect(tasks.map((t) => t.taskId).sort()).toEqual(['export_ex_1', 'job_1']);
+    expect(tasks.find((t) => t.taskId === 'export_ex_1')).toMatchObject({ progress: 0.4, canStop: true, deviceId: w.pcId() });
+    expect(tasks.find((t) => t.taskId === 'job_1')).toMatchObject({ state: 'running', stage: 'Reading a page' });
+    await w.phoneSays({ type: 'command.send', clientId: 'x1', targetDeviceId: w.pcId(), kind: 'cancel_task', taskId: 'export_ex_1' });
+    await flush();
+    expect(w.work.stopped).toEqual(['export_ex_1']);
+    expect((await w.snap()).commands.find((c) => c.clientId === 'x1')).toMatchObject({ status: 'done', result: 'Stopping it.' });
+    // A chat that makes a site is a build.
+    w.link.agentEvent({ type: 'turn_started', conversationId: 'conv-site', messageId: 't1', correlationId: 'c' });
+    w.link.agentEvent({ type: 'tool_activity', conversationId: 'conv-site', messageId: 't1', activity: { callId: '1', capabilityId: 'build.write', summary: 'Wrote the menu page', outcome: 'executed' } as never });
+    await new Promise((r) => setTimeout(r, 1100));
+    await flush();
+    expect((await w.snap()).tasks.find((t) => t.taskId === 't1')).toMatchObject({ kind: 'build', latest: 'Wrote the menu page' });
+
+    // Keo is closed and started again: what still goes on is kept, the rest is over.
+    await w.core.message(w.pcId(), JSON.stringify({ type: 'task.update', task: { ...base, taskId: 'export_old' } }));
+    w.link.stop();
+    await flush();
+    const again = new World();
+    again.data = w.data;
+    again.secret = w.secret;
+    again.work.tasks = [job];
+    await again.link.enable();
+    await flush();
+    tasks = (await w.snap()).tasks;
+    expect(tasks.find((t) => t.taskId === 'job_1')).toMatchObject({ state: 'running' });
+    expect(tasks.find((t) => t.taskId === 'export_old')).toMatchObject({ state: 'cancelled', latest: 'Keo was closed or restarted while this ran.' });
   });
 
   it('sends a picture of the helper’s page with the approval; the cloud drops it once decided, and a bad one never blocks', async () => {

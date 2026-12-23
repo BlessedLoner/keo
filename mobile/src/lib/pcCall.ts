@@ -199,6 +199,9 @@ export class PcOnCall {
 
   /** The latest real step of this call's work on the PC, in the PC's own words. */
   private where(j: Job): string | null {
+    // An export the PC counts says more than the chat that asked for it.
+    const counted = this.d.snapshot().tasks.find((x) => x.deviceId === j.pcId && x.kind === 'studio' && x.state === 'running' && x.progress !== null);
+    if (counted) return spokenText(`${counted.title}: ${Math.floor(counted.progress! * 100)} percent done`, 140);
     const t = this.tasks(j.pcId)[0];
     const w = t?.latest ?? t?.stage ?? null;
     return w ? spokenText(w, 140) : null;
@@ -207,7 +210,7 @@ export class PcOnCall {
   private tasks(pcId: string) {
     // Something new asked while the PC was busy runs in a chat of its own, named after the words.
     const names = new Set(this.jobs.filter((j) => !j.over).map((j) => j.text.replace(/\s+/g, ' ').slice(0, 48)));
-    return this.d.snapshot().tasks.filter((t) => t.deviceId === pcId && t.kind === 'chat' && (t.conversationId === this.d.conversationId || names.has(t.title)) && !['completed', 'failed', 'cancelled'].includes(t.state));
+    return this.d.snapshot().tasks.filter((t) => t.deviceId === pcId && (t.kind === 'chat' || t.kind === 'build') && (t.conversationId === this.d.conversationId || names.has(t.title)) && !['completed', 'failed', 'cancelled'].includes(t.state));
   }
 
   /** One line for the screen: what the PC is doing for this call. */

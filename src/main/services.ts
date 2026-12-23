@@ -143,6 +143,7 @@ import { checkFixes, proofreadPrompt, type WordFix } from '../shared/studioProof
 import { showcaseOps, type ShowcaseScene } from '../shared/studioShowcase';
 import { characterPicturePrompt, nearestAspect, type CharacterPictureJob } from '../shared/studioCharacterPictures';
 import { MotionBeatInput, motionPlanPrompt, transcriptForPlan, type MotionBeat, type MotionEditEnergy, type MotionEditLook } from '../shared/studioMotionEdit';
+import { LiveWork, type CheckStep } from './remote/liveWork';
 import { RemoteLink, type WsLike } from './remote/remoteLink';
 import { freeKeoProfile } from './web/freeProfile';
 import { chooseRoute } from './agent/routing';
@@ -506,6 +507,8 @@ export class Services {
   readonly agent: AgentService;
   /** Keo Remote: the user's phone follows and directs this PC's Keo through Keo Cloud. */
   readonly remote: RemoteLink;
+  /** Exports, videos, Edit DNA and background jobs, as the phone shows them. */
+  readonly work: LiveWork;
   /** Chat sync: the same conversations on the user's other devices. */
   readonly chatSync: ChatSync;
   readonly profile: ProfileInfo;
@@ -733,6 +736,8 @@ export class Services {
       sent: (what, detail) => this.audit.record({ kind: `video.${what}`, decision: 'sent', detail }),
       changed: (id) => {
         this.push('video:changed', { id });
+        const view = this.video?.view(id);
+        if (view) this.work.video(view);
         // A new preview opens the window (once per version, so a closed window stays closed until the next change).
         const p = this.video?.get(id);
         if (p?.preview && `${id}:${p.preview.version}` !== this.videoShown && getSettings().video.showWindow) {
@@ -795,6 +800,21 @@ export class Services {
       },
     });
     const jobsFile = path.join(d.profile.userData, 'background-jobs.json');
+    this.work = new LiveWork({
+      changed: (t, now) => this.remote?.workChanged(t, now),
+      jobs: () => this.jobs?.list() ?? [],
+      cancelJob: (id) => this.jobs.cancel(id),
+      cancelExport: (id) => this.studio.cancelExport(id),
+      cancelDna: (id) => this.editDna.cancel(id),
+      projectName: (id) => {
+        try {
+          return this.studio.get(id).name;
+        } catch {
+          return null;
+        }
+      },
+      chatting: () => (this.agent?.activeConversations() ?? []).some((c) => !this.jobs.isJobConversation(c)),
+    });
     this.jobs = new BackgroundJobs({
       conversations: this.conversations,
       agent: () => this.agent,
@@ -809,7 +829,10 @@ export class Services {
         },
       },
       finished: (job, report) => this.jobFinished(job, report),
-      changed: () => this.push('jobs:changed', {}),
+      changed: () => {
+        this.push('jobs:changed', {});
+        this.work.jobsChanged();
+      },
       // On Keo's own AI, the plan sets how many background jobs run at once.
       planJobs: () => {
         if (getSettings().activeProvider !== 'keo') return undefined;
@@ -887,6 +910,7 @@ export class Services {
         shared: (r) => this.push('studio:dna', { job: null, library: false, download: null, shared: { ...r, kind: 'template' } }),
       },
       exportsDir: () => this.videoOutputRoot(),
+      onExport: (e) => this.work.exportEvent(e),
       ...(d.studioJob ? { sendJob: d.studioJob } : {}),
       probe: (file) => (d.studioProbe ? d.studioProbe(file) : this.studio.probeInWindow(file)),
       changed: (p) => this.push('studio:changed', p),
@@ -903,7 +927,10 @@ export class Services {
         ask: (pngs, prompt, signal, pick) => this.askVision(pngs, prompt, signal, pick ?? undefined),
         models: () => this.dnaVisionModels().map(({ current: _c, ...m }) => m),
       },
-      changed: (e) => this.push('studio:dna', { job: e.job ?? null, library: !!e.library || !!e.shared, download: e.download ?? null, shared: e.shared ?? null }),
+      changed: (e) => {
+        if (e.job) this.work.dna(e.job);
+        this.push('studio:dna', { job: e.job ?? null, library: !!e.library || !!e.shared, download: e.download ?? null, shared: e.shared ?? null });
+      },
       shareDefault: () => {
         const l = this.settings.get().library;
         return l.autoShare && l.rights ? l.rights : null;
@@ -1651,6 +1678,7 @@ export class Services {
       agent: this.agent,
       conversations: this.conversations,
       tasks: { list: () => this.tasks.list(100), get: (id) => this.taskRepo.get(id), approveStep: (s, h) => this.tasks.approveStep(s, h), denyStep: (s) => this.tasks.denyStep(s), cancel: (id) => this.tasks.cancel(id) },
+      work: this.work,
       setEnabled: (on) => this.settings.update({ remote: { enabled: on } }),
       changed: () => this.push('remote:changed', this.remote.status()),
       synced: () => this.chatSync?.nudge(300),
@@ -5417,6 +5445,11 @@ export class Services {
 
   emit(channel: string, payload: unknown): void {
     this.push(channel, payload);
+    if (channel === 'studio:progress') {
+      const p = payload as { projectId: string; stage: string; done?: number; total?: number; steps?: CheckStep[] };
+      if (p.stage === 'checklist') this.work.checklist(p.projectId, p.steps ?? []);
+      else this.work.exportProgress(p);
+    }
   }
 
   /** Startup recovery: interrupted messages and tasks are surfaced, never replayed blindly. */

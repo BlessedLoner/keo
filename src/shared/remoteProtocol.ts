@@ -152,6 +152,10 @@ export interface RemoteTask {
   updatedAt: string;
   outputs: Array<{ name: string; kind: string }>;
   error: string | null;
+  /** False: it can only be stopped on the PC. */
+  canStop?: boolean;
+  /** Its end is told by something else (the chat that asked for it): no notification of its own. */
+  quiet?: boolean;
 }
 
 /** What the PC wants the user to approve; bound to one step and its exact input (inputHash). */
@@ -336,6 +340,8 @@ export function parseClientMessage(raw: string, kind: DeviceKind): ClientMessage
           updatedAt: t.updatedAt,
           outputs: outputs.map((o) => ({ name: o.name, kind: o.kind })),
           error: (t.error as string | null | undefined) ?? null,
+          ...(typeof t.canStop === 'boolean' ? { canStop: t.canStop } : {}),
+          ...(t.quiet === true ? { quiet: true } : {}),
         },
       };
     }

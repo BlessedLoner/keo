@@ -7,9 +7,10 @@ import type { RemoteFile } from '../../../src/shared/remoteProtocol';
 import { keepPieces, piecesOfFile, saveToGallery, share } from '../media';
 import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { TERMINAL_REMOTE_TASK, type RemoteTask } from '../../../src/shared/remoteProtocol';
+import type { RemoteTask } from '../../../src/shared/remoteProtocol';
 import type { ConversationSummary } from '../lib/chatStore';
 import { primaryPc } from '../lib/remoteState';
+import { workOf, workRow } from '../lib/work';
 import { useKeo } from '../keo';
 import { color, font, radius, space, type } from '../theme';
 import { Button, Dot, Empty, Glass, Screen } from '../ui';
@@ -27,6 +28,12 @@ export function MyPC() {
   const [sheet, setSheet] = useState<'files' | 'activity' | null>(null);
   const [allChats, setAllChats] = useState(false);
   const [chats, setChats] = useState<ConversationSummary[]>([]);
+  // "Started 5 min ago" moves on by itself.
+  const [clock, setClock] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setClock(Date.now()), 20_000);
+    return () => clearInterval(t);
+  }, []);
   useEffect(() => {
     void chat?.store.summaries().then((all) => setChats(all.filter((c) => c.origin === 'pc')));
   }, [chat, chatRev]);
@@ -41,9 +48,7 @@ export function MyPC() {
   const pcInfo = { id: pc.id, name: pc.name, online: pc.online };
   if (openChat) return <Thread key="pc-chat" pc={pcInfo} id={openChat === 'new' ? null : openChat} onCreated={(id) => setOpenChat(id)} onBack={() => setOpenChat(null)} />;
 
-  const tasks = remote.snapshot.tasks.filter((t) => t.deviceId === pc.id);
-  const live = tasks.filter((t) => !TERMINAL_REMOTE_TASK.has(t.state));
-  const now = live[0];
+  const { live, ended } = workOf(remote.snapshot.tasks, pc.id);
   const workingIn = new Set(live.map((t) => t.conversationId).filter(Boolean));
   const incomingFiles = (remote.snapshot.files ?? []).filter((f) => f.fromDeviceId === pc.id && f.status === 'ready').length;
 
@@ -51,6 +56,12 @@ export function MyPC() {
     Alert.alert('Stop all work on your PC?', 'Keo stops what it is doing and tells you what stopped. Anything already done (a sent email, a saved file) stays done.', [
       { text: 'Keep working', style: 'cancel' },
       { text: 'Stop all', style: 'destructive', onPress: () => void client.stopAll(pc.id).catch((e) => Alert.alert('Not sent', String(e?.message ?? e))) },
+    ]);
+
+  const stopOne = (t: RemoteTask) =>
+    Alert.alert('Stop this?', `“${t.title}” stops on your PC. Anything already done stays done.`, [
+      { text: 'Keep working', style: 'cancel' },
+      { text: 'Stop', style: 'destructive', onPress: () => void client.cancelTask(pc.id, t.taskId).catch((e) => Alert.alert('Not sent', String(e?.message ?? e))) },
     ]);
 
   const status = !remote.connected
@@ -74,13 +85,8 @@ export function MyPC() {
             <Text style={[type.small, { fontSize: 12 }]}>{status}</Text>
           </View>
           <Text style={[type.small, { color: color.text2 }]} numberOfLines={2}>
-            {now ? `${now.title}${now.stage ? ` · ${now.stage}` : ''}${now.latest ? ` — ${now.latest}` : ''}` : pc.online ? (pc.activity ?? 'Nothing running. Start a chat to give it work.') : 'Anything you send waits up to 24 hours for it.'}
+            {live.length ? (live.length === 1 ? 'Working on one thing.' : `Working on ${live.length} things.`) : pc.online ? (pc.activity ?? 'Nothing running. Start a chat to give it work.') : 'Anything you send waits up to 24 hours for it.'}
           </Text>
-          {now?.progress != null && (
-            <View style={styles.bar}>
-              <LinearGradient colors={['#b9bcc4', '#ffffff']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ width: `${Math.round(now.progress * 100)}%`, height: 6, borderRadius: 3 }} />
-            </View>
-          )}
           <View style={{ flexDirection: 'row', gap: space.sm }}>
             <View style={{ flex: 1 }}>
               <Button label="New chat on PC" onPress={() => setOpenChat('new')} />
@@ -88,6 +94,20 @@ export function MyPC() {
             {(live.length > 0 || pc.busy) && <Button kind="ghost" danger label="Stop all" onPress={stopAll} />}
           </View>
         </View>
+
+        {live.length > 0 && (
+          <Glass>
+            <Text style={type.label}>WORKING NOW</Text>
+            {live.slice(0, 4).map((t) => (
+              <TaskRow key={t.taskId} t={t} online={pc.online} now={clock} onCancel={() => stopOne(t)} />
+            ))}
+            {live.length > 4 && (
+              <Text accessibilityRole="button" onPress={() => setSheet('activity')} style={[type.small, { color: color.text2, marginTop: space.sm }]}>
+                See all {live.length}
+              </Text>
+            )}
+          </Glass>
+        )}
 
         <View style={{ flexDirection: 'row', gap: space.sm }}>
           <Tile icon="folder-open-outline" title="Files" note={incomingFiles ? `${incomingFiles} from your PC` : 'Send or get files'} onPress={() => setSheet('files')} />
@@ -133,17 +153,14 @@ export function MyPC() {
       <Sheet visible={sheet === 'activity'} title="Activity" onClose={() => setSheet(null)}>
         <Glass>
           <Text style={type.label}>WORKING ON</Text>
-          {live.length ? live.map((t) => <TaskRow key={t.taskId} t={t} onCancel={() => void client.cancelTask(pc.id, t.taskId).catch((e) => Alert.alert('Not sent', String(e?.message ?? e)))} />) : <Text style={[type.small, { marginTop: space.sm }]}>Nothing right now.</Text>}
+          {live.length ? live.map((t) => <TaskRow key={t.taskId} t={t} online={pc.online} now={clock} onCancel={() => stopOne(t)} />) : <Text style={[type.small, { marginTop: space.sm }]}>Nothing right now.</Text>}
         </Glass>
-        {tasks.some((t) => TERMINAL_REMOTE_TASK.has(t.state)) && (
+        {ended.length > 0 && (
           <Glass>
             <Text style={type.label}>RECENTLY</Text>
-            {tasks
-              .filter((t) => TERMINAL_REMOTE_TASK.has(t.state))
-              .slice(0, 12)
-              .map((t) => (
-                <TaskRow key={t.taskId} t={t} />
-              ))}
+            {ended.slice(0, 12).map((t) => (
+              <TaskRow key={t.taskId} t={t} online={pc.online} now={clock} />
+            ))}
           </Glass>
         )}
       </Sheet>
@@ -180,26 +197,36 @@ function Sheet({ visible, title, onClose, children }: { visible: boolean; title:
   );
 }
 
-function TaskRow({ t, onCancel }: { t: RemoteTask; onCancel?: () => void }) {
-  const state = t.state === 'completed' ? 'Done' : t.state === 'failed' ? 'Didn’t finish' : t.state === 'cancelled' ? 'Stopped' : t.state === 'waiting_approval' ? 'Waiting for your approval' : t.state === 'waiting_input' ? 'Waiting for you' : t.state === 'cancelling' ? 'Stopping…' : t.state === 'queued' ? 'Queued' : 'Working';
+const KIND_ICON: Record<RemoteTask['kind'], keyof typeof Ionicons.glyphMap> = { chat: 'chatbubble-outline', action: 'flash-outline', studio: 'film-outline', build: 'construct-outline', job: 'layers-outline' };
+
+/** One piece of work: its real step, a bar only when the PC counts it, and Stop when it can be stopped from here. */
+function TaskRow({ t, online, now, onCancel }: { t: RemoteTask; online: boolean; now: number; onCancel?: () => void }) {
+  const w = workRow(t, online, now);
   return (
     <View style={styles.item}>
-      <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={2}>
-        {t.title}
-      </Text>
+      <View style={styles.row}>
+        <Ionicons name={KIND_ICON[t.kind] ?? 'ellipse-outline'} size={16} color={color.text2} />
+        <Text style={[type.body, { flex: 1, fontFamily: font.medium }]} numberOfLines={2}>
+          {w.title}
+        </Text>
+        {w.percent !== null && <Text style={[type.body, { fontFamily: font.medium }]}>{w.percent}%</Text>}
+      </View>
+      {w.percent !== null && (
+        <View style={[styles.bar, { marginVertical: 4 }]} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: w.percent }}>
+          <LinearGradient colors={['#b9bcc4', '#ffffff']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={{ width: `${w.percent}%`, height: 6, borderRadius: 3 }} />
+        </View>
+      )}
       <Text style={type.small}>
-        {state}
-        {t.stage ? ` · ${t.stage}` : ''}
-        {t.progress !== null ? ` · ${Math.round(t.progress * 100)}%` : ''}
+        {w.line} · {w.when}
       </Text>
-      {(t.error || t.latest) && (
-        <Text style={[type.small, { color: t.error ? color.bad : color.text3 }]} numberOfLines={3}>
-          {t.error ?? t.latest}
+      {w.detail && (
+        <Text style={[type.small, { color: w.bad ? color.bad : color.text3 }]} numberOfLines={3}>
+          {w.detail}
         </Text>
       )}
-      {onCancel && t.state !== 'cancelling' && (
-        <Text onPress={onCancel} style={[type.small, { color: color.text, textDecorationLine: 'underline', marginTop: 2 }]}>
-          Cancel
+      {onCancel && w.canStop && (
+        <Text accessibilityRole="button" onPress={onCancel} style={[type.small, { color: color.text, textDecorationLine: 'underline', marginTop: 2 }]}>
+          Stop
         </Text>
       )}
     </View>

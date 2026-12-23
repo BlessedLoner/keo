@@ -61,12 +61,14 @@ describe('Carrying on an export that stopped part way', () => {
     let failAt: number | null = 70;
     let userStops = false;
     const jobs: Array<{ from: number }> = [];
+    const told: string[] = [];
     const s: StudioService = new StudioService({
       dir: path.join(dir, 'studio'),
       log: log as never,
       exportsDir: () => videos,
       probe: async () => ({ kind: 'video', duration: 4, width: 1080, height: 1920, hasAudio: true }),
       changed: () => undefined,
+      onExport: (e) => void told.push(e.phase),
       // A fake render window: the sound first (only when starting), then frames with a key frame every second.
       sendJob: (jobId, job: RenderJob) =>
         setTimeout(() => {
@@ -113,6 +115,7 @@ describe('Carrying on an export that stopped part way', () => {
     failAt = null;
     const r = await s.resumeExport(p.id);
     expect(jobs.map((j) => j.from)).toEqual([0, 60]);
+    expect(told).toEqual(['started', 'failed', 'started', 'done']);
     expect(r.file).toBe(path.join(videos, 'Long one.mp4'));
     expect(r.frames).toBe(120);
     expect(fs.readdirSync(videos)).toEqual(['Long one.mp4']);
@@ -135,6 +138,7 @@ describe('Carrying on an export that stopped part way', () => {
     // Stopped by the user: nothing is kept.
     userStops = true;
     await expect(s.exportVideo(p.id, { name: 'Third' })).rejects.toThrow();
+    expect(told.at(-1)).toBe('stopped');
     expect(s.resumable(p.id)).toBeNull();
     expect(fs.readdirSync(videos)).toEqual(['Long one.mp4']);
   });

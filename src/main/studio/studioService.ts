@@ -57,6 +57,8 @@ export interface StudioDeps {
   log: Logger;
   /** Where finished videos go (Videos\Keo). */
   exportsDir: () => string;
+  /** The user's exports as they start and end (their frames are counted by studio:exportProgress). */
+  onExport?: (e: { exportId: string; projectId: string; name: string } & ({ phase: 'started' } | { phase: 'stopped' } | { phase: 'done'; file: string } | { phase: 'failed'; error: string })) => void;
   /** Sends a job to the render window; the window answers through jobDone. */
   sendJob?: (jobId: string, job: RenderJob) => void;
   /** Pictures and non-MP4 media (sizes and lengths); MP4/MOV/M4A are read here directly. */
@@ -173,6 +175,7 @@ export class StudioService {
   private readonly exports = new Map<string, { writer: Mp4Writer | WebmWriter; file: string; projectId: string; webm?: boolean; part?: string }>();
   /** Exports the user asked to stop (their part file is thrown away, not kept to resume). */
   private readonly cancelled = new Set<string>();
+  private readonly stoppedByUser = new Set<string>();
   /** The user's own MP4 / MOV exports, which keep a journal so they can carry on if they stop. */
   private readonly resumablePlans = new Map<string, ResumeRecord>();
   /** The export running for each project (to stop it). */
@@ -183,6 +186,7 @@ export class StudioService {
     const exportId = this.running.get(id);
     if (!exportId || !this.d.sendJob) return false;
     this.cancelled.add(exportId);
+    this.stoppedByUser.add(exportId);
     this.d.sendJob(`job_${crypto.randomBytes(6).toString('hex')}`, { kind: 'cancel', exportId });
     return true;
   }
@@ -2725,14 +2729,34 @@ export class StudioService {
     if (o.name) this.exportNames.set(exportId, o.name);
     if (o.format === 'mov' || o.format === 'webm') this.exportContainer.set(exportId, o.format);
     this.running.set(id, exportId);
-    if (o.format === 'gif' || o.format === 'wav') return await this.exportFileAs(id, exportId, o.format, o.name).finally(() => {
-      if (this.running.get(id) === exportId) this.running.delete(id);
-    });
+    const { format, name } = o;
+    if (format === 'gif' || format === 'wav')
+      return await this.tellExport(id, exportId, () =>
+        this.exportFileAs(id, exportId, format, name).finally(() => {
+          if (this.running.get(id) === exportId) this.running.delete(id);
+        }),
+      );
     const size = { ...exportSize(p, o), quality: o.quality, video: exportVideoCodec(o) };
     // A new export replaces one that stopped part way.
     this.discardResume(id);
     if (o.format !== 'webm') this.resumablePlans.set(exportId, { exportId, projectId: id, file: '', part: '', journal: path.join(this.resumeDir, `${id}.journal`), size, fingerprint: projectFingerprint(p), stoppedAt: null });
-    return await this.runExportJob(id, exportId, size);
+    return await this.tellExport(id, exportId, () => this.runExportJob(id, exportId, size));
+  }
+
+  /** Says when a user's export starts and how it ends. */
+  private async tellExport<T extends { file: string }>(id: string, exportId: string, run: () => Promise<T>): Promise<T> {
+    const about = { exportId, projectId: id, name: this.get(id).name };
+    this.d.onExport?.({ ...about, phase: 'started' });
+    try {
+      const r = await run();
+      this.d.onExport?.({ ...about, phase: 'done', file: r.file });
+      return r;
+    } catch (e) {
+      this.d.onExport?.(this.stoppedByUser.delete(exportId) ? { ...about, phase: 'stopped' } : { ...about, phase: 'failed', error: e instanceof Error ? e.message : 'The export failed.' });
+      throw e;
+    } finally {
+      this.stoppedByUser.delete(exportId);
+    }
   }
 
   /** Runs an export in the render window; if it stops part way (not by the user), what is made is kept to resume. */
@@ -2837,7 +2861,7 @@ export class StudioService {
     this.exports.set(exportId, { writer: w.writer, file: r.file, part: r.part, projectId: id });
     this.running.set(id, exportId);
     this.d.log.info('studio.export_resume', { from: w.point.frames, seconds: w.point.timeUs / 1e6 });
-    return await this.runExportJob(id, exportId, { ...r.size, from: w.point.frames });
+    return await this.tellExport(id, exportId, () => this.runExportJob(id, exportId, { ...r.size, from: w.point.frames }));
   }
 
   /** Throws away a stopped export's part file. */
