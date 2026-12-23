@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { joinRings, mapColour, toCity } from '../src/main/build/city';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -204,8 +204,15 @@ describe('rivers and big cities', () => {
     expect(squares.length).toBe(2);
     expect(later.waiting()).toBe(8);
     // Drawing the rest, nearest first, a little at a time.
+    // A clock that moves 0.25 ms each time it is read, so the count does not depend on how fast the PC is.
     let rounds = 0;
-    while (later.more(0, 0, 1, 1) > 0 && rounds < 10000) rounds++;
+    let clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => (clock += 0.25));
+    try {
+      while (later.more(0, 0, 1, 1) > 0 && rounds < 10000) rounds++;
+    } finally {
+      now.mockRestore();
+    }
     expect(rounds).toBeGreaterThan(8);
     expect(squares.length).toBe(10);
     // Every wall and roof is there, and every building has its walls for the physics.

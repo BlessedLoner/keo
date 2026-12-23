@@ -46,7 +46,10 @@ jobs:
             local name="$1"; shift
             if ! "$@" > "$name.log" 2>&1; then
               { echo "### $name failed"; echo '```'; tail -n 60 "$name.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-              tail -n 25 "$name.log" | while IFS= read -r line; do [ -n "$line" ] && echo "::error title=$name::$line"; done
+              # Every failed test with its error, as one annotation (GitHub shows at most 10 per step).
+              local failed; failed="$(grep -aE -A 9 '^ *FAIL ' "$name.log" | head -n 90 | sed 's/%/%25/g' | tr -d '\r' | awk '{printf "%s%%0A", $0}')" || true
+              [ -n "$failed" ] && echo "::error title=$name failures::$failed"
+              tail -n 8 "$name.log" | while IFS= read -r line; do [ -n "$line" ] && echo "::error title=$name::$line"; done
               exit 1
             fi
             echo "$name passed" >> "$GITHUB_STEP_SUMMARY"
