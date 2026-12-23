@@ -63,7 +63,7 @@ export function AiVideoCreator({ initial, onDone, onCancel, onCharacters }: { in
     if (!plan) return;
     const ok = await ui.confirm({
       title: `Make the ${plan.shots.length} frames first?`,
-      body: `Keo makes the first frame of each shot${cast.length ? ` with ${cast.map((id) => characters.find((c) => c.id === id)?.name).join(' and ')}’s own face` : ''}: about ${framesPrice}. Nothing is filmed yet. You look at each frame, make again any you do not like, try a short motion test, and film only the shots that look right (filming all of them would be about ${price} more).`,
+      body: `Keo makes the first frame of each shot${cast.length ? ` with ${cast.map((id) => characters.find((c) => c.id === id)?.name).join(' and ')}’s own face` : ''}: about ${framesPrice}. Nothing is filmed yet. You look at each frame, make again any you do not like, try a short motion test, and film only the shots that look right (filming all of them would be about ${price} more; Keo looks at every filmed shot and makes a broken one once more, for its price again).`,
       confirmLabel: `Make the frames (about ${framesPrice})`,
     });
     if (!ok) return;
@@ -160,7 +160,7 @@ export function AiVideoCreator({ initial, onDone, onCancel, onCharacters }: { in
             <label htmlFor="av-audio">Sound</label>
             <select id="av-audio" className="select" value={audio ? 'on' : 'off'} disabled={!!busy} onChange={(e) => setAudio(e.target.value === 'on')}>
               <option value="off">Silent (add music or a voice in Studio)</option>
-              <option value="on">Made by the AI (ambience, steps, voices): about 1.5× the price</option>
+              <option value="on">Made by the AI (ambience, steps, voices): {SHOT_MODELS[model].perSecond.audio > SHOT_MODELS[model].perSecond.silent ? `about ${Math.round((SHOT_MODELS[model].perSecond.audio / SHOT_MODELS[model].perSecond.silent) * 10) / 10}× the price` : 'the same price with this model'}</option>
             </select>
           </div>
         </div>

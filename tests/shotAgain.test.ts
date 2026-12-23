@@ -14,7 +14,7 @@ describe('redo and extend one AI shot', () => {
   it('a new take is a new request; the first take keeps the id clips made before have', () => {
     const fal = new FalVideo({ key: () => 'k', dir: tempDir('keo-take-'), fetch: async () => ({ ok: false, status: 500, json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) }), log });
     // The id an older Keo gave this request (before takes existed).
-    const picture = crypto.createHash('sha256').update(req.image).digest('hex');
+    const picture = crypto.createHash('sha256').update(req.image!).digest('hex');
     const before = crypto.createHash('sha256').update(JSON.stringify(['fal-ai/kling-video/v3/pro/image-to-video', req.prompt, picture, 5, false, '9:16'])).digest('hex').slice(0, 24);
     expect(fal.hashOf(req)).toBe(before);
     expect(fal.hashOf({ ...req, take: 0 })).toBe(before);

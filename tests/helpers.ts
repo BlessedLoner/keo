@@ -371,6 +371,8 @@ export function makeHarness(
     // A slow, busy test machine must not cut a folder scan short.
     fileScanBudgetMs: 20_000,
     homeDir: `${dir}-home`,
+    // New AI clips "look right" unless a test says otherwise (never the real ffmpeg or a vision model).
+    aiClipCheck: async () => null,
     ...(opts.deps ?? {}),
   });
   return {

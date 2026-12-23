@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { CHARACTER_PICTURE_USD, REAL_PICTURE_USD } from './aiPrices';
 export { DRAFT_ENDPOINT, DRAFT_SECONDS, DRAFT_USD_PER_SECOND, draftCost, draftFrames } from './aiPrices';
 import { CharacterId } from './studioCharacters';
+import { SHOT_MODEL_IDS, VIDEO_MODELS, type VideoModelId } from './videoModels';
 
 /**
  * Real AI video from a description (like a prompt for Sora, Veo or Kling): Keo plans it as shots
@@ -10,11 +11,15 @@ import { CharacterId } from './studioCharacters';
  */
 
 /** The video models a shot can be filmed with (prices: fal.ai's, US dollars a second). */
-export const SHOT_MODELS = {
-  'kling-3-pro': { label: 'Kling 3 Pro: the most lifelike people and faces', seconds: [5, 10], perSecond: { silent: 0.112, audio: 0.168 } },
-  'veo-3.1-fast': { label: 'Veo 3.1 Fast: natural sound and speech', seconds: [4, 6, 8], perSecond: { silent: 0.1, audio: 0.15 } },
-} as const;
-export type ShotModelId = keyof typeof SHOT_MODELS;
+export type ShotModelId = Exclude<VideoModelId, 'ltx-draft'>;
+/** Shot lengths a plan uses: Kling plans in 5 and 10 second shots; the others in their own lengths up to 10 s. */
+const PLAN_SECONDS: Partial<Record<ShotModelId, number[]>> = { 'kling-3-pro': [5, 10] };
+export const SHOT_MODELS = Object.fromEntries(
+  (SHOT_MODEL_IDS as ShotModelId[]).map((id) => {
+    const m = VIDEO_MODELS[id];
+    return [id, { label: `${m.label}: ${m.good}`, seconds: PLAN_SECONDS[id] ?? m.seconds.filter((s) => s <= 10), perSecond: m.perSecond }];
+  }),
+) as unknown as Record<ShotModelId, { label: string; seconds: readonly number[]; perSecond: { silent: number; audio: number } }>;
 
 export const AiShot = z
   .object({
@@ -33,7 +38,7 @@ export const AiVideoPlan = z
   .object({
     title: z.string().trim().min(1).max(120),
     format: z.enum(['vertical', 'landscape', 'square']),
-    model: z.enum(['kling-3-pro', 'veo-3.1-fast']),
+    model: z.enum(SHOT_MODEL_IDS as [ShotModelId, ...ShotModelId[]]),
     /** The model makes the sound too (ambience, footsteps, voices). */
     audio: z.boolean(),
     /** Real: lifelike first frames (Nano Banana Pro) and a real-camera finish; draft: cheaper, quicker frames. */
@@ -137,13 +142,14 @@ export function parseShotPlan(text: string, o: { model: ShotModelId; known: stri
  * A motion test: the same model, the shortest clip it makes, silent. It shows whether the movement
  * works before the full shot is paid for (and it is real footage: usable if it is good).
  */
-export const TEST_SECONDS: Record<ShotModelId, number> = { 'kling-3-pro': 3, 'veo-3.1-fast': 4 };
+export const TEST_SECONDS = Object.fromEntries((SHOT_MODEL_IDS as ShotModelId[]).map((id) => [id, VIDEO_MODELS[id].seconds[0]!])) as Record<ShotModelId, number>;
 
 /** What filming one shot costs (US dollars): a test, or the full shot. */
 export function filmCost(model: ShotModelId, seconds: number, audio: boolean, test = false): number {
   const m = SHOT_MODELS[model];
   const len = test ? TEST_SECONDS[model] : seconds;
-  const usd = len * (test ? m.perSecond.silent : audio ? m.perSecond.audio : m.perSecond.silent);
+  const sound = !test && audio;
+  const usd = len * (sound || 'alwaysSound' in VIDEO_MODELS[model] ? m.perSecond.audio : m.perSecond.silent);
   return Math.round(usd * 1000) / 1000;
 }
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { clearCache, handle, type Env } from '../src/gateway';
-import { mp4Video } from '../src/studio';
+import { jobLabel, mp4Video } from '../src/studio';
 
 const env: Env = { SUPABASE_URL: 'https://db.test', SUPABASE_ANON_KEY: 'anon', SUPABASE_SERVICE_ROLE_KEY: 'service-secret', OPENROUTER_API_KEY: 'or-secret', FAL_KEY: 'fal-secret' };
 const NOW = Date.parse('2026-11-03T12:00:00Z');
@@ -173,6 +173,24 @@ describe('Studio credits (Keo’s fal.ai key, a fake fal.ai: nothing is paid)', 
     // Lengths it does not make, and links that are not fal.ai uploads, are refused before anything is paid.
     for (const n of [120, 60, 249, 1441]) expect((await call('POST', '/v1/studio/run', { ...draft, input: { ...draft.input, num_frames: n } })).status).toBe(400);
     expect((await call('POST', '/v1/studio/run', { ...draft, input: { ...draft.input, image_url: 'https://evil.test/a.jpg' } })).status).toBe(400);
+  });
+
+  it('Seedance and Muse: from words alone, a picture or reference pictures, priced from the app’s own list', async () => {
+    const words = { endpoint: 'meta/muse-video-2/text-to-video', input: { prompt: 'a red bicycle in the rain', duration: 5, resolution: '1080p', aspect_ratio: '9:16', extra: 'x' } };
+    const r = await call('POST', '/v1/studio/run', words);
+    // 5 s × $0.08 = $0.40 → 80 credits; always 720p, unknown fields dropped.
+    expect(r.body).toMatchObject({ credits: 80 });
+    expect(w.fal.at(-1)!.body).toEqual({ prompt: 'a red bicycle in the rain', duration: 5, resolution: '720p', aspect_ratio: '9:16' });
+    const refs = { endpoint: 'bytedance/seedance-2.6/flash/reference-to-video', input: { prompt: 'they ride together', image_urls: ['https://v3.fal.media/files/a.jpg', 'https://v3.fal.media/files/b.jpg'], duration: '5', resolution: '720p', aspect_ratio: '9:16', generate_audio: true } };
+    const pic = { endpoint: 'bytedance/seedance-2.6/flash/image-to-video', input: { prompt: 'they ride together', image_url: 'https://v3.fal.media/files/a.jpg', duration: '5', resolution: '720p', generate_audio: true } };
+    const fromRefs = (await call('POST', '/v1/studio/run', refs)).body.credits as number;
+    const fromPic = (await call('POST', '/v1/studio/run', pic)).body.credits as number;
+    // Reference pictures cost less a second with Seedance; the prompt names them once.
+    expect(fromRefs).toBeLessThan(fromPic);
+    expect(String((w.fal.find((x) => x.url.endsWith('/reference-to-video'))!.body as { prompt?: unknown }).prompt)).toMatch(/^they ride together\n\nKeep .*@Image1, @Image2 exactly/);
+    // Pictures that are not fal.ai's files, and lengths the model does not make, are refused before anything is paid.
+    expect((await call('POST', '/v1/studio/run', { ...refs, input: { ...refs.input, image_urls: ['https://evil.test/a.jpg'] } })).status).toBe(400);
+    expect((await call('POST', '/v1/studio/run', { ...words, input: { ...words.input, duration: 7 } })).status).toBe(400);
   });
 
   it('a character swap is priced by its frames, 16 to a billed second', async () => {
@@ -496,6 +514,9 @@ describe('Trial credits, history and referrals', () => {
     w.fetch = async (input: string, init: RequestInit = {}) => (new URL(input).pathname === '/rest/v1/studio_jobs' && !init.method ? new Response(JSON.stringify([...w.jobs.values()].map((x) => ({ ...x, created_at: '2026-11-03T12:00:00Z' })))) : base(input, init));
     const r = await call('GET', '/v1/studio/history');
     expect(r.body.items[0]).toMatchObject({ what: 'AI shot (Kling)', credits: 112, refunded: false });
+    // Each model by its own name: a rough draft is not called Kling.
+    expect(jobLabel('fal-ai/ltxv-13b-098-distilled/image-to-video')).toBe('Rough draft (LTX)');
+    expect(jobLabel('meta/muse-video-2/reference-to-video')).toBe('AI shot (Muse)');
   });
 
   it('gives an invite code, and a friend’s code gives credits once (not your own)', async () => {

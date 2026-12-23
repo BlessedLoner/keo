@@ -77,7 +77,7 @@ import { uploadToYouTube, YouTubeError } from './social/youtube';
 import { parsePostText, PLATFORMS, postTextPrompt, type PlatformId, type PostText } from '../shared/social';
 import { GoogleCalendar } from './calendar/googleCalendar';
 import { VideoStudio } from './video/studio';
-import { locateFfmpeg, ProcessRunner, type FfmpegRunner } from './video/ffmpeg';
+import { frameAt, locateFfmpeg, probe, ProcessRunner, type FfmpegRunner } from './video/ffmpeg';
 import { FfmpegSetup } from './video/setup';
 import { editLabel, parseDirection, type Word } from './video/recipe';
 import { ResearchResults } from './research/results';
@@ -134,7 +134,7 @@ import { PowerShellSpeechEngine, WakeService, type SpeechEngine } from './voice/
 import { findQuote, nameMentioned } from './agent/quotes';
 import type { AgentEvent, AutoAnswer, BackgroundJob, LiveChatSession, Message, Presence, ScheduledItem } from '../shared/domain';
 import { TERMINAL_TASK } from './tasks/stateMachine';
-import { AI_VIDEO_MODELS, AiVideoError, AiVideoPending, estimateCost, FalVideo, modelSeconds, MOTION_CLONE_MODEL, MUSIC_MODEL, SFX_MODEL, PICTURE_MODEL, SWAP_MODEL, swapCost, TALK_MODEL, type AiVideoModelId, type SwapResolution } from './studio/aiVideo';
+import { AI_VIDEO_MODELS, AiVideoError, AiVideoPending, clipCheckPrompt, estimateCost, FalVideo, requestMode, type AiVideoRequest, type PendingShot, modelSeconds, MOTION_CLONE_MODEL, MUSIC_MODEL, SFX_MODEL, PICTURE_MODEL, SWAP_MODEL, swapCost, TALK_MODEL, type AiVideoModelId, type SwapResolution } from './studio/aiVideo';
 import { captionLines, spreadWords, wavOf } from './studio/captions';
 import { audioSeconds, speakingSeconds } from '../shared/audioLength';
 import { studioPrice } from '../shared/aiPrices';
@@ -207,6 +207,8 @@ export interface ServiceDeps {
   launchTestWindow?: (title: string) => TestWindow;
   /** ffmpeg for video editing (tests inject a fake; the app finds the real one from settings or PATH). */
   videoRunner?: (s: Settings) => { runner: FfmpegRunner; key: string } | null;
+  /** Looks at a new AI clip (tests: a fake): what is wrong with it, or null when it looks right or cannot be checked. */
+  aiClipCheck?: (file: string, prompt: string, signal: AbortSignal) => Promise<string | null>;
   /** HTTP for "Set up video tools" (tests inject a fake; nothing is downloaded in tests). */
   ffmpegFetch?: (url: string, init: { headers: Record<string, string>; signal: AbortSignal }) => Promise<Response>;
   /** Speech with word times for captions (tests inject a fake; the app uses OpenAI when allowed). */
@@ -2800,35 +2802,138 @@ export class Services {
    */
   async studioAiShot(
     id: string,
-    o: { assetId: string; prompt: string; model: AiVideoModelId; seconds: number; audio: boolean; at: number },
+    o: { assetId?: string; references?: string[]; prompt: string; model: AiVideoModelId; seconds: number; audio: boolean; at: number },
     signal: AbortSignal,
   ): Promise<{ clip: string | null; asset: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }> {
     const p = this.studio.get(id);
-    const a = p.assets.find((x) => x.id === o.assetId);
-    if (!a || a.kind !== 'image') throw new StudioError('Choose a picture of this project to bring to life.');
-    const jpeg = this.imageTools.jpeg?.(a.path, 1280) ?? null;
-    if (!jpeg) throw new StudioError('Keo could not read that picture.');
+    const picture = (assetId: string) => {
+      const a = p.assets.find((x) => x.id === assetId);
+      if (!a || a.kind !== 'image') throw new StudioError('Choose pictures of this project (not videos or sounds).');
+      const jpeg = this.imageTools.jpeg?.(a.path, 1280) ?? null;
+      if (!jpeg) throw new StudioError(`Keo could not read the picture ${a.name}.`);
+      return { a, jpeg };
+    };
+    const first = o.assetId ? picture(o.assetId) : null;
+    const refs = (o.references ?? []).filter((x) => x !== o.assetId).map(picture);
     const aspect: '16:9' | '9:16' | '1:1' = p.width > p.height * 1.15 ? '16:9' : p.height > p.width * 1.15 ? '9:16' : '1:1';
-    const about = `AI clip (${AI_VIDEO_MODELS[o.model].label}) from ${a.name}: ${o.prompt}`;
-    const request = { model: o.model, image: jpeg, prompt: o.prompt, seconds: o.seconds, audio: o.audio, aspect } as const;
-    const recipe = { model: o.model, prompt: o.prompt, frame: a.path, seconds: modelSeconds(o.model, o.seconds), audio: o.audio, aspect, take: 0 };
+    const from = first ? `from ${first.a.name}` : refs.length ? `from ${refs.length} reference picture${refs.length > 1 ? 's' : ''}` : 'from words';
+    const about = `AI clip (${AI_VIDEO_MODELS[o.model].label}) ${from}: ${o.prompt}`;
+    // A first frame and reference pictures together: the first frame leads the references.
+    const references = refs.length ? [...(first ? [first.jpeg] : []), ...refs.map((r) => r.jpeg)] : undefined;
+    const request = { model: o.model, ...(first && !references ? { image: first.jpeg } : {}), ...(references ? { references } : {}), prompt: o.prompt, seconds: o.seconds, audio: o.audio, aspect };
+    const mode = requestMode(request);
+    const recipe = { model: o.model, prompt: o.prompt, frame: first?.a.path ?? refs[0]?.a.path ?? 'words', ...(references ? { references: [...(first ? [first.a.path] : []), ...refs.map((r) => r.a.path)] } : {}), seconds: modelSeconds(o.model, o.seconds), audio: o.audio, aspect, take: 0 };
+    const price = estimateCost(o.model, o.seconds, o.audio, mode);
     // The same request fal.ai is still making from an earlier try: picked up, not paid again.
     const resumed = this.aiVideo.pending().some((j) => j.hash === this.aiVideo.hashOf(request));
-    if (!resumed && !fs.existsSync(this.aiVideo.cacheFile(request))) this.falBudget(estimateCost(o.model, o.seconds, o.audio));
+    if (!resumed && !fs.existsSync(this.aiVideo.cacheFile(request))) this.falBudget(price);
     try {
-      const made = await this.aiVideo.generate(request, signal, { context: { projectId: id, at: o.at, about, recipe, finish: true } });
-      const costUsd = made.cached || resumed ? 0 : estimateCost(o.model, o.seconds, o.audio);
+      const made = await this.checkedShot(request, signal, { context: { projectId: id, at: o.at, about, recipe, finish: true } }, price);
+      const costUsd = made.cached || resumed ? 0 : made.costUsd;
       if (!made.cached && !resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: o.model, seconds: made.seconds, costUsd } });
-      const r = await this.studio.addAiClip(id, made.file, { at: o.at, seconds: made.seconds, about, recipe, finish: true });
+      const r = await this.studio.addAiClip(id, made.file, { at: o.at, seconds: made.seconds, about, recipe: this.tookRecipe(recipe, made), finish: true });
       return { clip: r.clip, asset: r.asset.id, seconds: made.seconds, cached: made.cached, costUsd, pending: false };
     } catch (e) {
       // Still being made: remembered (paid once), checked in the background, added when ready.
       if (e instanceof AiVideoPending) {
         this.emit('studio:aiShot', { projectId: id, state: 'waiting', message: 'fal.ai is still making your AI clip. It goes on the AI shots track by itself when it is ready: keep working.' });
-        if (!resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: o.model, seconds: e.job.seconds, costUsd: estimateCost(o.model, o.seconds, o.audio) } });
-        return { clip: null, asset: null, seconds: e.job.seconds, cached: false, costUsd: resumed ? 0 : estimateCost(o.model, o.seconds, o.audio), pending: true };
+        if (!resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: o.model, seconds: e.job.seconds, costUsd: price } });
+        return { clip: null, asset: null, seconds: e.job.seconds, cached: false, costUsd: resumed ? 0 : price, pending: true };
       }
       throw e instanceof AiVideoError ? new StudioError(e.message) : e;
+    }
+  }
+
+  /**
+   * An AI clip, looked at before it is used: a new clip with warped faces or hands, melting
+   * objects, a frozen picture or the wrong scene is set aside and made once more (a new take, after
+   * checking the money is there again); if that one is wrong too, nothing is placed and the user
+   * is told why. Clips made before (from the cache) were already looked at.
+   */
+  private async checkedShot(request: AiVideoRequest, signal: AbortSignal, o: Parameters<FalVideo['generate']>[2], price: number): Promise<{ file: string; cached: boolean; seconds: number; costUsd: number; retried: boolean }> {
+    const made = await this.aiVideo.generate(request, signal, o);
+    if (made.cached) return { ...made, costUsd: 0, retried: false };
+    const problem = await this.aiClipProblem(made.file, request.prompt, signal);
+    if (!problem) return { ...made, costUsd: price, retried: false };
+    this.setAside(made.file);
+    this.log.warn('studio.ai_clip_rejected', { model: request.model, take: request.take ?? 0, problem: problem.slice(0, 120) });
+    this.emit('studio:aiShot', { projectId: o?.context?.projectId ?? '', state: 'waiting', message: `The clip came back wrong (${problem}). Keo is making it once more.` });
+    await this.aiAfford(price, 'Making the clip once more');
+    const take = (request.take ?? 0) + 1;
+    // Marked as the second try: if it arrives later in the background and is wrong too, the user is told.
+    const ctx = o?.context ? { ...o.context, retry: true, ...(o.context.recipe ? { recipe: { ...o.context.recipe, take } } : {}) } : undefined;
+    const again = await this.aiVideo.generate({ ...request, take }, signal, { ...o, ...(ctx ? { context: ctx } : {}) });
+    const still = again.cached ? null : await this.aiClipProblem(again.file, request.prompt, signal);
+    if (still) {
+      this.setAside(again.file);
+      throw new StudioError(`The AI clip came back wrong twice (${still}), so nothing was placed. Try a simpler shot (fewer people, slower movement, no hands close up or words in the picture), or another model.`);
+    }
+    return { ...again, costUsd: price * 2, retried: true };
+  }
+
+  /** A broken clip that arrived in the background, made once more from how it was made (after checking the money is there). */
+  private async retryLater(model: AiVideoModelId, ctx: NonNullable<PendingShot['context']>, problem: string): Promise<void> {
+    const r = ctx.recipe!;
+    const read = (file: string) => {
+      const jpeg = fs.existsSync(file) ? this.imageTools.jpeg?.(file, 1280) : null;
+      if (!jpeg) throw new StudioError(`The AI clip came back wrong (${problem}) and a picture it was made from is gone, so it was not made again.`);
+      return jpeg;
+    };
+    const references = r.references?.length ? r.references.map(read) : undefined;
+    const image = !references && r.frame !== 'words' ? read(r.frame) : undefined;
+    const take = r.take + 1;
+    const request: AiVideoRequest = { model, ...(image ? { image } : {}), ...(references ? { references } : {}), prompt: r.prompt, seconds: r.seconds, audio: r.audio, aspect: r.aspect, take };
+    const price = estimateCost(model, r.seconds, r.audio, requestMode(request));
+    await this.aiAfford(price, 'Making the clip once more');
+    this.emit('studio:aiShot', { projectId: ctx.projectId, state: 'waiting', message: `An AI clip came back wrong (${problem}). Keo is making it once more: it arrives by itself.` });
+    const again = { ...ctx, retry: true, recipe: { ...r, take } };
+    this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model, seconds: r.seconds, costUsd: price, retry: true } });
+    try {
+      const made = await this.aiVideo.generate(request, new AbortController().signal, { waitMs: 5_000, context: again });
+      const still = made.cached ? null : await this.aiClipProblem(made.file, r.prompt, new AbortController().signal);
+      if (still) {
+        this.setAside(made.file);
+        throw new StudioError(`The AI clip came back wrong twice (${still}), so nothing was placed. Try a simpler shot (fewer people, slower movement, no hands close up or words in the picture), or another model.`);
+      }
+      await this.studio.addAiClip(ctx.projectId, made.file, { ...again, seconds: made.seconds });
+      this.emit('studio:aiShot', { projectId: ctx.projectId, state: 'ready', message: 'The AI shot is ready (made once more after the first came back wrong): Keo put it on the timeline.' });
+    } catch (e) {
+      if (!(e instanceof AiVideoPending)) throw e;
+    }
+  }
+
+  /** The recipe of the clip that was placed: the next take when the first came back broken. */
+  private tookRecipe<R extends { take: number }>(recipe: R, made: { retried?: boolean }): R {
+    return made.retried ? { ...recipe, take: recipe.take + 1 } : recipe;
+  }
+
+  /** A clip that looked wrong is kept beside the others as .unusable (paid for: never deleted unasked). */
+  private setAside(file: string): void {
+    try {
+      fs.renameSync(file, `${file}.unusable`);
+    } catch {
+      /* already moved */
+    }
+  }
+
+  /** What is wrong with a new AI clip, read from three of its frames by the user's model (null: it looks right, or cannot be checked). */
+  private async aiClipProblem(file: string, prompt: string, signal: AbortSignal): Promise<string | null> {
+    if (this.deps.aiClipCheck) return this.deps.aiClipCheck(file, prompt, signal);
+    if (this.visionBlocked('the clip')) return null;
+    const t = this.deps.videoRunner ? this.deps.videoRunner(this.settings.get()) : null;
+    const tools = t ? null : locateFfmpeg(this.settings.get().video.ffmpegPath, process.env.PATH, undefined, this.ffmpegSetup.installed()?.dir ?? null);
+    const runner = t?.runner ?? (tools ? new ProcessRunner(tools) : null);
+    if (!runner) return null;
+    try {
+      const info = await probe(runner, file, signal);
+      const len = Math.max(0.5, info.durationSec);
+      const frames = await Promise.all([0.15, 0.5, 0.85].map((f) => frameAt(runner, file, len * f, 384, signal)));
+      const reply = await this.askVision(frames, clipCheckPrompt(prompt), signal);
+      const raw = JSON.parse(/\{[\s\S]*\}/.exec(reply)?.[0] ?? '{}') as { ok?: unknown; problem?: unknown };
+      return raw.ok === false && typeof raw.problem === 'string' && raw.problem.trim() ? raw.problem.trim().slice(0, 160) : null;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      return null;
     }
   }
 
@@ -3270,13 +3375,19 @@ export class Services {
     const a = c && c.type === 'media' ? p.assets.find((x) => x.id === c.assetId) : undefined;
     const r = a?.aiRecipe;
     if (!c || !a || !r) throw new StudioError('That clip was not made by Keo’s AI video (or was made before Keo kept how): use Extend, or make a new AI shot.');
-    if (!fs.existsSync(r.frame)) throw new StudioError('The start picture of that shot is gone: make a new AI shot instead.');
-    const jpeg = this.imageTools.jpeg?.(r.frame, 1280);
-    if (!jpeg) throw new StudioError('Keo could not read that shot’s start picture.');
+    const read = (file: string) => {
+      if (!fs.existsSync(file)) throw new StudioError('A picture that shot was made from is gone: make a new AI shot instead.');
+      const jpeg = this.imageTools.jpeg?.(file, 1280);
+      if (!jpeg) throw new StudioError('Keo could not read a picture that shot was made from.');
+      return jpeg;
+    };
+    // Made from words alone, from reference pictures, or from a start picture: made again the same way.
+    const references = r.references?.length ? r.references.map(read) : undefined;
+    const jpeg = !references && r.frame !== 'words' ? read(r.frame) : undefined;
     const model = (o.model ?? (r.model in AI_VIDEO_MODELS ? r.model : 'kling-3-pro')) as AiVideoModelId;
     const prompt = o.prompt?.trim() ? (r.prompt.includes(REAL_MOTION) ? `${o.prompt.trim()} ${REAL_MOTION}` : o.prompt.trim()).slice(0, 2400) : r.prompt;
     const take = r.take + 1;
-    const request = { model, image: jpeg, prompt, seconds: r.seconds, audio: r.audio, aspect: r.aspect, take } as const;
+    const request = { model, ...(jpeg ? { image: jpeg } : {}), ...(references ? { references } : {}), prompt, seconds: r.seconds, audio: r.audio, aspect: r.aspect, take };
     const recipe = { ...r, model, prompt, seconds: modelSeconds(model, r.seconds), take };
     const muted = c.type === 'media' && c.volume === 0;
     const about = `AI shot, take ${take + 1} (${AI_VIDEO_MODELS[model].label}): ${(o.prompt?.trim() || r.prompt).slice(0, 200)}`;
@@ -3330,18 +3441,18 @@ export class Services {
   /** Makes a redo or an extension, and places it (or tells that it arrives by itself). */
   private async runShotAgain(
     id: string,
-    request: { model: AiVideoModelId; image: Buffer; prompt: string; seconds: number; audio: boolean; aspect: '9:16' | '16:9' | '1:1'; take?: number },
+    request: AiVideoRequest,
     place: { at: number; about: string; trackName: string; muted: boolean; recipe: NonNullable<StudioAsset['aiRecipe']>; replace?: string },
     signal: AbortSignal,
   ): Promise<{ clip: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }> {
-    const cost = estimateCost(request.model, request.seconds, request.audio);
+    const cost = estimateCost(request.model, request.seconds, request.audio, requestMode(request));
     const resumed = this.aiVideo.pending().some((j) => j.hash === this.aiVideo.hashOf(request));
     if (!resumed && !fs.existsSync(this.aiVideo.cacheFile(request))) this.falBudget(cost);
     try {
-      const made = await this.aiVideo.generate(request, signal, { context: { projectId: id, ...place } });
-      if (!made.cached && !resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: request.model, seconds: made.seconds, costUsd: cost } });
-      const r = await this.studio.addAiClip(id, made.file, { ...place, seconds: made.seconds });
-      return { clip: r.clip, seconds: made.seconds, cached: made.cached, costUsd: made.cached || resumed ? 0 : cost, pending: false };
+      const made = await this.checkedShot(request, signal, { context: { projectId: id, ...place } }, cost);
+      if (!made.cached && !resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: request.model, seconds: made.seconds, costUsd: made.costUsd } });
+      const r = await this.studio.addAiClip(id, made.file, { ...place, recipe: this.tookRecipe(place.recipe, made), seconds: made.seconds });
+      return { clip: r.clip, seconds: made.seconds, cached: made.cached, costUsd: made.cached || resumed ? 0 : made.costUsd, pending: false };
     } catch (e) {
       if (e instanceof AiVideoPending) {
         if (!resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: request.model, seconds: e.job.seconds, costUsd: cost } });
@@ -3637,9 +3748,9 @@ export class Services {
         const recipe = { model: plan.model, prompt: request.prompt, frame: f.file, seconds: modelSeconds(plan.model as AiVideoModelId, f.seconds), audio: plan.audio, aspect, take: 0 };
         const placement = { projectId: id, at: f.at, about, trackName: 'AI shots', muted: !plan.audio, recipe, finish: plan.realism !== 'draft', ...(f.asset ? { frameAsset: f.asset, filmed: 'final' as const } : {}) };
         try {
-          const made = await this.aiVideo.generate(request, signal, { waitMs: 60_000, context: placement });
-          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: plan.model, seconds: made.seconds, costUsd: price } });
-          await this.studio.addAiClip(id, made.file, { ...placement, seconds: made.seconds });
+          const made = await this.checkedShot(request, signal, { waitMs: 60_000, context: placement }, price);
+          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: plan.model, seconds: made.seconds, costUsd: made.costUsd } });
+          await this.studio.addAiClip(id, made.file, { ...placement, recipe: this.tookRecipe(placement.recipe, made), seconds: made.seconds });
           ready++;
         } catch (e) {
           if (!(e instanceof AiVideoPending)) throw err(e);
@@ -3733,11 +3844,11 @@ export class Services {
       const placement = { projectId: id, at: s.clip.start, about, trackName: 'AI shots', muted: !audio, recipe, finish: !draft && s.plan.realism !== 'draft', frameAsset: s.asset.id, filmed: test ? ('test' as const) : ('final' as const), ...(s.film ? { removeFirst: s.film } : {}) };
       const price = shotPrice(s);
       // Each one on its own: they film at the same time and land as they finish.
-      void this.aiVideo
-        .generate(request, signal, { waitMs: 60_000, context: placement })
+      // Final shots are looked at (and made once more if they come back broken); drafts and motion tests are for the user to judge.
+      void (draft || test ? this.aiVideo.generate(request, signal, { waitMs: 60_000, context: placement }).then((m) => ({ ...m, costUsd: price, retried: false })) : this.checkedShot(request, signal, { waitMs: 60_000, context: placement }, price))
         .then(async (made) => {
-          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model, seconds: made.seconds, costUsd: price, test } });
-          await this.studio.addAiClip(id, made.file, { ...placement, seconds: made.seconds });
+          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model, seconds: made.seconds, costUsd: made.costUsd, test } });
+          await this.studio.addAiClip(id, made.file, { ...placement, recipe: this.tookRecipe(placement.recipe, made), seconds: made.seconds });
           this.emit('studio:aiShot', {
             projectId: id,
             state: 'ready',
@@ -3912,11 +4023,26 @@ export class Services {
             // Already on the timeline (the user asked again and it was added then): not twice.
             const have = p.assets.find((x) => path.resolve(x.path).toLowerCase() === path.resolve(file).toLowerCase());
             if (have && p.tracks.some((t) => t.clips.some((c) => (c.type === 'media' || c.type === 'audio') && c.assetId === have.id))) return;
+            // A final AI shot that arrived later is looked at too: a broken one is made once more, or the user is told.
+            if (ctx.trackName === 'AI shots' && ctx.recipe && ctx.filmed !== 'test' && job.model !== 'ltx-draft' && job.model in AI_VIDEO_MODELS) {
+              const problem = await this.aiClipProblem(file, ctx.recipe.prompt, new AbortController().signal);
+              if (problem) {
+                this.setAside(file);
+                this.log.warn('studio.ai_clip_rejected', { model: job.model, take: ctx.recipe.take, problem: problem.slice(0, 120), later: true });
+                if (ctx.retry) throw new StudioError(`The AI clip came back wrong twice (${problem}), so nothing was placed. Try a simpler shot (fewer people, slower movement, no hands close up or words in the picture), or another model.`);
+                await this.retryLater(job.model as AiVideoModelId, ctx, problem);
+                return;
+              }
+            }
             await this.studio.addAiClip(ctx.projectId, file, { ...ctx, seconds: job.seconds });
             this.aiSettle.get(ctx.projectId)?.();
             this.emit('studio:aiShot', { projectId: ctx.projectId, state: 'ready', message: ctx.trackName === 'Character swap' ? 'Your clone is ready: Keo put it over the original.' : ctx.trackName === 'Music' ? 'Your AI music is ready: Keo put it on the Music track.' : ctx.trackName === 'Effects' ? 'Your sound effect is ready: Keo put it on the Effects track.' : 'An AI shot is ready: Keo put it on the timeline.' });
           } catch (e) {
-            this.log.warn('studio.ai_shot_place_failed', { error: e instanceof Error ? e.message : String(e) });
+            const message = e instanceof Error ? e.message : String(e);
+            this.log.warn('studio.ai_shot_place_failed', { error: message });
+            // Said to the user, not only logged: the clip they paid for did not land.
+            this.aiSettle.get(ctx.projectId)?.(message);
+            this.emit('studio:aiShot', { projectId: ctx.projectId, state: 'failed', message: e instanceof StudioError ? message : `Keo could not put the AI clip on the timeline: ${message}. The clip is kept in Keo's AI shots folder.` });
           }
         })();
       },

@@ -9,11 +9,12 @@
 
 import { audioSeconds } from './audioLength';
 import { MODEL_3D_USD } from '../../src/shared/aiPrices';
-import { DRAFT_ENDPOINT, DRAFT_USD_PER_SECOND } from '../../src/shared/aiPrices';
+import { CREDITS_PER_USD } from '../../src/shared/aiPrices';
+import { historyLabel, usdPerSecond, VIDEO_MODEL_IDS, VIDEO_MODELS, type VideoEndpoint, type VideoMode, type VideoModel, type VideoModelId } from '../../src/shared/videoModels';
 import { fail, json, type Env, type Fetch, type Plan, type Supabase } from './gateway';
 
-/** 1 credit is 1 US cent to the user and covers half a cent of fal.ai's price. */
-export const CREDITS_PER_USD = 200;
+/** 1 credit is 1 US cent to the user and covers half a cent of fal.ai's price (the app's own rate, one place). */
+export { CREDITS_PER_USD };
 
 const FAL_QUEUE = 'https://queue.fal.run/';
 const FAL_UPLOAD = 'https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3';
@@ -57,31 +58,31 @@ function talking(perSecond: number): Pricer {
 const IDEOGRAM_USD = { TURBO: 0.03, BALANCED: 0.06, QUALITY: 0.09 } as const;
 const ideogramSpeed = (v: unknown): keyof typeof IDEOGRAM_USD => (v === 'TURBO' || v === 'QUALITY' ? v : 'BALANCED');
 
+/**
+ * An AI video model's request, from the app's own list of models: read back field by field (only
+ * known fields go on), its pictures checked to be fal.ai's files, and priced the same way the app
+ * shows it (made from reference pictures, some models cost less).
+ */
+function videoPricer(id: VideoModelId, mode: VideoMode, spec: VideoEndpoint): Pricer {
+  const m: VideoModel = VIDEO_MODELS[id];
+  return (i) => {
+    const r = spec.read(i);
+    if (typeof r === 'string') return r;
+    if (mode === 'image' && !falFile(r.image)) return 'Upload the picture first.';
+    if (mode === 'refs' && (!r.images?.length || !r.images.every(falFile))) return 'Upload the reference pictures first.';
+    const usd = m.cloudUsd ? m.cloudUsd(r) : r.seconds * usdPerSecond(id, r.audio, mode);
+    return { input: spec.input(r), credits: credits(usd) };
+  };
+}
+
+/** Every AI video model's endpoints (a picture brought to life, words alone, reference pictures). */
+const VIDEO_ENDPOINTS: Record<string, Pricer> = Object.fromEntries(
+  VIDEO_MODEL_IDS.flatMap((id) => (Object.entries(VIDEO_MODELS[id].modes) as Array<[VideoMode, VideoEndpoint]>).map(([mode, spec]) => [spec.endpoint, videoPricer(id, mode, spec)])),
+);
+
 const ENDPOINTS: Record<string, Pricer> = {
-  // AI shots: a picture brought to life.
-  'fal-ai/kling-video/v3/pro/image-to-video': (i) => {
-    const seconds = Number(i.duration);
-    if (!Number.isInteger(seconds) || seconds < 3 || seconds > 10) return 'The clip length must be 3 to 10 seconds.';
-    if (!falFile(i.start_image_url)) return 'Upload the picture first.';
-    const audio = i.generate_audio === true;
-    return { input: { prompt: String(i.prompt ?? '').slice(0, 2500), start_image_url: i.start_image_url, duration: String(seconds), generate_audio: audio }, credits: credits(seconds * (audio ? 0.168 : 0.112)) };
-  },
-  'fal-ai/veo3.1/fast/image-to-video': (i) => {
-    const seconds = { '4s': 4, '6s': 6, '8s': 8 }[String(i.duration)];
-    if (!seconds) return 'The clip length must be 4, 6 or 8 seconds.';
-    if (!falFile(i.image_url)) return 'Upload the picture first.';
-    const audio = i.generate_audio === true;
-    const aspect = ['9:16', '16:9', 'auto'].includes(String(i.aspect_ratio)) ? String(i.aspect_ratio) : 'auto';
-    return { input: { prompt: String(i.prompt ?? '').slice(0, 2500), image_url: i.image_url, duration: `${seconds}s`, aspect_ratio: aspect, resolution: '720p', generate_audio: audio }, credits: credits(seconds * (audio ? 0.15 : 0.1)) };
-  },
-  // A rough draft (LTX Video, 480p, no sound): fal.ai bills $0.02 a second at 24 frames a second.
-  [DRAFT_ENDPOINT]: (i) => {
-    const frames = Number(i.num_frames);
-    if (!Number.isInteger(frames) || frames < 73 || frames > 241 || (frames - 1) % 8) return 'A draft is 3 to 10 seconds.';
-    if (!falFile(i.image_url)) return 'Upload the picture first.';
-    const aspect = ['9:16', '16:9', '1:1', 'auto'].includes(String(i.aspect_ratio)) ? String(i.aspect_ratio) : 'auto';
-    return { input: { prompt: String(i.prompt ?? '').slice(0, 2500), image_url: i.image_url, num_frames: frames, frame_rate: 24, resolution: '480p', aspect_ratio: aspect, enable_detail_pass: false }, credits: credits((frames / 24) * DRAFT_USD_PER_SECOND) };
-  },
+  // AI shots: from the app's list of video models.
+  ...VIDEO_ENDPOINTS,
   // Character swap: fal.ai bills every 16 frames of the video. The frames are counted from the
   // uploaded file itself when Keo can read it; else from what the app says (never less).
   'fal-ai/wan/v2.2-14b/animate/replace': (i, o) => {
@@ -560,6 +561,8 @@ async function referralCode(db: Supabase, userId: string): Promise<string | null
 
 /** What an AI request was, in words (for the user's history). */
 export function jobLabel(endpoint: string): string {
+  const video = historyLabel(endpoint);
+  if (video) return video;
   if (endpoint.includes('image-to-video')) return endpoint.includes('veo') ? 'AI shot (Veo)' : 'AI shot (Kling)';
   if (endpoint.includes('/animate/')) return 'Character swap';
   if (endpoint.includes('motion-control')) return 'Clone a video';

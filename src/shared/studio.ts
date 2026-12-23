@@ -1,6 +1,7 @@
 import { sceneSeconds, VisualScene } from './scene';
 import { Design } from './studioDesign';
 import { z } from 'zod';
+import { SHOT_MODEL_IDS } from './videoModels';
 
 /**
  * Keo Studio: a video project as layers on a timeline. The same project and the same edit
@@ -139,8 +140,10 @@ export const Asset = z
       .object({
         model: z.string().min(1).max(40),
         prompt: z.string().max(4000),
-        /** The start picture (a file Keo keeps). */
+        /** The start picture (a file Keo keeps); "words" for a shot made from words alone. */
         frame: z.string().min(3).max(1000),
+        /** Reference pictures (files Keo keeps) the shot was made from, for models that take them. */
+        references: z.array(z.string().min(3).max(1000)).max(20).optional(),
         seconds: z.number().min(1).max(30),
         audio: z.boolean(),
         aspect: z.enum(['9:16', '16:9', '1:1']),
@@ -157,8 +160,8 @@ export const Asset = z
       .object({
         frame: z.string().max(3800),
         motion: z.string().max(2400),
-        model: z.enum(['kling-3-pro', 'veo-3.1-fast']),
-        seconds: z.number().int().min(3).max(10),
+        model: z.enum(SHOT_MODEL_IDS),
+        seconds: z.number().int().min(3).max(15),
         audio: z.boolean(),
         aspect: z.enum(['9:16', '16:9', '1:1']),
         cast: z.array(z.string().max(40)).max(3).default([]),

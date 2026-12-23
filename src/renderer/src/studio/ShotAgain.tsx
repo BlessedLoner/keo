@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { studioPrice } from '@shared/aiPrices';
+import { nearestSeconds, usdPerSecond, VIDEO_MODELS, type VideoModelId } from '@shared/videoModels';
 import type { Asset, MediaClip } from '@shared/studio';
 import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
@@ -7,12 +8,10 @@ import { errText, invoke } from '../lib/api';
 import { Section } from './fields';
 import { useStudioAi } from './StudioCredits';
 
-/** About what a shot costs (Kling 3 Pro or Veo 3.1 Fast, silent), as in the main process. */
-const PER_SECOND = { 'kling-3-pro': 0.112, 'veo-3.1-fast': 0.1 } as const;
-const LENGTHS = { 'kling-3-pro': [3, 4, 5, 6, 7, 8, 9, 10], 'veo-3.1-fast': [4, 6, 8] } as const;
-type Model = keyof typeof PER_SECOND;
-const nearest = (m: Model, s: number) => LENGTHS[m].reduce((b, x) => (Math.abs(x - s) < Math.abs(b - s) ? x : b), LENGTHS[m][0]);
-const cost = (m: Model, s: number) => Math.ceil(nearest(m, s) * PER_SECOND[m] * 100 - 1e-6) / 100;
+/** About what a shot costs (silent where the model allows), as in the main process: from the one list of models. */
+type Model = Exclude<VideoModelId, 'ltx-draft'>;
+const nearest = (m: Model, s: number) => nearestSeconds(m, s);
+const cost = (m: Model, s: number) => Math.ceil(nearest(m, s) * usdPerSecond(m, false) * 100 - 1e-6) / 100;
 
 /**
  * Redo or extend one shot (Video tab of a selected video clip): a new take of an AI shot in the
@@ -25,7 +24,7 @@ export function ShotAgain({ projectId, clip, asset }: { projectId: string; clip:
   const via = ai.status?.via ?? null;
   const ready = !ai.status || via !== null;
   const recipe = asset.aiRecipe;
-  const model: Model = recipe && recipe.model in PER_SECOND ? (recipe.model as Model) : 'kling-3-pro';
+  const model: Model = recipe && recipe.model in VIDEO_MODELS && recipe.model !== 'ltx-draft' ? (recipe.model as Model) : 'kling-3-pro';
   const [prompt, setPrompt] = useState('');
   const [seconds, setSeconds] = useState(5);
   const [busy, setBusy] = useState<'redo' | 'extend' | null>(null);
@@ -81,6 +80,7 @@ export function ShotAgain({ projectId, clip, asset }: { projectId: string; clip:
         <input type="range" min={3} max={10} step={1} value={seconds} onChange={(e) => setSeconds(Number(e.target.value))} disabled={!!busy} />
       </label>
       {recipe && <p className="small muted">Take {recipe.take + 1} of this AI shot.</p>}
+      <p className="small muted">Keo looks at every new clip: one that comes back broken (warped faces, melting objects) is made once more, for the same price again.</p>
     </Section>
   );
 }

@@ -35,7 +35,8 @@ export interface AiVideoStatus {
   creditsError?: string | null;
 }
 import { Character, CharacterId, CharacterPatch } from './studioCharacters';
-import { AiVideoPlan, type AiShot } from './studioAiVideo';
+import { AiVideoPlan, type AiShot, type ShotModelId } from './studioAiVideo';
+import { SHOT_MODEL_IDS } from './videoModels';
 import { EditOp, ExportOptions, type Asset as StudioAsset, type Project as StudioProject, type ProjectSummary } from './studio';
 import type { AccountStatus } from './cloud';
 import { z } from 'zod';
@@ -318,7 +319,7 @@ export const invokeSchemas = {
   'builds:history': z.object({ id: z.string().regex(/^bd_[a-z0-9]{6,24}$/) }).strict(),
   'builds:goBack': z.object({ id: z.string().regex(/^bd_[a-z0-9]{6,24}$/), version: z.number().int().min(1) }).strict(),
   // Real AI video from a description: the shot plan (Keo's model, nothing paid yet), then the video.
-  'studio:aiVideoPlan': z.object({ description: z.string().trim().min(10).max(8000), seconds: z.number().int().min(5).max(60), model: z.enum(['kling-3-pro', 'veo-3.1-fast']), cast: z.array(CharacterId).max(3) }).strict(),
+  'studio:aiVideoPlan': z.object({ description: z.string().trim().min(10).max(8000), seconds: z.number().int().min(5).max(60), model: z.enum(SHOT_MODEL_IDS as [ShotModelId, ...ShotModelId[]]), cast: z.array(CharacterId).max(3) }).strict(),
   'studio:aiVideoMake': z.object({ plan: AiVideoPlan, stage: z.enum(['frames', 'all']).default('frames') }).strict(),
   'studio:aiFilm': z.object({ id: studioProjectId, assets: z.array(z.string().max(40)).max(12).optional(), test: z.boolean(), draft: z.boolean().optional() }).strict(),
   'studio:aiRedoFrame': z.object({ id: studioProjectId, asset: z.string().max(40) }).strict(),
@@ -349,7 +350,7 @@ export const invokeSchemas = {
   'studio:proofread': z.object({ id: studioProjectId, fixes: z.array(z.object({ heard: z.string().trim().min(1).max(60), meant: z.string().trim().min(1).max(60) }).strict()).min(1).max(25) }).strict(),
   'studio:fixReview': z.object({ id: studioProjectId, keys: z.array(z.string().max(200)).max(60).optional() }).strict(),
   'studio:motionEdit': z.object({ id: studioProjectId, look: z.enum(['mix', 'light', 'dark']).default('mix'), energy: z.enum(['calm', 'normal', 'high']).default('normal') }).strict(),
-  'studio:shotAgain': z.object({ id: studioProjectId, clip: z.string().regex(/^cl_[A-Za-z0-9]{4,24}$/), mode: z.enum(['redo', 'extend']), prompt: z.string().trim().min(3).max(2000).optional(), model: z.enum(['kling-3-pro', 'veo-3.1-fast']).optional(), seconds: z.number().min(3).max(10).optional() }).strict(),
+  'studio:shotAgain': z.object({ id: studioProjectId, clip: z.string().regex(/^cl_[A-Za-z0-9]{4,24}$/), mode: z.enum(['redo', 'extend']), prompt: z.string().trim().min(3).max(2000).optional(), model: z.enum(SHOT_MODEL_IDS as [ShotModelId, ...ShotModelId[]]).optional(), seconds: z.number().min(3).max(15).optional() }).strict(),
   'studio:aiMusic': z.object({ id: studioProjectId, prompt: z.string().trim().min(3).max(2000), seconds: z.number().min(5).max(300).optional(), vocals: z.boolean().optional(), at: z.number().min(0).optional(), volume: z.number().min(0).max(1).optional() }).strict(),
   'studio:aiSound': z.object({ id: studioProjectId, prompt: z.string().trim().min(3).max(450), seconds: z.number().min(0.5).max(30), at: z.number().min(0), loop: z.boolean().optional(), volume: z.number().min(0).max(2).optional() }).strict(),
   'studio:talk': z.object({ id: studioProjectId, character: CharacterId, text: z.string().trim().min(1).max(1500).optional(), audioAsset: z.string().regex(/^as_[A-Za-z0-9]{4,24}$/).optional(), scene: z.string().trim().min(3).max(300).optional(), prompt: z.string().trim().max(300).optional(), quality: z.enum(['pro', 'standard']), at: z.number().min(0).optional() }).strict(),
