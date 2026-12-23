@@ -2,15 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { estimateCost, FalVideo, type AiVideoRequest } from '../src/main/studio/aiVideo';
-import { SHOT_MODELS, TEST_SECONDS } from '../src/shared/studioAiVideo';
-import { byEndpoint, historyLabel, modeFor, SHOT_MODEL_IDS, usdPerSecond, VIDEO_MODELS } from '../src/shared/videoModels';
+import { parseShotPlan, SHOT_MODELS, shotPlanPrompt, TEST_SECONDS } from '../src/shared/studioAiVideo';
+import { byEndpoint, historyLabel, KLING45_DRAFT_TO_VIDEO, modeFor, pickModel, SHOT_MODEL_IDS, usdPerSecond, VIDEO_MODELS } from '../src/shared/videoModels';
 import { tempDir } from './helpers';
 
 const log = { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined };
 const json = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body, arrayBuffer: async () => new ArrayBuffer(0) });
 
 /** A fake fal.ai for any model: uploads, the queue and the clip. Records every call; nothing is paid. */
-function fakeFal(clip: () => Uint8Array = () => new Uint8Array(5000).fill(7)) {
+function fakeFal(clip: () => Uint8Array = () => new Uint8Array(5000).fill(7), extra: Record<string, unknown> = {}) {
   const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
   let n = 0;
   const fetch = async (url: string, init?: { method?: string; body?: string | Uint8Array }) => {
@@ -19,7 +19,7 @@ function fakeFal(clip: () => Uint8Array = () => new Uint8Array(5000).fill(7)) {
     if (url.startsWith('https://rest.fal.ai/storage/upload/initiate')) return json(200, { upload_url: `https://upload.fal.media/${++n}`, file_url: `https://v3.fal.media/files/up-${n}.jpg` });
     if (url.startsWith('https://upload.fal.media/')) return json(200, {});
     if (url.endsWith('/status')) return json(200, { status: 'COMPLETED' });
-    if (url.includes('/requests/')) return json(200, { video: { url: `https://v3.fal.media/files/clip-${n}.mp4` } });
+    if (url.includes('/requests/')) return json(200, { video: { url: `https://v3.fal.media/files/clip-${n}.mp4` }, ...extra });
     if (url.startsWith('https://v3.fal.media/files/clip-')) return { ok: true, status: 200, json: async () => ({}), arrayBuffer: async () => clip().buffer as ArrayBuffer };
     if (url.startsWith('https://queue.fal.run/')) return json(200, { status_url: `https://queue.fal.run/x/requests/r${++n}/status`, response_url: `https://queue.fal.run/x/requests/r${n}` });
     return json(404, {});
@@ -178,3 +178,98 @@ describe('Every new AI clip is looked at; a broken one is made once more (fakes 
     }
   });
 });
+
+describe('Kling 4.5 (preview), its 480p draft, Auto and anime (fakes only: nothing is paid)', () => {
+  it('Kling 4.5 is in the list: up to 45 s, 1080p, always with sound; its draft is 480p and is never a plan model', () => {
+    expect(VIDEO_MODELS['kling-4.5'].seconds.at(-1)).toBe(45);
+    expect(usdPerSecond('kling-4.5', false)).toBe(0.246);
+    expect(usdPerSecond('kling-4.5-draft', false)).toBe(0.066);
+    expect(SHOT_MODEL_IDS).toContain('kling-4.5');
+    expect(SHOT_MODEL_IDS).not.toContain('kling-4.5-draft');
+    const full = VIDEO_MODELS['kling-4.5'].modes.image!.input({ prompt: 'p', image: 'u', seconds: 20, audio: false, aspect: '9:16' });
+    expect(full).toEqual({ prompt: 'p', start_image_url: 'u', duration: 20, resolution: '1080p' });
+    expect(VIDEO_MODELS['kling-4.5-draft'].modes.image!.input({ prompt: 'p', image: 'u', seconds: 20, audio: false, aspect: '9:16' })).toMatchObject({ resolution: '480p' });
+    // A full shot is not read as a draft (and the other way round): Keo Cloud prices each its own way.
+    expect(typeof VIDEO_MODELS['kling-4.5-draft'].modes.image!.read(full)).toBe('string');
+    expect(historyLabel(KLING45_DRAFT_TO_VIDEO)).toBe('AI shot (Kling 4.5, 1080p from its draft)');
+    expect(historyLabel('kling/v4.5-preview/text-to-video')).toBe('AI shot (Kling 4.5) or its 480p draft');
+  });
+
+  it('Auto picks a model for each shot and says why', () => {
+    const base = { prompt: 'she walks along the beach', seconds: 5, audio: false };
+    expect(pickModel({ ...base, mode: 'refs' }).model).toBe('muse-video-2');
+    expect(pickModel({ ...base, mode: 'image', look: 'anime' }).model).toBe('kling-4.5');
+    expect(pickModel({ ...base, mode: 'image', seconds: 20 })).toMatchObject({ model: 'kling-4.5', why: expect.stringContaining('20 seconds in one continuous take') });
+    expect(pickModel({ ...base, mode: 'image', prompt: 'he says "welcome to my kitchen"', audio: true, seconds: 6 }).model).toBe('veo-3.1-fast');
+    expect(pickModel({ ...base, mode: 'text' }).model).toBe('muse-video-2');
+    expect(pickModel({ ...base, mode: 'image' }).model).toBe('kling-3-pro');
+  });
+
+  it('a plan with Auto keeps each shot’s model; an anime plan is written as anime', () => {
+    const answer = JSON.stringify({ title: 'Duel', style: 'x', shots: [{ frame: 'A swordsman on a rooftop at sunset, wind in his coat', motion: 'he draws his sword, the camera orbits', seconds: 12, cast: [] }, { frame: 'Close-up of a cup of tea on a table by the window', motion: 'steam rises, slow push in', seconds: 5, cast: [] }] });
+    const plan = parseShotPlan(answer, { model: 'auto', known: [], audio: false })!;
+    expect(plan.shots.map((x) => x.model)).toEqual(['kling-4.5', 'kling-3-pro']);
+    // 12 s: the nearest length a plan films with Kling 4.5 (5, 8, 10 or 15).
+    expect(plan.shots[0]!.seconds).toBe(10);
+    const anime = parseShotPlan(answer, { model: 'auto', known: [], look: 'anime' })!;
+    expect(anime.shots.map((x) => x.model)).toEqual(['kling-4.5', 'kling-4.5']);
+    expect(shotPlanPrompt({ description: 'a duel on a rooftop', seconds: 20, model: 'auto', look: 'anime', cast: [] })).toMatch(/anime key visual/);
+    expect(shotPlanPrompt({ description: 'a walk in the park', seconds: 20, model: 'auto', cast: [] })).toMatch(/real, candid photo/);
+  });
+
+  it('a draft and its full shot are different clips; the first three models keep their old ids', async () => {
+    const fal = new FalVideo({ key: () => 'fal-test-key', dir: tempDir('keo-vm-'), fetch: fakeFal().fetch, log, sleep: async () => undefined });
+    const r = { prompt: 'p', image: Buffer.from('x'), seconds: 5, audio: true, aspect: '9:16' as const };
+    expect(fal.hashOf({ ...r, model: 'kling-4.5' })).not.toBe(fal.hashOf({ ...r, model: 'kling-4.5-draft' }));
+  });
+
+  it('a Kling 4.5 draft keeps its draft id, and is made 1080p from it (the same clip, nothing new filmed)', async () => {
+    const f = fakeFal(undefined, { draft_id: 'dr_123', draft_expires_at: Date.now() + 14 * 86_400_000 });
+    const fal = new FalVideo({ key: () => 'fal-test-key', dir: tempDir('keo-vm-'), fetch: f.fetch, log, sleep: async () => undefined });
+    const made = await fal.generate({ model: 'kling-4.5-draft', image: Buffer.from('frame'), prompt: 'a swordsman leaps', seconds: 8, audio: true, aspect: '9:16' }, new AbortController().signal);
+    expect(f.submits()[0]!.body).toMatchObject({ resolution: '480p', duration: 8 });
+    expect(fal.draftOf(made.file)).toMatchObject({ draftId: 'dr_123', seconds: 8 });
+    expect(fal.finishCost(fal.draftOf(made.file)!)).toBeCloseTo(8 * 0.246, 2);
+    await fal.finishDraft(made.file, new AbortController().signal);
+    const last = f.submits().at(-1)!;
+    expect(last.url).toBe(`https://queue.fal.run/${KLING45_DRAFT_TO_VIDEO}`);
+    expect(last.body).toEqual({ draft_id: 'dr_123' });
+    // An expired draft is not offered.
+    fs.writeFileSync(`${made.file}.draft.json`, JSON.stringify({ draftId: 'dr_old', seconds: 8, expiresAt: Date.now() - 1000 }));
+    expect(fal.draftOf(made.file)).toBeNull();
+    await expect(fal.finishDraft(made.file, new AbortController().signal)).rejects.toThrow(/keeps drafts 14 days/);
+  });
+
+  it('in Studio: a Kling 4.5 draft lands marked as a draft, is not looked at, and Make it 1080p puts the full shot in its place', async () => {
+    const { makeHarness } = await import('./helpers');
+    const f = fakeFal(undefined, { draft_id: 'dr_456' });
+    const seen: string[] = [];
+    const studioProbe = async (file: string) => (file.endsWith('.mp4') ? { kind: 'video' as const, duration: 8, width: 720, height: 1280, hasAudio: true } : { kind: 'image' as const, duration: 0, width: 720, height: 1280, hasAudio: false });
+    const h = makeHarness({ deps: { aiVideoFetch: f.fetch, studioProbe, imageTools: { fit: (p: Buffer) => p, jpeg: (file: string) => fs.readFileSync(file) } as never, aiClipCheck: async (file) => (seen.push(file), null) } });
+    try {
+      h.services.secrets.set('fal', 'fal-test-key-123');
+      const p = h.services.studio.create('Duel', 'vertical');
+      const pic = path.join(h.dir, 'hero.png');
+      fs.writeFileSync(pic, fs.readFileSync(path.join(__dirname, '..', 'build', 'icon.png')));
+      const asset = (await h.services.studio.importFiles(p.id, [pic])).added[0]!;
+      const d = await h.services.studioAiShot(p.id, { assetId: asset.id, prompt: 'he leaps between rooftops', model: 'kling-4.5-draft', seconds: 8, audio: true, at: 0, look: 'anime' }, new AbortController().signal);
+      expect(seen).toHaveLength(0);
+      const draftAsset = h.services.studio.get(p.id).assets.find((a) => a.id === d.asset)!;
+      expect(draftAsset.aiRecipe).toMatchObject({ model: 'kling-4.5', draft: true, look: 'anime' });
+      expect(String(f.submits()[0]!.body!.prompt)).toMatch(/Animated like a modern anime series/);
+      const full = await h.services.studioFinishDraft(p.id, { clip: d.clip! }, new AbortController().signal);
+      expect(full.costUsd).toBeCloseTo(8 * 0.246, 2);
+      expect(f.submits().at(-1)!.body).toEqual({ draft_id: 'dr_456' });
+      // The draft's clip now plays the 1080p shot (its place and timing kept, as a new take does).
+      const clips = h.services.studio.get(p.id).tracks.flatMap((t) => t.clips);
+      const placed = clips.find((c) => c.id === full.clip)!;
+      const now = h.services.studio.get(p.id).assets.find((a) => placed.type === 'media' && a.id === placed.assetId)!;
+      expect(now.id).not.toBe(draftAsset.id);
+      expect(now.aiRecipe?.draft).toBeUndefined();
+      expect(clips.some((c) => c.type === 'media' && c.assetId === draftAsset.id)).toBe(false);
+    } finally {
+      await h.close();
+    }
+  });
+});
+

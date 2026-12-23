@@ -17,7 +17,15 @@ import { ShowcaseScene } from '../../shared/studioShowcase';
 import { CutawayMoment, CutawayStyle, matchCutaways } from '../../shared/studioCutaways';
 import { CharacterPictureJob } from '../../shared/studioCharacterPictures';
 import { AI_VIDEO_MODELS, estimateCost, modelSeconds, swapCost, type AiVideoModelId, type SwapResolution } from '../studio/aiVideo';
-import { modeFor } from '../../shared/videoModels';
+import { modeFor, pickModel } from '../../shared/videoModels';
+
+/** The model a shot request uses: the one asked for, or Auto's pick (and why). */
+function chooseShotModel(i: { model: string; assetId?: string | undefined; references?: string[] | undefined; prompt: string; seconds: number; audio: boolean; look?: 'real' | 'anime' | undefined }): { model: AiVideoModelId; why: string | null } {
+  if (i.model !== 'auto') return { model: i.model as AiVideoModelId, why: null };
+  const mode = (i.references?.length ?? 0) > 1 ? 'refs' : i.assetId || i.references?.length ? 'image' : 'text';
+  const p = pickModel({ mode, prompt: i.prompt, seconds: i.seconds, audio: i.audio, ...(i.look ? { look: i.look } : {}) });
+  return { model: p.model, why: p.why };
+}
 import { Storyboard } from '../../shared/studioFaceless';
 import { captionLines } from '../studio/captions';
 import { SFX, type SfxKind } from '../studio/sfx';
@@ -76,9 +84,9 @@ export interface StudioToolDeps {
   ask: (a: StudioAsk) => void;
   /** Edit DNA: reference videos measured into reusable editing blueprints. */
   editDna?: EditDnaService;
-  aiShot: (projectId: string, o: { assetId?: string; references?: string[]; prompt: string; model: AiVideoModelId; seconds: number; audio: boolean; at: number }, signal: AbortSignal) => Promise<{ clip: string | null; asset: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }>;
+  aiShot: (projectId: string, o: { assetId?: string; references?: string[]; prompt: string; model: AiVideoModelId; seconds: number; audio: boolean; at: number; look?: 'real' | 'anime' }, signal: AbortSignal) => Promise<{ clip: string | null; asset: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }>;
   /** One shot made again (a new take) or made longer (from its last frame). */
-  shotAgain?: (projectId: string, o: { clip: string; mode: 'redo' | 'extend'; prompt?: string; model?: AiVideoModelId; seconds?: number }, signal: AbortSignal) => Promise<{ clip: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }>;
+  shotAgain?: (projectId: string, o: { clip: string; mode: 'redo' | 'extend' | 'finish'; prompt?: string; model?: AiVideoModelId; seconds?: number }, signal: AbortSignal) => Promise<{ clip: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }>;
   characterPictures?: (projectId: string, o: { character: string; pictures: CharacterPictureJob[]; quality?: 'real' | 'draft'; again?: boolean }, signal: AbortSignal) => Promise<{ made: Array<{ from: string; assetId: string; file: string; cached: boolean; clip: string | null }>; failed: Array<{ from: string; error: string }>; costUsd: number; folder: string }>;
   swapCharacter: (projectId: string, o: { clip: string; character?: string; picture?: string; resolution: SwapResolution; smooth?: boolean; mode?: 'stable' | 'quick' }, signal: AbortSignal) => Promise<{ clip: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }>;
   /** A talking character (lip-synced): its plan and price, and making it. */
@@ -1526,7 +1534,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     version: '1.0.0',
     title: 'Make an AI shot',
     description:
-      'Make a short video clip with an AI video model (fal.ai, paid per second), placed on the AI shots track at the given time: from a picture of the project (assetId: its first frame), from reference pictures (references: 2–20 pictures of the people, products or places that must look the same; models seedance-2.6-flash and muse-video-2), or from words alone (neither: models seedance-2.6-flash and muse-video-2). Use it for footage the user does not have: a character or product moving, a scene for a faceless video. Keo looks at every clip it gets: a clip with warped faces, melting objects or the wrong scene is set aside and made again once (that try costs the same again), and the user is told if the second one fails too. Models: ' +
+      'Make a short video clip with an AI video model (fal.ai, paid per second), placed on the AI shots track at the given time: from a picture of the project (assetId: its first frame), from reference pictures (references: 2–20 pictures of the people, products or places that must look the same; models seedance-2.6-flash and muse-video-2), or from words alone (neither: models seedance-2.6-flash and muse-video-2). Use it for footage the user does not have: a character or product moving, a scene for a faceless video. Keo looks at every clip it gets: a clip with warped faces, melting objects or the wrong scene is set aside and made again once (that try costs the same again), and the user is told if the second one fails too. model auto (the default) picks the best model for the shot and says why; name a model only when the user asks for one. look anime: anime motion (and Kling 4.5 with auto). kling-4.5-draft is Kling 4.5 at 480p for about a quarter of the price: the real motion; if the user likes it, studio__shot_again with mode finish makes that same clip 1080p. Models: ' +
       Object.entries(AI_VIDEO_MODELS)
         .map(([k, m]) => `${k} (${m.label}: ${m.good}; ${m.seconds[0]}–${m.seconds.at(-1)} s; about $${m.perSecond.silent}/s${'alwaysSound' in m ? ', always with sound' : 'silentOnly' in m ? ', no sound' : `, $${m.perSecond.audio}/s with sound`}${'refsPerSecond' in m ? `, $${m.refsPerSecond.silent}/s from reference pictures` : ''}; makes from ${Object.keys(m.modes).join(', ')})`)
         .join('; ') +
@@ -1537,8 +1545,9 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
         assetId: z.string().regex(/^as_[A-Za-z0-9]{4,24}$/).optional().describe('The picture that is the first frame (leave out for words alone or reference pictures)'),
         references: z.array(z.string().regex(/^as_[A-Za-z0-9]{4,24}$/)).min(1).max(20).optional().describe('Pictures of the project (people, products, places) the clip must keep looking the same'),
         prompt: z.string().trim().min(3).max(1500),
-        model: z.enum(Object.keys(AI_VIDEO_MODELS) as [AiVideoModelId, ...AiVideoModelId[]]).default('kling-3-pro'),
-        seconds: z.number().min(3).max(15).default(5),
+        model: z.enum(['auto', ...(Object.keys(AI_VIDEO_MODELS) as AiVideoModelId[])] as [string, ...string[]]).default('auto').describe('auto: the best model for this shot'),
+        look: z.enum(['real', 'anime']).default('real'),
+        seconds: z.number().min(3).max(45).default(5).describe('up to 45 s with Kling 4.5, 15 s with the others'),
         audio: z.boolean().default(false),
         at: z.number().min(0).default(0),
       })
@@ -1557,29 +1566,32 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     unavailableReason: () => d.aiShotBlocked(),
     autonomy: () => ({ tier: 'important', reason: 'it costs money and sends a picture to fal.ai' }),
     precheck: (i) => {
-      const mode = modeFor(i.model, { ...(i.assetId ? { image: i.assetId } : {}), ...(i.references?.length ? { images: i.references } : {}) });
-      return mode ? null : `${AI_VIDEO_MODELS[i.model].label} needs a picture (assetId): for words alone or reference pictures use seedance-2.6-flash or muse-video-2.`;
+      const { model } = chooseShotModel(i);
+      const mode = modeFor(model, { ...(i.assetId ? { image: i.assetId } : {}), ...(i.references?.length ? { images: i.references } : {}) });
+      return mode ? null : `${AI_VIDEO_MODELS[model].label} needs a picture (assetId): for words alone or reference pictures use auto, seedance-2.6-flash, muse-video-2 or kling-4.5.`;
     },
     preview: (i) => {
-      const m = AI_VIDEO_MODELS[i.model];
+      const { model, why } = chooseShotModel(i);
+      const m = AI_VIDEO_MODELS[model];
       const via = d.aiVia?.() ?? 'own';
-      const mode = modeFor(i.model, { ...(i.assetId ? { image: i.assetId } : {}), ...(i.references?.length ? { images: i.references } : {}) }) ?? 'image';
-      const cost = studioPrice(estimateCost(i.model, i.seconds, i.audio && !('silentOnly' in m), mode), via);
+      const mode = modeFor(model, { ...(i.assetId ? { image: i.assetId } : {}), ...(i.references?.length ? { images: i.references } : {}) }) ?? 'image';
+      const cost = studioPrice(estimateCost(model, i.seconds, i.audio && !('silentOnly' in m), mode), via);
       const from = mode === 'text' ? 'from your words alone' : mode === 'refs' ? `from ${i.references!.length} reference pictures` : 'from your picture';
       return {
-        summary: `Make a ${modelSeconds(i.model, i.seconds)}-second AI clip with ${m.label}, ${from} (about ${cost})`,
+        summary: `Make a ${modelSeconds(model, i.seconds)}-second ${i.look === 'anime' ? 'anime ' : ''}AI clip with ${m.label}, ${from} (about ${cost})${why ? `: Auto chose it because ${why}` : ''}`,
         target: null,
         consequences: [`Costs about ${cost}${via === 'keo' ? ' (Studio credits)' : ' from your fal.ai account'} (nothing if the same clip was made before). If the clip comes back broken, Keo makes it once more for the same price again.`, 'Adds the clip on the AI shots track (can be undone).'],
         dataExport: mode === 'text' ? 'The description is sent to fal.ai, which runs the AI video model.' : 'The pictures and the description are sent to fal.ai, which runs the AI video model.',
       };
     },
-    auditView: (i) => ({ model: i.model, seconds: i.seconds, audio: i.audio }),
+    auditView: (i) => ({ model: chooseShotModel(i).model, auto: i.model === 'auto', seconds: i.seconds, audio: i.audio, look: i.look }),
     async execute(i, ctx) {
       const blocked = d.aiShotBlocked();
       if (blocked) throw fail('ai_video_unavailable', blocked);
       const p = run(() => s.resolve(i.projectId));
-      const silent = 'silentOnly' in AI_VIDEO_MODELS[i.model];
-      const r = await d.aiShot(p.id, { ...(i.assetId ? { assetId: i.assetId } : {}), ...(i.references?.length ? { references: i.references } : {}), prompt: i.prompt, model: i.model, seconds: i.seconds, audio: i.audio && !silent, at: i.at }, ctx.signal).catch((e: unknown) => {
+      const { model } = chooseShotModel(i);
+      const silent = 'silentOnly' in AI_VIDEO_MODELS[model];
+      const r = await d.aiShot(p.id, { ...(i.assetId ? { assetId: i.assetId } : {}), ...(i.references?.length ? { references: i.references } : {}), prompt: i.prompt, model, seconds: i.seconds, audio: i.audio && !silent, at: i.at, ...(i.look === 'anime' ? { look: 'anime' as const } : {}) }, ctx.signal).catch((e: unknown) => {
         throw e instanceof StudioError ? fail('studio', e.message) : e;
       });
       // Still being made at fal.ai: it arrives on the timeline by itself (Keo checks every minute).
@@ -1880,15 +1892,15 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     version: '1.0.0',
     title: 'Redo or extend one AI shot',
     description:
-      'Fix one shot without making the whole video again. mode redo: a new take of an AI shot (same start picture and length; new words in prompt, or another model, when the last take was wrong); it goes in the old clip’s place (timing and effects kept; the old take stays in the media). mode extend: the shot made longer from its own last frame (seconds: how much longer; prompt: what happens next, needed for clips not made by Keo’s AI); it goes right after it and what follows on the picture tracks moves along. Paid like an AI shot (Keo Cloud’s Studio credits or the user’s fal.ai key; Kling about $0.11 a second). Say the price first. If it is still being made it arrives by itself: do not ask again.',
+      'Fix one shot without making the whole video again. mode finish: a Kling 4.5 draft (480p) made the full 1080p shot, the very same clip and motion, in the draft’s place (about $0.25 a second). mode redo: a new take of an AI shot (same start picture and length; new words in prompt, or another model, when the last take was wrong); it goes in the old clip’s place (timing and effects kept; the old take stays in the media). mode extend: the shot made longer from its own last frame (seconds: how much longer; prompt: what happens next, needed for clips not made by Keo’s AI); it goes right after it and what follows on the picture tracks moves along. Paid like an AI shot (Keo Cloud’s Studio credits or the user’s fal.ai key; Kling about $0.11 a second). Say the price first. If it is still being made it arrives by itself: do not ask again.',
     input: z
       .object({
         projectId: ProjectId.optional(),
         clip: z.string().regex(/^cl_[A-Za-z0-9]{4,24}$/),
-        mode: z.enum(['redo', 'extend']),
+        mode: z.enum(['redo', 'extend', 'finish']),
         prompt: z.string().trim().min(3).max(2000).optional(),
         model: z.enum(Object.keys(AI_VIDEO_MODELS) as [AiVideoModelId, ...AiVideoModelId[]]).optional(),
-        seconds: z.number().min(3).max(10).default(5).describe('extend: how many seconds longer'),
+        seconds: z.number().min(3).max(45).default(5).describe('extend: how many seconds longer'),
       })
       .strict(),
     output: State.partial().extend({ clip: z.string().nullable(), seconds: z.number(), cached: z.boolean(), costUsd: z.number(), pending: z.boolean(), note: z.string().nullable() }),
@@ -1913,16 +1925,17 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
         const a = c && c.type === 'media' ? p.assets.find((x) => x.id === c.assetId) : undefined;
         if (a?.aiRecipe) {
           if (!i.model && a.aiRecipe.model in AI_VIDEO_MODELS) model = a.aiRecipe.model as AiVideoModelId;
-          if (i.mode === 'redo') seconds = a.aiRecipe.seconds;
+          if (i.mode !== 'extend') seconds = a.aiRecipe.seconds;
+          if (i.mode === 'finish') model = 'kling-4.5';
         }
       } catch {
         /* the price from what was asked */
       }
       const cost = studioPrice(estimateCost(model, seconds, false), via);
       return {
-        summary: i.mode === 'redo' ? `Make a new take of this shot (about ${cost})` : `Make this shot ${modelSeconds(model, seconds)} s longer (about ${cost})`,
+        summary: i.mode === 'finish' ? `Make this draft the full 1080p shot, the same motion (about ${cost})` : i.mode === 'redo' ? `Make a new take of this shot (about ${cost})` : `Make this shot ${modelSeconds(model, seconds)} s longer (about ${cost})`,
         target: null,
-        consequences: [`Costs about ${cost}${via === 'keo' ? ' (Studio credits)' : ' from your fal.ai account'}.`, i.mode === 'redo' ? 'The new take goes in the old clip’s place (can be undone).' : 'The extension goes right after the shot; what follows moves along (can be undone).'],
+        consequences: [`Costs about ${cost}${via === 'keo' ? ' (Studio credits)' : ' from your fal.ai account'}.`, i.mode === 'finish' ? 'The 1080p shot goes in the draft’s place (can be undone).' : i.mode === 'redo' ? 'The new take goes in the old clip’s place (can be undone).' : 'The extension goes right after the shot; what follows moves along (can be undone).'],
         dataExport: 'The shot’s picture and its description are sent to fal.ai, which runs the AI video model.',
       };
     },

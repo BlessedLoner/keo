@@ -149,6 +149,10 @@ export const Asset = z
         aspect: z.enum(['9:16', '16:9', '1:1']),
         /** Which take this is (0: the first). */
         take: z.number().int().min(0).max(999).default(0),
+        /** A draft (Kling 4.5's 480p): it can be made the full shot with the same motion. */
+        draft: z.boolean().optional(),
+        /** Anime motion wording was added (redo and extend keep it). */
+        look: z.enum(['real', 'anime']).optional(),
       })
       .strict()
       .optional(),
@@ -166,6 +170,8 @@ export const Asset = z
         aspect: z.enum(['9:16', '16:9', '1:1']),
         cast: z.array(z.string().max(40)).max(3).default([]),
         realism: z.enum(['real', 'draft']).default('real'),
+        /** Real footage or anime (its motion wording follows it). */
+        look: z.enum(['real', 'anime']).optional(),
         /** The shot's place in the video (0: the first). */
         index: z.number().int().min(0).max(99),
         take: z.number().int().min(0).max(999).default(0),

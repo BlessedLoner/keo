@@ -53,6 +53,12 @@ export interface VideoModel {
   history: string;
   /** Keo Cloud's price in US dollars, when it is not seconds × the price a second. */
   cloudUsd?: (r: VideoRequest) => number;
+  /** A cheap rough draft, not a finished shot (never picked for a plan or by Auto). */
+  draft?: true;
+  /** Its draft can be turned into the full shot with the same motion (Kling 4.5's draft). */
+  finishes?: string;
+  /** A preview model (fal.ai may still change it). */
+  preview?: true;
 }
 
 const text = (v: unknown, max = 2500) => String(v ?? '').slice(0, max);
@@ -69,6 +75,41 @@ const KLING_SECONDS = [3, 4, 5, 6, 7, 8, 9, 10];
 const VEO_SECONDS = [4, 6, 8];
 const DRAFT_LENGTHS = [3, 4, 5, 6, 8, 10];
 const LONG = [4, 5, 6, 8, 10, 12, 15];
+/** Kling 4.5 makes one continuous take of 3 to 45 seconds. */
+const KLING45_SECONDS = [3, 4, 5, 6, 8, 10, 12, 15, 20, 30, 45];
+/** Kling 4.5's 480p draft becomes the 1080p shot with the same motion (within 14 days). */
+export const KLING45_DRAFT_TO_VIDEO = 'kling/v4.5-preview/draft-to-video';
+
+/** Kling 4.5 (fal.ai, read 2026-12-23, preview): from words or a picture (and an end picture), always with sound. */
+function kling45(resolution: '1080p' | '480p'): VideoModel['modes'] {
+  const read = (i: Record<string, unknown>) => {
+    const seconds = Number(i.duration);
+    if (!inList(seconds, KLING45_SECONDS)) return `The clip length must be ${lengths(KLING45_SECONDS)}.`;
+    if ((i.resolution ?? '1080p') !== resolution) return resolution === '480p' ? 'A Kling 4.5 draft is 480p.' : 'A full Kling 4.5 shot is 1080p.';
+    return seconds;
+  };
+  return {
+    image: {
+      endpoint: 'kling/v4.5-preview/image-to-video',
+      input: (o) => ({ prompt: o.prompt, start_image_url: o.image, duration: o.seconds, resolution }),
+      read: (i) => {
+        const seconds = read(i);
+        if (typeof seconds === 'string') return seconds;
+        return { prompt: text(i.prompt), image: i.start_image_url as string, seconds, audio: true, aspect: '9:16' };
+      },
+    },
+    text: {
+      endpoint: 'kling/v4.5-preview/text-to-video',
+      input: (o) => ({ prompt: o.prompt, duration: o.seconds, resolution, aspect_ratio: o.aspect }),
+      read: (i) => {
+        const seconds = read(i);
+        if (typeof seconds === 'string') return seconds;
+        if (!text(i.prompt).trim()) return 'Describe the shot.';
+        return { prompt: text(i.prompt), seconds, audio: true, aspect: aspectOf(i.aspect_ratio) };
+      },
+    },
+  };
+}
 
 /** Seedance 2.6 Flash: fal.ai bills tokens ((width × height × seconds × 24) / 1024): at 720p, about this a second. */
 const SEEDANCE_720P = (1280 * 720 * 24) / 1024 / 1000;
@@ -124,6 +165,7 @@ export const VIDEO_MODELS = {
     seconds: DRAFT_LENGTHS,
     perSecond: { silent: 0.021, audio: 0.021 },
     silentOnly: true,
+    draft: true,
     history: 'Rough draft (LTX)',
     cloudUsd: (r) => (draftFrames(r.seconds) / 24) * DRAFT_USD_PER_SECOND,
     modes: {
@@ -138,6 +180,32 @@ export const VIDEO_MODELS = {
         },
       },
     },
+  },
+  // Kling 4.5 (preview on fal.ai since 2026-12-14): one take of up to 45 s at 1080p, with sound;
+  // $0.246 a second. Best for long, continuous shots and anime. No reference pictures yet.
+  'kling-4.5': {
+    label: 'Kling 4.5 (preview)',
+    good: 'long continuous shots up to 45 s and anime, 1080p with sound',
+    seconds: KLING45_SECONDS,
+    perSecond: { silent: 0.246, audio: 0.246 },
+    alwaysSound: true,
+    preview: true,
+    history: 'AI shot (Kling 4.5)',
+    modes: kling45('1080p'),
+  },
+  // Kling 4.5's own draft: 480p at $0.066 a second; a draft the user likes becomes the 1080p shot
+  // with exactly the same motion (paid at the 1080p price then).
+  'kling-4.5-draft': {
+    label: 'Kling 4.5 draft (480p)',
+    good: 'see the real motion cheaply, then make that same clip 1080p',
+    seconds: KLING45_SECONDS,
+    perSecond: { silent: 0.066, audio: 0.066 },
+    alwaysSound: true,
+    preview: true,
+    draft: true,
+    finishes: 'kling-4.5',
+    history: 'Draft (Kling 4.5, 480p)',
+    modes: kling45('480p'),
   },
   // ByteDance Seedance 2.6 Flash (fal.ai, read 2026-12-22): words, a picture or up to 10 reference
   // pictures, 720p with sound. Priced by tokens; from reference pictures only it costs less.
@@ -230,8 +298,12 @@ export const VIDEO_MODELS = {
 
 export type VideoModelId = keyof typeof VIDEO_MODELS;
 export const VIDEO_MODEL_IDS = Object.keys(VIDEO_MODELS) as [VideoModelId, ...VideoModelId[]];
-/** The models for a finished shot (not the rough draft). */
-export const SHOT_MODEL_IDS = VIDEO_MODEL_IDS.filter((id) => id !== 'ltx-draft') as [Exclude<VideoModelId, 'ltx-draft'>, ...Array<Exclude<VideoModelId, 'ltx-draft'>>];
+export type DraftModelId = 'ltx-draft' | 'kling-4.5-draft';
+export type ShotModelId = Exclude<VideoModelId, DraftModelId>;
+/** The models for a finished shot (not the drafts). */
+export const SHOT_MODEL_IDS = VIDEO_MODEL_IDS.filter((id) => !('draft' in VIDEO_MODELS[id])) as [ShotModelId, ...ShotModelId[]];
+/** The models clips were made with before Keo knew more than three: their ids stay as they were. */
+export const FIRST_MODELS: readonly VideoModelId[] = ['kling-3-pro', 'veo-3.1-fast', 'ltx-draft'];
 
 export const videoModel = (id: VideoModelId): VideoModel => VIDEO_MODELS[id];
 
@@ -265,6 +337,29 @@ export function byEndpoint(endpoint: string): { id: VideoModelId; mode: VideoMod
 
 /** What the user's history calls a clip from this endpoint (null: not a video model). */
 export function historyLabel(endpoint: string): string | null {
+  if (endpoint === KLING45_DRAFT_TO_VIDEO) return 'AI shot (Kling 4.5, 1080p from its draft)';
   const m = byEndpoint(endpoint);
-  return m ? videoModel(m.id).history : null;
+  if (!m) return null;
+  // A full shot and its draft at one address: both named (the address alone cannot tell them apart).
+  const shared = VIDEO_MODEL_IDS.filter((id) => id !== m.id && Object.values(videoModel(id).modes).some((s) => s.endpoint === endpoint));
+  return shared.length ? `${videoModel(m.id).history} or its 480p draft` : videoModel(m.id).history;
 }
+
+/** The look of a shot: real footage, or anime. */
+export type VideoLook = 'real' | 'anime';
+
+/**
+ * Auto: the best model for one shot, and why (said to the user before anything is paid).
+ * Reference pictures → Muse (keeps them the same, cheapest); anime or a long take → Kling 4.5;
+ * people talking with sound → Veo; words alone → Muse; otherwise Kling 3 Pro (the most lifelike faces).
+ */
+export function pickModel(o: { mode: VideoMode; prompt: string; seconds: number; audio: boolean; look?: VideoLook }): { model: ShotModelId; why: string } {
+  const talk = /\b(says?|said|talks?|talking|speaks?|speaking|dialogue|conversation|interview|sings?|singing)\b|["“].{3,}["”]/i.test(o.prompt);
+  if (o.mode === 'refs') return { model: 'muse-video-2', why: 'it keeps the people and products of your pictures the same, for the lowest price' };
+  if (o.look === 'anime') return { model: 'kling-4.5', why: 'it makes the best anime motion, in 1080p with sound' };
+  if (o.seconds > 10) return { model: 'kling-4.5', why: `it films ${o.seconds} seconds in one continuous take, with no cuts` };
+  if (talk && o.audio) return o.seconds <= 8 && o.mode === 'image' ? { model: 'veo-3.1-fast', why: 'it makes natural speech and sound' } : { model: 'kling-4.5', why: 'it makes speech and sound in one take' };
+  if (o.mode === 'text') return { model: 'muse-video-2', why: 'it films from words alone with sound, for the lowest price' };
+  return { model: 'kling-3-pro', why: 'it makes the most lifelike people and faces' };
+}
+

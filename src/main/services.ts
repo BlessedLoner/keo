@@ -156,7 +156,7 @@ import { LiveMode, type HandResult, type LiveRunResult } from './voice/liveMode'
 import { LiveReflexes } from './voice/liveReflexes';
 import type { LiveCommand } from './voice/liveCommands';
 import { screenMap } from './desktop/fastHands';
-import { aiVideoCost, DRAFT_SECONDS, draftCost, filmCost, parseShotPlan, SHOT_MODELS, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlan, type ShotModelId } from '../shared/studioAiVideo';
+import { AiVideoPlan, aiVideoCost, DRAFT_SECONDS, draftCost, filmCost, parseShotPlan, SHOT_MODELS, shotModel, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlanIn, type PlanModel, type ShotModelId } from '../shared/studioAiVideo';
 
 export interface ServiceDeps {
   /** Where Keo's installed packages are (the builder's libraries); default: ./node_modules. */
@@ -319,6 +319,14 @@ const REAL_PHOTO =
 /** Added to every AI shot's motion: natural, real-camera movement. */
 const REAL_MOTION =
   'Filmed like real footage: natural speed (not slow motion), a handheld camera with very subtle sway, natural blinking and breathing, real weight and physics, the face and clothes stay exactly the same, no morphing, no cuts.';
+/** Added to every anime frame: a modern anime series' look, not a photo. */
+const ANIME_FRAME =
+  'Modern anime key visual, as a frame from a high-budget anime series: clean confident line art, cel shading with soft gradients, expressive eyes, detailed painted background with depth, cinematic light (rim light, glow), rich colours. Not a photo, not 3D, not western cartoon; no text, no watermark.';
+/** Added to every anime shot's motion: anime animation, the characters kept on model. */
+const ANIME_MOTION =
+  'Animated like a modern anime series: expressive, energetic motion with clear poses, hair and clothes moving in the wind, dynamic camera, the characters stay exactly on model (same face, hair, eyes and outfit), clean line art in every frame, no morphing, no cuts.';
+/** The motion wording for a look. */
+const motionFor = (look?: 'real' | 'anime') => (look === 'anime' ? ANIME_MOTION : REAL_MOTION);
 
 /** The user asks for Keo's strongest model in their own words ("use Keo Best", "with the best model"). */
 export function wantsBestModel(text: string): boolean {
@@ -1338,7 +1346,7 @@ export class Services {
         talkPlan: (projectId, o) => this.studioTalkPlan(projectId, o),
         talk: (projectId, o, signal) => this.studioTalkingCharacter(projectId, o, signal),
         aiMusic: (projectId, o, signal) => this.studioAiMusic(projectId, o, signal),
-        shotAgain: (projectId, o, signal) => (o.mode === 'redo' ? this.studioRedoShot(projectId, { clip: o.clip, ...(o.prompt ? { prompt: o.prompt } : {}), ...(o.model ? { model: o.model } : {}) }, signal) : this.studioExtendShot(projectId, { clip: o.clip, seconds: o.seconds ?? 5, ...(o.prompt ? { prompt: o.prompt } : {}), ...(o.model ? { model: o.model } : {}) }, signal)),
+        shotAgain: (projectId, o, signal) => (o.mode === 'finish' ? this.studioFinishDraft(projectId, { clip: o.clip }, signal) : o.mode === 'redo' ? this.studioRedoShot(projectId, { clip: o.clip, ...(o.prompt ? { prompt: o.prompt } : {}), ...(o.model ? { model: o.model } : {}) }, signal) : this.studioExtendShot(projectId, { clip: o.clip, seconds: o.seconds ?? 5, ...(o.prompt ? { prompt: o.prompt } : {}), ...(o.model ? { model: o.model } : {}) }, signal)),
         aiSound: (projectId, o, signal) => this.studioAiSound(projectId, o, signal),
         aiVia: () => (this.secrets.has('fal') ? 'own' : this.account.signedIn() ? 'keo' : null),
         aiShotBlocked: () => (this.studioAiReady() ? null : 'Keo Studio’s AI needs the user’s Keo account: they sign in (Settings → Providers → Keo account) and it is paid with Studio credits. (Or their own fal.ai key under Settings → Advanced.)'),
@@ -2802,10 +2810,13 @@ export class Services {
    */
   async studioAiShot(
     id: string,
-    o: { assetId?: string; references?: string[]; prompt: string; model: AiVideoModelId; seconds: number; audio: boolean; at: number },
+    o: { assetId?: string; references?: string[]; prompt: string; model: AiVideoModelId; seconds: number; audio: boolean; at: number; look?: 'real' | 'anime' },
     signal: AbortSignal,
   ): Promise<{ clip: string | null; asset: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }> {
     const p = this.studio.get(id);
+    // Anime: anime motion wording (kept by redo and extend).
+    const words = o.look === 'anime' ? `${o.prompt} ${ANIME_MOTION}`.slice(0, 2400) : o.prompt;
+    const isDraft = 'draft' in AI_VIDEO_MODELS[o.model];
     const picture = (assetId: string) => {
       const a = p.assets.find((x) => x.id === assetId);
       if (!a || a.kind !== 'image') throw new StudioError('Choose pictures of this project (not videos or sounds).');
@@ -2820,15 +2831,19 @@ export class Services {
     const about = `AI clip (${AI_VIDEO_MODELS[o.model].label}) ${from}: ${o.prompt}`;
     // A first frame and reference pictures together: the first frame leads the references.
     const references = refs.length ? [...(first ? [first.jpeg] : []), ...refs.map((r) => r.jpeg)] : undefined;
-    const request = { model: o.model, ...(first && !references ? { image: first.jpeg } : {}), ...(references ? { references } : {}), prompt: o.prompt, seconds: o.seconds, audio: o.audio, aspect };
+    const request = { model: o.model, ...(first && !references ? { image: first.jpeg } : {}), ...(references ? { references } : {}), prompt: words, seconds: o.seconds, audio: o.audio, aspect };
     const mode = requestMode(request);
-    const recipe = { model: o.model, prompt: o.prompt, frame: first?.a.path ?? refs[0]?.a.path ?? 'words', ...(references ? { references: [...(first ? [first.a.path] : []), ...refs.map((r) => r.a.path)] } : {}), seconds: modelSeconds(o.model, o.seconds), audio: o.audio, aspect, take: 0 };
+    // A Kling 4.5 draft keeps the full shot's recipe (a new take films the real thing) and is marked a draft (it can be finished in 1080p).
+    const finishes = (AI_VIDEO_MODELS[o.model] as { finishes?: string }).finishes;
+    const recipe = { model: finishes ?? o.model, ...(finishes ? { draft: true } : {}), ...(o.look === 'anime' ? { look: 'anime' as const } : {}), prompt: words, frame: first?.a.path ?? refs[0]?.a.path ?? 'words', ...(references ? { references: [...(first ? [first.a.path] : []), ...refs.map((r) => r.a.path)] } : {}), seconds: modelSeconds(o.model, o.seconds), audio: o.audio, aspect, take: 0 };
     const price = estimateCost(o.model, o.seconds, o.audio, mode);
     // The same request fal.ai is still making from an earlier try: picked up, not paid again.
     const resumed = this.aiVideo.pending().some((j) => j.hash === this.aiVideo.hashOf(request));
     if (!resumed && !fs.existsSync(this.aiVideo.cacheFile(request))) this.falBudget(price);
     try {
-      const made = await this.checkedShot(request, signal, { context: { projectId: id, at: o.at, about, recipe, finish: true } }, price);
+      // Drafts are for the user to judge: only finished shots are looked at.
+      const ctx = { context: { projectId: id, at: o.at, about, recipe, finish: true } };
+      const made = isDraft ? { ...(await this.aiVideo.generate(request, signal, ctx)), costUsd: price, retried: false } : await this.checkedShot(request, signal, ctx, price);
       const costUsd = made.cached || resumed ? 0 : made.costUsd;
       if (!made.cached && !resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: o.model, seconds: made.seconds, costUsd } });
       const r = await this.studio.addAiClip(id, made.file, { at: o.at, seconds: made.seconds, about, recipe: this.tookRecipe(recipe, made), finish: true });
@@ -3385,10 +3400,13 @@ export class Services {
     const references = r.references?.length ? r.references.map(read) : undefined;
     const jpeg = !references && r.frame !== 'words' ? read(r.frame) : undefined;
     const model = (o.model ?? (r.model in AI_VIDEO_MODELS ? r.model : 'kling-3-pro')) as AiVideoModelId;
-    const prompt = o.prompt?.trim() ? (r.prompt.includes(REAL_MOTION) ? `${o.prompt.trim()} ${REAL_MOTION}` : o.prompt.trim()).slice(0, 2400) : r.prompt;
+    const motion = r.look === 'anime' ? ANIME_MOTION : REAL_MOTION;
+    const prompt = o.prompt?.trim() ? (r.prompt.includes(motion) ? `${o.prompt.trim()} ${motion}` : o.prompt.trim()).slice(0, 2400) : r.prompt;
     const take = r.take + 1;
     const request = { model, ...(jpeg ? { image: jpeg } : {}), ...(references ? { references } : {}), prompt, seconds: r.seconds, audio: r.audio, aspect: r.aspect, take };
-    const recipe = { ...r, model, prompt, seconds: modelSeconds(model, r.seconds), take };
+    // A new take is a full shot (a draft's new take is not a draft).
+    const { draft: _wasDraft, ...rest } = r;
+    const recipe = { ...rest, model, prompt, seconds: modelSeconds(model, r.seconds), take };
     const muted = c.type === 'media' && c.volume === 0;
     const about = `AI shot, take ${take + 1} (${AI_VIDEO_MODELS[model].label}): ${(o.prompt?.trim() || r.prompt).slice(0, 200)}`;
     return this.runShotAgain(id, request, { at: c.start, about, trackName: found.track.name, muted, recipe, replace: c.id }, signal);
@@ -3421,7 +3439,8 @@ export class Services {
     const model = (o.model ?? (r && r.model in AI_VIDEO_MODELS ? r.model : 'kling-3-pro')) as AiVideoModelId;
     const seconds = modelSeconds(model, o.seconds);
     const words = o.prompt?.trim() || `The same shot carries on smoothly from this moment: the same motion, camera and mood continue. ${r!.prompt}`;
-    const prompt = (r?.prompt.includes(REAL_MOTION) && !words.includes(REAL_MOTION) ? `${words} ${REAL_MOTION}` : words).slice(0, 2400);
+    const motion = r?.look === 'anime' ? ANIME_MOTION : REAL_MOTION;
+    const prompt = (r?.prompt.includes(motion) && !words.includes(motion) ? `${words} ${motion}` : words).slice(0, 2400);
     const aspect = r?.aspect ?? (p.width > p.height * 1.15 ? '16:9' : p.height > p.width * 1.15 ? '9:16' : '1:1');
     const audio = r?.audio ?? false;
     const request = { model, image: jpeg, prompt, seconds, audio, aspect } as const;
@@ -3433,9 +3452,42 @@ export class Services {
       .filter((x) => x.id !== c.id && x.start >= end - 0.01)
       .sort((x, y) => y.start - x.start);
     if (later.length) this.studio.edit(id, later.map((x) => ({ op: 'move' as const, clip: x.id, start: Math.round((x.start + seconds) * 1000) / 1000 })));
-    const recipe = { model, prompt, frame, seconds, audio, aspect, take: 0 };
+    const recipe = { model, prompt, frame, seconds, audio, aspect, take: 0, ...(r?.look ? { look: r.look } : {}) };
     const about = `AI extension (${AI_VIDEO_MODELS[model].label}) of ${a.name}: ${words.slice(0, 200)}`;
     return this.runShotAgain(id, request, { at: end, about, trackName: found.track.name, muted: c.volume === 0 || !audio, recipe }, signal);
+  }
+
+  /**
+   * A Kling 4.5 draft on the timeline made the full 1080p shot: the very same clip (motion and
+   * sound), in the draft's place. Paid at the full shot's price; nothing new is filmed.
+   */
+  async studioFinishDraft(id: string, o: { clip: string }, signal: AbortSignal): Promise<{ clip: string | null; seconds: number; cached: boolean; costUsd: number; pending: boolean }> {
+    if (!this.studioAiReady()) throw new StudioError('AI shots need your Keo account: sign in (Settings → Providers → Keo account).');
+    const p = this.studio.get(id);
+    const found = findStudioClip(p, o.clip);
+    const c = found?.clip;
+    const a = c && c.type === 'media' ? p.assets.find((x) => x.id === c.assetId) : undefined;
+    if (!c || c.type !== 'media' || !a?.aiRecipe?.draft) throw new StudioError('That clip is not a Kling 4.5 draft: use New take to film it again.');
+    const note = this.aiVideo.draftOf(a.path);
+    if (!note) throw new StudioError('That draft can no longer be made the full shot (fal.ai keeps drafts 14 days): use New take to film it again.');
+    const cost = this.aiVideo.finishCost(note);
+    const resumed = this.aiVideo.pending().some((j) => j.context?.replace === c.id && j.model === 'kling-4.5');
+    if (!resumed) await this.aiAfford(cost, 'Making the full shot');
+    const { draft: _d, ...recipe } = a.aiRecipe;
+    const place = { at: c.start, about: `AI shot (Kling 4.5, 1080p, from its draft): ${recipe.prompt.slice(0, 200)}`, trackName: found.track.name, muted: c.volume === 0, recipe: { ...recipe, model: 'kling-4.5' }, replace: c.id };
+    try {
+      const made = await this.aiVideo.finishDraft(a.path, signal, { context: { projectId: id, ...place } });
+      if (!made.cached && !resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: 'kling-4.5', seconds: made.seconds, costUsd: cost, fromDraft: true } });
+      const r = await this.studio.addAiClip(id, made.file, { ...place, seconds: made.seconds });
+      return { clip: r.clip, seconds: made.seconds, cached: made.cached, costUsd: made.cached || resumed ? 0 : cost, pending: false };
+    } catch (e) {
+      if (e instanceof AiVideoPending) {
+        if (!resumed) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: 'kling-4.5', seconds: note.seconds, costUsd: cost, fromDraft: true } });
+        this.emit('studio:aiShot', { projectId: id, state: 'waiting', message: 'The full 1080p shot is being made from your draft: it goes in the draft’s place by itself when ready.' });
+        return { clip: null, seconds: note.seconds, cached: false, costUsd: resumed ? 0 : cost, pending: true };
+      }
+      throw e instanceof AiVideoError ? new StudioError(e.message) : e;
+    }
   }
 
   /** Makes a redo or an extension, and places it (or tells that it arrives by itself). */
@@ -3630,7 +3682,7 @@ export class Services {
    * Plans a real AI video from a description: Keo's model splits it into shots (a first frame and
    * the motion of each). Nothing is paid to fal.ai here; the user sees and changes the plan first.
    */
-  async aiVideoPlanShots(o: { description: string; seconds: number; model: ShotModelId; cast: string[] }, signal: AbortSignal): Promise<{ title: string; style: string; shots: AiShot[] }> {
+  async aiVideoPlanShots(o: { description: string; seconds: number; model: PlanModel; cast: string[]; look?: 'real' | 'anime'; audio?: boolean }, signal: AbortSignal): Promise<{ title: string; style: string; shots: AiShot[] }> {
     const chars = this.studio.characters().filter((c) => o.cast.includes(c.id));
     const provider = this.providers.active();
     const result = await provider.stream(
@@ -3640,13 +3692,13 @@ export class Services {
         maxOutputTokens: 3000,
         tools: [],
         correlationId: `aivideo_${Date.now().toString(36)}`,
-        messages: [{ role: 'user', content: [{ type: 'text' as const, text: shotPlanPrompt({ description: o.description, seconds: o.seconds, model: o.model, cast: chars.map((c) => ({ id: c.id, name: c.name, look: c.look })) }) }] }],
+        messages: [{ role: 'user', content: [{ type: 'text' as const, text: shotPlanPrompt({ description: o.description, seconds: o.seconds, model: o.model, ...(o.look ? { look: o.look } : {}), cast: chars.map((c) => ({ id: c.id, name: c.name, look: c.look })) }) }] }],
       },
       { onText: () => undefined },
       signal,
     );
     this.audit.record({ kind: 'studio.ai_video_plan', decision: 'sent', detail: { providerId: provider.id } });
-    const plan = parseShotPlan(result.text, { model: o.model, known: chars.map((c) => c.id) });
+    const plan = parseShotPlan(result.text, { model: o.model, known: chars.map((c) => c.id), audio: o.audio ?? false, ...(o.look ? { look: o.look } : {}) });
     if (!plan) throw new StudioError('Keo could not plan shots from that description. Try again, or describe the scenes more plainly.');
     // A character the user chose is in every shot the model left them out of only when there is one shot.
     return plan;
@@ -3658,7 +3710,11 @@ export class Services {
    * made; then every shot filmed by the AI video model at once, each placed over its frame when
    * ready (shots still being made arrive by themselves). The price was shown and agreed first.
    */
-  async aiVideoCreate(plan: AiVideoPlan, signal: AbortSignal, o: { background?: boolean; stage?: 'frames' | 'all' } = {}): Promise<{ projectId: string; shots: number; ready: number; pending: number }> {
+  async aiVideoCreate(planIn: AiVideoPlanIn, signal: AbortSignal, o: { background?: boolean; stage?: 'frames' | 'all' } = {}): Promise<{ projectId: string; shots: number; ready: number; pending: number }> {
+    const plan = AiVideoPlan.parse(planIn);
+    const anime = plan.look === 'anime';
+    // Each shot's model (Auto chose one for each; else the plan's).
+    const modelOf = (shot: AiShot) => shotModel(plan, shot);
     if (!this.studioAiReady()) throw new StudioError('Real AI video needs your Keo account: sign in (Settings → Providers → Keo account).');
     // Look first: only the frames now (the user checks them, then tests or films each shot).
     const framesOnly = o.stage === 'frames';
@@ -3673,11 +3729,11 @@ export class Services {
     const id = p.id;
     const aspect = plan.format === 'landscape' ? ('16:9' as const) : plan.format === 'square' ? ('1:1' as const) : ('9:16' as const);
     const cast = new Map(this.studio.characters().map((c) => [c.id, c] as const));
-    const model = SHOT_MODELS[plan.model];
+    const label = plan.model === 'auto' ? 'Auto: the best model for each shot' : SHOT_MODELS[plan.model].label;
     const n = plan.shots.length;
     const steps: Array<{ label: string; status: 'pending' | 'running' | 'done' | 'skipped' | 'failed'; note?: string }> = [
       { label: 'Make the first frame of each shot (same faces, same place)', status: 'running', note: `0 of ${n}` },
-      { label: framesOnly ? 'Check the frames: redo any you do not like, then test the motion or film' : `Film each shot with AI (${model.label.split(':')[0]})`, status: 'pending', note: framesOnly ? 'nothing is filmed (or paid) until you say' : 'usually 5 to 10 minutes' },
+      { label: framesOnly ? 'Check the frames: redo any you do not like, then test the motion or film' : `Film each shot with AI (${label.split(':')[0]})`, status: 'pending', note: framesOnly ? 'nothing is filmed (or paid) until you say' : 'usually 5 to 10 minutes' },
       { label: 'Put the shots on the timeline', status: 'pending' },
     ];
     const show = () => this.emit('studio:progress', { projectId: id, stage: 'checklist', steps: steps.map((s) => ({ ...s })) });
@@ -3690,7 +3746,7 @@ export class Services {
     const err = (e: unknown) => (e instanceof AiVideoError ? new StudioError(e.message) : e);
     const work = async (): Promise<{ projectId: string; shots: number; ready: number; pending: number }> => {
     // 1. The frames, one after another (each one carries the last one's place and light on).
-    const frames: Array<{ file: string; jpeg: Buffer; at: number; seconds: number; asset?: string }> = [];
+    const frames: Array<{ file: string; jpeg: Buffer; at: number; seconds: number; model: ShotModelId; asset?: string }> = [];
     let at = 0;
     let previous: Buffer | null = null;
     try {
@@ -3700,25 +3756,30 @@ export class Services {
         const faces = people.flatMap((c) => c.pictures.slice(0, people.length > 1 ? 1 : 2)).map((f) => this.imageTools.jpeg?.(f, 1280)).filter((b): b is Buffer => !!b);
         const references: Buffer[] = [...faces, ...(previous ? [previous] : [])].slice(0, 4);
         const keep: string = [
-          people.length ? `Keep exactly the same face, hair, skin and body as ${people.map((c) => c.name).join(' and ')} in the first picture${faces.length > 1 ? 's' : ''}.` : '',
+          people.length
+            ? anime
+              ? `Draw ${people.map((c) => c.name).join(' and ')} as anime characters who are clearly the same people as in the first picture${faces.length > 1 ? 's' : ''}: the same face shape, hair style and colour, eye colour, skin tone and outfit.`
+              : `Keep exactly the same face, hair, skin and body as ${people.map((c) => c.name).join(' and ')} in the first picture${faces.length > 1 ? 's' : ''}.`
+            : '',
           previous ? 'Same place, clothes, light and colours as the last picture: this is the next moment of the same video.' : '',
         ].join(' ');
-        const prompt: string = `${shot.frame}. ${plan.style}. ${REAL_PHOTO} ${keep}`.slice(0, 3800);
+        const prompt: string = `${shot.frame}. ${plan.style}. ${anime ? ANIME_FRAME : REAL_PHOTO} ${keep}`.slice(0, 3800);
         const made: { file: string; cached: boolean } = await this.aiVideo.frame({ references, prompt, aspect, quality: plan.realism }, signal).catch((e: unknown) => {
           throw err(e);
         });
         if (!made.cached) this.audit.record({ kind: 'studio.character_picture', decision: 'sent', detail: { destination: this.aiVia(), costUsd: plan.realism === 'draft' ? CHARACTER_PICTURE_USD : REAL_PICTURE_USD } });
         const jpeg: Buffer | null | undefined = this.imageTools.jpeg?.(made.file, 1280);
         if (!jpeg) throw new StudioError('Keo could not read a frame it made.');
-        const len = shotSeconds(plan.model, shot.seconds);
+        const shotModelId = modelOf(shot);
+        const len = shotSeconds(shotModelId, shot.seconds);
         // On the timeline at once: the user watches the video take shape.
         const added = (await this.studio.importFiles(id, [made.file])).added[0];
         if (added) {
           this.studio.edit(id, [{ op: 'add_media', assetId: added.id, start: at, duration: len }]);
           // The frame keeps its shot's plan: it can be made again, tested or filmed later.
-          this.studio.setAiPlan(id, added.id, { frame: prompt, motion: shot.motion, model: plan.model, seconds: len, audio: plan.audio, aspect, cast: shot.cast, realism: plan.realism, index: i, take: 0, filmed: 'no' });
+          this.studio.setAiPlan(id, added.id, { frame: prompt, motion: shot.motion, model: shotModelId, seconds: len, audio: plan.audio, aspect, cast: shot.cast, realism: plan.realism, ...(anime ? { look: 'anime' as const } : {}), index: i, take: 0, filmed: 'no' });
         }
-        frames.push({ file: made.file, jpeg, at, seconds: len, ...(added ? { asset: added.id } : {}) });
+        frames.push({ file: made.file, jpeg, at, seconds: len, model: shotModelId, ...(added ? { asset: added.id } : {}) });
         previous = jpeg;
         at += len;
         step(0, 'running', `${i + 1} of ${n}`);
@@ -3726,7 +3787,7 @@ export class Services {
       step(0, 'done', `${n} frames`);
       // A real camera's finish over the whole video (fine grain, a touch less saturation, soft corners):
       // AI footage is too clean. On its own layer, so the user can change or remove it.
-      if (plan.realism !== 'draft' && at > 0) this.studio.edit(id, [{ op: 'add_adjust', start: 0, duration: at, color: { contrast: 0.04, saturation: -0.07, temperature: 0.02, vignette: 0.16 }, effects: { grain: 0.16 } }]);
+      if (plan.realism !== 'draft' && !anime && at > 0) this.studio.edit(id, [{ op: 'add_adjust', start: 0, duration: at, color: { contrast: 0.04, saturation: -0.07, temperature: 0.02, vignette: 0.16 }, effects: { grain: 0.16 } }]);
     } catch (e) {
       step(0, 'failed', e instanceof Error ? e.message.slice(0, 120) : undefined);
       throw e;
@@ -3742,19 +3803,19 @@ export class Services {
     await Promise.all(
       plan.shots.map(async (shot, i) => {
         const f = frames[i]!;
-        const about = `AI shot ${i + 1} of ${n} (${model.label.split(':')[0]}): ${shot.motion}`.slice(0, 300);
-        const request = { model: plan.model as AiVideoModelId, image: f.jpeg, prompt: `${shot.motion} ${REAL_MOTION}`.slice(0, 2400), seconds: f.seconds, audio: plan.audio, aspect } as const;
-        const price = estimateCost(plan.model as AiVideoModelId, f.seconds, plan.audio);
-        const recipe = { model: plan.model, prompt: request.prompt, frame: f.file, seconds: modelSeconds(plan.model as AiVideoModelId, f.seconds), audio: plan.audio, aspect, take: 0 };
+        const about = `AI shot ${i + 1} of ${n} (${AI_VIDEO_MODELS[f.model].label}): ${shot.motion}`.slice(0, 300);
+        const request = { model: f.model, image: f.jpeg, prompt: `${shot.motion} ${motionFor(plan.look)}`.slice(0, 2400), seconds: f.seconds, audio: plan.audio, aspect } as const;
+        const price = estimateCost(f.model, f.seconds, plan.audio);
+        const recipe = { model: f.model, prompt: request.prompt, frame: f.file, seconds: modelSeconds(f.model, f.seconds), audio: plan.audio, aspect, take: 0, ...(anime ? { look: 'anime' as const } : {}) };
         const placement = { projectId: id, at: f.at, about, trackName: 'AI shots', muted: !plan.audio, recipe, finish: plan.realism !== 'draft', ...(f.asset ? { frameAsset: f.asset, filmed: 'final' as const } : {}) };
         try {
           const made = await this.checkedShot(request, signal, { waitMs: 60_000, context: placement }, price);
-          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: plan.model, seconds: made.seconds, costUsd: made.costUsd } });
+          if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: f.model, seconds: made.seconds, costUsd: made.costUsd } });
           await this.studio.addAiClip(id, made.file, { ...placement, recipe: this.tookRecipe(placement.recipe, made), seconds: made.seconds });
           ready++;
         } catch (e) {
           if (!(e instanceof AiVideoPending)) throw err(e);
-          this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: plan.model, seconds: f.seconds, costUsd: price } });
+          this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model: f.model, seconds: f.seconds, costUsd: price } });
           this.emit('studio:aiShot', { projectId: id, state: 'waiting', message: `AI shot ${i + 1} is being filmed: it goes over its frame by itself when ready.` });
           pending++;
         }
@@ -3826,26 +3887,50 @@ export class Services {
     const test = o.test || draft;
     const todo = this.plannedShots(id, o.assets).filter((s) => (o.assets ? true : test ? s.plan.filmed === 'no' : s.plan.filmed !== 'final'));
     if (!todo.length) throw new StudioError(test ? 'Every shot has been tested or filmed already.' : 'Every shot has been filmed already.');
-    const shotPrice = (s: (typeof todo)[number]) => (draft ? draftCost() : filmCost(s.plan.model, s.plan.seconds, s.plan.audio, test));
+    const project = this.studio.get(id);
+    // A Kling 4.5 shot's draft is Kling 4.5's own 480p draft at the full length: the real motion,
+    // and filming the full shot then makes that same clip 1080p (nothing new is filmed).
+    const kling45 = (s: (typeof todo)[number]) => s.plan.model === 'kling-4.5';
+    const draftOfShot = (s: (typeof todo)[number]) => {
+      if (!kling45(s) || !s.film) return null;
+      const clip = project.tracks.flatMap((t) => t.clips).find((c) => c.id === s.film);
+      const a = clip && clip.type === 'media' ? project.assets.find((x) => x.id === clip.assetId) : undefined;
+      if (!a?.aiRecipe?.draft) return null;
+      const note = this.aiVideo.draftOf(a.path);
+      return note ? { file: a.path, note } : null;
+    };
+    const shotPrice = (s: (typeof todo)[number]) => {
+      if (draft) return kling45(s) ? estimateCost('kling-4.5-draft', s.plan.seconds, true) : draftCost();
+      const finishing = !test ? draftOfShot(s) : null;
+      return finishing ? this.aiVideo.finishCost(finishing.note) : filmCost(s.plan.model, s.plan.seconds, s.plan.audio, test);
+    };
     const costUsd = Math.round(todo.reduce((t, s) => t + shotPrice(s), 0) * 1000) / 1000;
     await this.aiAfford(costUsd, draft ? 'Rough drafts' : test ? 'Testing the motion' : 'Filming these shots');
     for (const s of todo) {
       const jpeg = this.imageTools.jpeg?.(s.asset.path, 1280);
       if (!jpeg) throw new StudioError('Keo could not read a frame.');
-      const model: AiVideoModelId = draft ? 'ltx-draft' : (s.plan.model as AiVideoModelId);
-      const seconds = draft ? DRAFT_SECONDS : test ? TEST_SECONDS[s.plan.model] : s.plan.seconds;
+      const k45 = kling45(s);
+      const model: AiVideoModelId = draft ? (k45 ? 'kling-4.5-draft' : 'ltx-draft') : (s.plan.model as AiVideoModelId);
+      const seconds = draft ? (k45 ? s.plan.seconds : DRAFT_SECONDS) : test ? TEST_SECONDS[s.plan.model] : s.plan.seconds;
       const audio = test ? false : s.plan.audio;
-      const request = { model, image: jpeg, prompt: `${s.plan.motion} ${REAL_MOTION}`.slice(0, 2400), seconds, audio, aspect: s.plan.aspect } as const;
+      const look = s.plan.look === 'anime' ? { look: 'anime' as const } : {};
+      const request = { model, image: jpeg, prompt: `${s.plan.motion} ${motionFor(s.plan.look)}`.slice(0, 2400), seconds, audio, aspect: s.plan.aspect } as const;
       // A draft's recipe is the real shot's, so "Shoot again" on it films the real thing.
       const recipe = draft
-        ? { model: s.plan.model, prompt: request.prompt, frame: s.asset.path, seconds: modelSeconds(s.plan.model as AiVideoModelId, s.plan.seconds), audio: s.plan.audio, aspect: s.plan.aspect, take: 0 }
-        : { model: s.plan.model, prompt: request.prompt, frame: s.asset.path, seconds: modelSeconds(model, seconds), audio, aspect: s.plan.aspect, take: 0 };
-      const about = (draft ? `Rough draft ${s.plan.index + 1} (LTX Video, 480p): ${s.plan.motion}` : `${test ? 'Motion test' : 'AI shot'} ${s.plan.index + 1} (${SHOT_MODELS[s.plan.model].label.split(':')[0]}): ${s.plan.motion}`).slice(0, 300);
+        ? { model: s.plan.model, prompt: request.prompt, frame: s.asset.path, seconds: modelSeconds(s.plan.model as AiVideoModelId, s.plan.seconds), audio: s.plan.audio, aspect: s.plan.aspect, take: 0, ...(k45 ? { draft: true } : {}), ...look }
+        : { model: s.plan.model, prompt: request.prompt, frame: s.asset.path, seconds: modelSeconds(model, seconds), audio, aspect: s.plan.aspect, take: 0, ...look };
+      const finishing = !test ? draftOfShot(s) : null;
+      const about = (draft ? `${k45 ? 'Draft' : 'Rough draft'} ${s.plan.index + 1} (${k45 ? 'Kling 4.5' : 'LTX Video'}, 480p): ${s.plan.motion}` : `${test ? 'Motion test' : 'AI shot'} ${s.plan.index + 1} (${SHOT_MODELS[s.plan.model].label.split(':')[0]}${finishing ? ', from its draft' : ''}): ${s.plan.motion}`).slice(0, 300);
       const placement = { projectId: id, at: s.clip.start, about, trackName: 'AI shots', muted: !audio, recipe, finish: !draft && s.plan.realism !== 'draft', frameAsset: s.asset.id, filmed: test ? ('test' as const) : ('final' as const), ...(s.film ? { removeFirst: s.film } : {}) };
       const price = shotPrice(s);
       // Each one on its own: they film at the same time and land as they finish.
       // Final shots are looked at (and made once more if they come back broken); drafts and motion tests are for the user to judge.
-      void (draft || test ? this.aiVideo.generate(request, signal, { waitMs: 60_000, context: placement }).then((m) => ({ ...m, costUsd: price, retried: false })) : this.checkedShot(request, signal, { waitMs: 60_000, context: placement }, price))
+      // A Kling 4.5 draft the user liked: that same clip made 1080p (the motion they saw is kept, so it is not looked at again).
+      void (finishing
+        ? this.aiVideo.finishDraft(finishing.file, signal, { waitMs: 60_000, context: placement }).then((m) => ({ ...m, costUsd: price, retried: false }))
+        : draft || test
+          ? this.aiVideo.generate(request, signal, { waitMs: 60_000, context: placement }).then((m) => ({ ...m, costUsd: price, retried: false }))
+          : this.checkedShot(request, signal, { waitMs: 60_000, context: placement }, price))
         .then(async (made) => {
           if (!made.cached) this.audit.record({ kind: 'studio.ai_shot', decision: 'sent', detail: { destination: this.aiVia(), model, seconds: made.seconds, costUsd: made.costUsd, test } });
           await this.studio.addAiClip(id, made.file, { ...placement, recipe: this.tookRecipe(placement.recipe, made), seconds: made.seconds });
@@ -3853,7 +3938,9 @@ export class Services {
             projectId: id,
             state: 'ready',
             message: draft
-              ? `The rough draft of shot ${s.plan.index + 1} is ready: play it to see roughly how it moves (the real shot is sharper and can move a little differently), then film the full shot.`
+              ? k45
+                ? `The draft of shot ${s.plan.index + 1} is ready (480p): this is the real motion. If you like it, Film the full shot makes this same clip 1080p.`
+                : `The rough draft of shot ${s.plan.index + 1} is ready: play it to see roughly how it moves (the real shot is sharper and can move a little differently), then film the full shot.`
               : test
                 ? `The motion test of shot ${s.plan.index + 1} is ready: play it, then film the full shot if the movement is right.`
                 : `Shot ${s.plan.index + 1} is filmed.`,
@@ -4024,7 +4111,7 @@ export class Services {
             const have = p.assets.find((x) => path.resolve(x.path).toLowerCase() === path.resolve(file).toLowerCase());
             if (have && p.tracks.some((t) => t.clips.some((c) => (c.type === 'media' || c.type === 'audio') && c.assetId === have.id))) return;
             // A final AI shot that arrived later is looked at too: a broken one is made once more, or the user is told.
-            if (ctx.trackName === 'AI shots' && ctx.recipe && ctx.filmed !== 'test' && job.model !== 'ltx-draft' && job.model in AI_VIDEO_MODELS) {
+            if (ctx.trackName === 'AI shots' && ctx.recipe && ctx.filmed !== 'test' && !ctx.fromDraft && job.model in AI_VIDEO_MODELS && !('draft' in AI_VIDEO_MODELS[job.model as AiVideoModelId])) {
               const problem = await this.aiClipProblem(file, ctx.recipe.prompt, new AbortController().signal);
               if (problem) {
                 this.setAside(file);

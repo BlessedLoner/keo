@@ -855,7 +855,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       return s.studioMotionEdit(id, { look, energy }, new AbortController().signal).catch(studioErr);
     },
     'studio:shotAgain': async ({ id, clip, mode, prompt, model, seconds }) =>
-      (mode === 'redo' ? s.studioRedoShot(id, { clip, ...(prompt ? { prompt } : {}), ...(model ? { model } : {}) }, new AbortController().signal) : s.studioExtendShot(id, { clip, seconds: seconds ?? 5, ...(prompt ? { prompt } : {}), ...(model ? { model } : {}) }, new AbortController().signal)).catch(studioErr),
+      (mode === 'finish' ? s.studioFinishDraft(id, { clip }, new AbortController().signal) : mode === 'redo' ? s.studioRedoShot(id, { clip, ...(prompt ? { prompt } : {}), ...(model ? { model } : {}) }, new AbortController().signal) : s.studioExtendShot(id, { clip, seconds: seconds ?? 5, ...(prompt ? { prompt } : {}), ...(model ? { model } : {}) }, new AbortController().signal)).catch(studioErr),
     'studio:aiMusic': async ({ id, prompt, seconds, vocals, at, volume }) => s.studioAiMusic(id, { prompt, ...(seconds ? { seconds } : {}), ...(vocals ? { vocals } : {}), ...(at !== undefined ? { at } : {}), ...(volume !== undefined ? { volume } : {}) }, new AbortController().signal).catch(studioErr),
     'studio:aiSound': async ({ id, prompt, seconds, at, loop, volume }) => s.studioAiSound(id, { prompt, seconds, at, ...(loop ? { loop } : {}), ...(volume !== undefined ? { volume } : {}) }, new AbortController().signal).catch(studioErr),
     'studio:talk': async ({ id, character, text, audioAsset, scene, prompt, quality, at }) =>

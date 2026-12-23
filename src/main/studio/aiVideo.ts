@@ -1,4 +1,4 @@
-import { modeFor, nearestSeconds, usdPerSecond, videoModel, VIDEO_MODELS, type VideoMode, type VideoModelId } from '../../shared/videoModels';
+import { FIRST_MODELS, KLING45_DRAFT_TO_VIDEO, modeFor, nearestSeconds, usdPerSecond, videoModel, VIDEO_MODELS, type VideoMode, type VideoModelId } from '../../shared/videoModels';
 import crypto from 'node:crypto';
 import type { Asset } from '../../shared/studio';
 import type { PictureAspect } from '../../shared/studioCharacterPictures';
@@ -184,7 +184,8 @@ export class FalVideo {
     const picture = mode === 'image' ? h(r.image ?? r.references![0]!) : mode === 'refs' ? r.references!.map(h).join(',') : 'words';
     const endpoint = videoModel(r.model).modes[mode]!.endpoint;
     // The first take keeps the id it always had (clips made before are found again).
-    return crypto.createHash('sha256').update(JSON.stringify([endpoint, r.prompt, picture, modelSeconds(r.model, r.seconds), r.audio, r.aspect, ...(r.take ? [r.take] : [])])).digest('hex').slice(0, 24);
+    // Newer models add their name (a draft and its full shot share fal.ai's address); the first three keep their old ids.
+    return crypto.createHash('sha256').update(JSON.stringify([endpoint, r.prompt, picture, modelSeconds(r.model, r.seconds), r.audio, r.aspect, ...(r.take ? [r.take] : []), ...(FIRST_MODELS.includes(r.model) ? [] : [`model:${r.model}`])])).digest('hex').slice(0, 24);
   }
 
   // ---------------------------------------------------------------- requests fal.ai is making
@@ -230,6 +231,50 @@ export class FalVideo {
       },
       signal,
       o,
+    );
+  }
+
+  /** A Kling 4.5 draft clip's note (null: not a draft, or it can no longer be made the full shot). */
+  draftOf(clipFile: string): DraftNote | null {
+    try {
+      const d = JSON.parse(fs.readFileSync(`${clipFile}.draft.json`, 'utf8')) as DraftNote;
+      if (typeof d.draftId !== 'string' || !d.draftId) return null;
+      // fal.ai keeps a draft 14 days (an hour's margin).
+      if (d.expiresAt && d.expiresAt < Date.now() + 3600_000) return null;
+      return d;
+    } catch {
+      return null;
+    }
+  }
+
+  /** What making a draft the full shot costs (US dollars): its length at the full shot's price. */
+  finishCost(d: DraftNote): number {
+    return estimateCost('kling-4.5', d.seconds, true);
+  }
+
+  /**
+   * A Kling 4.5 draft made the full 1080p shot: the very same motion and sound, nothing new
+   * filmed. Through Keo Cloud the gateway reads the draft from the user's own request.
+   */
+  async finishDraft(clipFile: string, signal: AbortSignal, o: RunOptions = {}): Promise<{ file: string; cached: boolean; seconds: number }> {
+    const d = this.draftOf(clipFile);
+    if (!d) throw new AiVideoError('That draft can no longer be made the full shot (fal.ai keeps drafts 14 days): film the shot again instead.');
+    const route = await this.route();
+    if (route?.kind === 'own' && d.request) throw new AiVideoError('That draft was made through Keo Cloud, so only Keo Cloud can finish it: remove your own fal.ai key for now (Settings → Advanced), or film the shot again.');
+    if (route?.kind === 'keo' && !d.request) throw new AiVideoError('That draft was made with your own fal.ai key: add the key again (Settings → Advanced) to finish it, or film the shot again.');
+    return this.run(
+      {
+        hash: crypto.createHash('sha256').update(JSON.stringify([KLING45_DRAFT_TO_VIDEO, d.draftId])).digest('hex').slice(0, 24),
+        model: 'kling-4.5',
+        seconds: d.seconds,
+        endpoint: KLING45_DRAFT_TO_VIDEO,
+        uploads: [],
+        input: () => ({ draft_id: d.draftId }),
+        ...(d.request ? { cloud: { draftJob: d.request } } : {}),
+      },
+      signal,
+      // The user saw and chose this motion: it is not looked at again.
+      o.context ? { ...o, context: { ...o.context, fromDraft: true } } : o,
     );
   }
 
@@ -576,7 +621,7 @@ export class FalVideo {
 
   /** Any fal.ai request done the safe way: kept if made before, remembered while made, cancelled on Stop. */
   private async run(
-    spec: { hash: string; model: PendingShot['model']; seconds: number; ext?: ShotExt; endpoint: string; uploads: Array<{ bytes: Buffer; type: string; name: string }>; input: (urls: string[]) => Record<string, unknown>; meter?: { seconds: number; fps: number } },
+    spec: { hash: string; model: PendingShot['model']; seconds: number; ext?: ShotExt; endpoint: string; uploads: Array<{ bytes: Buffer; type: string; name: string }>; input: (urls: string[]) => Record<string, unknown>; meter?: { seconds: number; fps: number }; cloud?: Record<string, unknown> },
     signal: AbortSignal,
     o: RunOptions,
   ): Promise<{ file: string; cached: boolean; seconds: number }> {
@@ -610,7 +655,7 @@ export class FalVideo {
         submitted = await this.retried(signal, () =>
           route.kind === 'own'
             ? this.call(`https://queue.fal.run/${spec.endpoint}`, 'POST', signal, spec.input(urls))
-            : this.call(`${route.base}/studio/run`, 'POST', signal, { endpoint: spec.endpoint, input: spec.input(urls), ...(spec.meter ?? {}) }),
+            : this.call(`${route.base}/studio/run`, 'POST', signal, { endpoint: spec.endpoint, input: spec.input(urls), ...(spec.meter ?? {}), ...(spec.cloud ?? {}) }),
         );
       } catch (e) {
         if (signal.aborted) throw new AiVideoError('Stopped.');
@@ -687,6 +732,12 @@ export class FalVideo {
       fs.mkdirSync(this.d.dir, { recursive: true });
       fs.writeFileSync(`${file}.tmp`, bytes);
       fs.renameSync(`${file}.tmp`, file);
+      // A Kling 4.5 draft: what turns it into the full shot later (its id at fal.ai, and through Keo
+      // Cloud the request it came from, so the gateway reads the id and the length itself).
+      if (typeof result.draft_id === 'string' && result.draft_id) {
+        const draft: DraftNote = { draftId: result.draft_id, seconds: job.seconds, ...(typeof result.draft_expires_at === 'number' ? { expiresAt: result.draft_expires_at } : {}), ...(/\/v1\/studio\/requests\//.test(job.resultUrl) ? { request: decodeURIComponent(job.resultUrl.split('/').pop() ?? '') } : {}) };
+        fs.writeFileSync(`${file}.draft.json`, JSON.stringify(draft));
+      }
       this.forget(job.hash);
       this.d.log.info('studio.ai_shot_made', { model: job.model, seconds: job.seconds, waitedMs: Date.now() - Date.parse(job.submittedAt) });
       return file;
@@ -852,6 +903,16 @@ export interface OwnVoiceRequest {
 }
 
 /** A request fal.ai accepted, remembered until its clip is downloaded. */
+/** What Keo keeps beside a Kling 4.5 draft clip, to make it the full shot later. */
+export interface DraftNote {
+  draftId: string;
+  seconds: number;
+  /** When fal.ai forgets the draft (Unix ms). */
+  expiresAt?: number;
+  /** The Keo Cloud request the draft came from (drafts made through Keo Cloud). */
+  request?: string;
+}
+
 export interface PendingShot {
   hash: string;
   model: AiVideoModelId | 'wan-animate-replace' | 'nano-banana-edit' | 'nano-banana' | 'nano-banana-pro-edit' | 'nano-banana-pro' | 'kling-motion-control' | 'kling-avatar' | 'elevenlabs-music' | 'elevenlabs-sfx' | 'chatterbox' | 'minimax-voice-design' | 'trellis-2' | 'bria-cutout' | 'recraft' | 'recraft-vectorize' | 'ideogram' | 'ideogram-transparent';
@@ -863,7 +924,7 @@ export interface PendingShot {
   cancelUrl: string | null;
   submittedAt: string;
   /** Where the clip goes when it is ready. */
-  context?: { projectId: string; at: number; about: string; in?: number; duration?: number; trackName?: string; muted?: boolean; volume?: number; duck?: number | null; recipe?: AiRecipe; replace?: string; finish?: boolean; frameAsset?: string; filmed?: 'test' | 'final'; removeFirst?: string; retry?: boolean };
+  context?: { projectId: string; at: number; about: string; in?: number; duration?: number; trackName?: string; muted?: boolean; volume?: number; duck?: number | null; recipe?: AiRecipe; replace?: string; finish?: boolean; frameAsset?: string; filmed?: 'test' | 'final'; removeFirst?: string; retry?: boolean; fromDraft?: boolean };
 }
 
 /** fal.ai is still making the clip: it is remembered and arrives later. */

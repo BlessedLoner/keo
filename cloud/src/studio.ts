@@ -10,7 +10,7 @@
 import { audioSeconds } from './audioLength';
 import { MODEL_3D_USD } from '../../src/shared/aiPrices';
 import { CREDITS_PER_USD } from '../../src/shared/aiPrices';
-import { historyLabel, usdPerSecond, VIDEO_MODEL_IDS, VIDEO_MODELS, type VideoEndpoint, type VideoMode, type VideoModel, type VideoModelId } from '../../src/shared/videoModels';
+import { historyLabel, KLING45_DRAFT_TO_VIDEO, usdPerSecond, VIDEO_MODEL_IDS, VIDEO_MODELS, type VideoEndpoint, type VideoMode, type VideoModel, type VideoModelId } from '../../src/shared/videoModels';
 import { fail, json, type Env, type Fetch, type Plan, type Supabase } from './gateway';
 
 /** 1 credit is 1 US cent to the user and covers half a cent of fal.ai's price (the app's own rate, one place). */
@@ -75,14 +75,56 @@ function videoPricer(id: VideoModelId, mode: VideoMode, spec: VideoEndpoint): Pr
   };
 }
 
-/** Every AI video model's endpoints (a picture brought to life, words alone, reference pictures). */
-const VIDEO_ENDPOINTS: Record<string, Pricer> = Object.fromEntries(
-  VIDEO_MODEL_IDS.flatMap((id) => (Object.entries(VIDEO_MODELS[id].modes) as Array<[VideoMode, VideoEndpoint]>).map(([mode, spec]) => [spec.endpoint, videoPricer(id, mode, spec)])),
-);
+/**
+ * Every AI video model's endpoints (a picture brought to life, words alone, reference pictures).
+ * A draft and its full shot can share one address (Kling 4.5 at 480p and 1080p): the request is
+ * the first model's that reads it.
+ */
+const VIDEO_ENDPOINTS: Record<string, Pricer> = (() => {
+  const by = new Map<string, Pricer[]>();
+  for (const id of VIDEO_MODEL_IDS)
+    for (const [mode, spec] of Object.entries(VIDEO_MODELS[id].modes) as Array<[VideoMode, VideoEndpoint]>) by.set(spec.endpoint, [...(by.get(spec.endpoint) ?? []), videoPricer(id, mode, spec)]);
+  return Object.fromEntries(
+    [...by].map(([endpoint, list]) => [
+      endpoint,
+      (i, o) => {
+        let why = 'Keo Studio cannot run that.';
+        for (const p of list) {
+          const r = p(i, o);
+          if (typeof r !== 'string') return r;
+          why = r;
+        }
+        return why;
+      },
+    ]),
+  );
+})();
+
+/** Kling 4.5's 480p draft: its price a second (what the draft request was charged says its length). */
+const KLING45_DRAFT_USD = VIDEO_MODELS['kling-4.5-draft'].perSecond.audio;
+const KLING45_DRAFT_ENDPOINTS = Object.values(VIDEO_MODELS['kling-4.5-draft'].modes).map((m) => m.endpoint);
+
+/**
+ * A Kling 4.5 draft made the full 1080p shot: only from the user's own draft request. Its draft id
+ * is read from fal.ai's own answer and its length from what the draft cost, never from the app.
+ */
+async function draftConversion(db: Supabase, user: string, request: unknown, fal: (url: string) => Promise<Response>): Promise<Priced | string> {
+  if (typeof request !== 'string' || !/^[\w-]{3,100}$/.test(request)) return 'Say which draft to finish.';
+  const job = (await db.rest<Array<{ endpoint: string; credits: number; response_url: string; status: string }>>(`studio_jobs?request_id=eq.${encodeURIComponent(request)}&user_id=eq.${encodeURIComponent(user)}&select=endpoint,credits,response_url,status`).catch(() => []))[0];
+  if (!job || !KLING45_DRAFT_ENDPOINTS.includes(job.endpoint) || job.status === 'refunded') return 'That is not one of your Kling 4.5 drafts.';
+  const r = await fal(job.response_url).catch(() => null);
+  const out = r && r.ok ? ((await r.json().catch(() => ({}))) as { draft_id?: unknown }) : {};
+  if (typeof out.draft_id !== 'string' || !out.draft_id) return 'That draft is not ready, or fal.ai no longer keeps it.';
+  // fal.ai gives a draft id only for a 480p draft (a full shot at the same address has none), so this is its length; never over 45 s.
+  const seconds = Math.min(45, Math.max(3, Math.round(Number(job.credits) / (KLING45_DRAFT_USD * CREDITS_PER_USD))));
+  return { input: { draft_id: out.draft_id }, credits: credits(seconds * VIDEO_MODELS['kling-4.5'].perSecond.audio) };
+}
 
 const ENDPOINTS: Record<string, Pricer> = {
   // AI shots: from the app's list of video models.
   ...VIDEO_ENDPOINTS,
+  // A Kling 4.5 draft made 1080p: priced from the user's own draft request (draftConversion).
+  [KLING45_DRAFT_TO_VIDEO]: () => 'Say which draft to finish.',
   // Character swap: fal.ai bills every 16 frames of the video. The frames are counted from the
   // uploaded file itself when Keo can read it; else from what the app says (never less).
   'fal-ai/wan/v2.2-14b/animate/replace': (i, o) => {
@@ -422,14 +464,14 @@ export async function handleStudio(
 
   // A request: priced, paid with credits, then sent to fal.ai.
   if (req.method === 'POST' && route === '/v1/studio/run') {
-    const body = (await req.json().catch(() => ({}))) as { endpoint?: unknown; input?: unknown; seconds?: unknown; fps?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { endpoint?: unknown; input?: unknown; seconds?: unknown; fps?: unknown; draftJob?: unknown };
     const endpoint = String(body.endpoint ?? '');
     const pricer = ENDPOINTS[endpoint];
     if (!pricer) return fail(400, 'Keo Studio cannot run that.', 'unknown_endpoint', 'invalid_request_error');
     const input = body.input && typeof body.input === 'object' && !Array.isArray(body.input) ? (body.input as Record<string, unknown>) : {};
     const video = (endpoint.includes('/animate/') || endpoint.includes('/motion-control')) && falStored(input.video_url) ? await videoOf(input.video_url, deps.fetch) : null;
     const audio = endpoint.includes('/ai-avatar/') && falStored(input.audio_url) ? await audioOf(input.audio_url, deps.fetch) : undefined;
-    const priced = pricer(input, { seconds: Number(body.seconds) || 0, fps: Number(body.fps) || 0, ...(video ? { videoSeconds: video.seconds, videoFrames: video.frames } : {}), ...(audio !== undefined ? { audioSeconds: audio } : {}) });
+    const priced = endpoint === KLING45_DRAFT_TO_VIDEO ? await draftConversion(db, a.user.id, body.draftJob, (u) => fal(u)) : pricer(input, { seconds: Number(body.seconds) || 0, fps: Number(body.fps) || 0, ...(video ? { videoSeconds: video.seconds, videoFrames: video.frames } : {}), ...(audio !== undefined ? { audioSeconds: audio } : {}) });
     if (typeof priced === 'string') return fail(400, priced, 'bad_request', 'invalid_request_error');
     let spent: { from_monthly: number; from_bought: number; left: number };
     try {

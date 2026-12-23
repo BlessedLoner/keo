@@ -193,6 +193,33 @@ describe('Studio credits (Keo’s fal.ai key, a fake fal.ai: nothing is paid)', 
     expect((await call('POST', '/v1/studio/run', { ...words, input: { ...words.input, duration: 7 } })).status).toBe(400);
   });
 
+  it('Kling 4.5: 1080p at $0.246 a second, its 480p draft at $0.066; a draft is made 1080p only from the user’s own draft', async () => {
+    const pic = 'https://v3.fal.media/files/a.jpg';
+    w.credits.set('u-ana', { month: '', monthly_used: 0, bought: 5000 });
+    const full = await call('POST', '/v1/studio/run', { endpoint: 'kling/v4.5-preview/image-to-video', input: { prompt: 'a duel', start_image_url: pic, duration: 10, resolution: '1080p' } });
+    // 10 s × $0.246 = $2.46 → 492 credits.
+    expect(full.body).toMatchObject({ credits: 492 });
+    const draft = await call('POST', '/v1/studio/run', { endpoint: 'kling/v4.5-preview/image-to-video', input: { prompt: 'a duel', start_image_url: pic, duration: 10, resolution: '480p' } });
+    // 10 s × $0.066 = $0.66 → 132 credits.
+    expect(draft.body).toMatchObject({ credits: 132 });
+    expect((await call('POST', '/v1/studio/run', { endpoint: 'kling/v4.5-preview/image-to-video', input: { prompt: 'a duel', start_image_url: pic, duration: 10, resolution: '720p' } })).status).toBe(400);
+    // fal.ai's answer for the draft carries its id: the gateway reads it there (the app cannot pick another).
+    const base = w.fetch;
+    w.fetch = async (input: string, init: RequestInit = {}) => (input.includes('/requests/') && !input.endsWith('/status') && !input.endsWith('/cancel') ? new Response(JSON.stringify({ video: { url: 'https://v3.fal.media/files/out.mp4' }, draft_id: 'dr_real' })) : base(input, init));
+    const finish = await call('POST', '/v1/studio/run', { endpoint: 'kling/v4.5-preview/draft-to-video', input: { draft_id: 'dr_someone_else' }, draftJob: draft.body.request_id });
+    expect(finish.status).toBe(200);
+    // The length comes from what the draft cost: 10 s at the 1080p price.
+    expect(finish.body).toMatchObject({ credits: 492 });
+    expect(w.fal.at(-1)).toMatchObject({ url: 'https://queue.fal.run/kling/v4.5-preview/draft-to-video', body: { draft_id: 'dr_real' } });
+    // A full shot has no draft id at fal.ai: refused.
+    w.fetch = base;
+    expect((await call('POST', '/v1/studio/run', { endpoint: 'kling/v4.5-preview/draft-to-video', input: {}, draftJob: full.body.request_id })).status).toBe(400);
+    // Someone else's request, or no request: refused before anything is paid.
+    w.jobs.set('req-other', { request_id: 'req-other', user_id: 'u-bob', endpoint: 'kling/v4.5-preview/image-to-video', credits: 132, response_url: 'https://queue.fal.run/x/requests/req-other', status: 'done' });
+    expect((await call('POST', '/v1/studio/run', { endpoint: 'kling/v4.5-preview/draft-to-video', input: {}, draftJob: 'req-other' })).status).toBe(400);
+    expect((await call('POST', '/v1/studio/run', { endpoint: 'kling/v4.5-preview/draft-to-video', input: {} })).status).toBe(400);
+  });
+
   it('a character swap is priced by its frames, 16 to a billed second', async () => {
     const swap = { endpoint: 'fal-ai/wan/v2.2-14b/animate/replace', input: { video_url: 'https://v3.fal.media/files/v.mp4', image_url: 'https://v3.fal.media/files/a.jpg', resolution: '480p' } };
     // 15 s at 16 fps = 15 billed seconds × $0.04 = $0.60 → 120 credits; at 30 fps almost twice.
