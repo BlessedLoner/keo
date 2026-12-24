@@ -2563,17 +2563,31 @@ export class StudioService {
     return sounds.find((x) => x.music)?.c ?? [...sounds].sort((a, b) => b.c.duration - a.c.duration)[0]?.c ?? null;
   }
 
-  /** The beat of a sound file of the project (found on this PC once, then kept with the file). */
+  /** Songs whose beat was found since Keo started. */
+  private readonly heardBeats = new Set<string>();
+
+  /**
+   * The beat of a sound file of the project, kept with the file. Beats kept by Keo 1.30 and older could be
+   * off by a tenth of a second or more, so each song is listened to once more after Keo starts.
+   */
   async analyzeBeats(id: string, assetId: string): Promise<{ beats: number[]; bpm: number | null }> {
     const a = this.get(id).assets.find((x) => x.id === assetId);
     if (!a || !a.hasAudio) throw new StudioError('That is not a sound file of this project.');
-    if (a.beats) return { beats: a.beats, bpm: a.bpm ?? null };
-    const s = await this.assetSound(id, assetId);
+    const kept = a.beats ? { beats: a.beats, bpm: a.bpm ?? null } : null;
+    const key = `${id}/${assetId}`;
+    if (kept && this.heardBeats.has(key)) return kept;
+    const s = await this.assetSound(id, assetId).catch((e: unknown) => {
+      // It cannot be read now: what is known is better than nothing.
+      if (kept) return null;
+      throw e;
+    });
+    if (!s && kept) return kept;
     if (!s) throw new StudioError(`${a.name} has no sound.`);
     const r = detectBeats(s.samples, s.rate);
     // The steady beat when the music has one; else the hits (onsets).
     const beats = (r.beats.length >= 4 ? r.beats : r.onsets).map((b) => Math.round(b * 1000) / 1000);
     this.learn(id, assetId, { beats, bpm: r.bpm });
+    this.heardBeats.add(key);
     this.d.log.info('studio.beats', { beats: beats.length, bpm: r.bpm });
     return { beats, bpm: r.bpm };
   }

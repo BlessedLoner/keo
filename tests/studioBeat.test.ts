@@ -77,6 +77,11 @@ describe('Cut to the beat', () => {
     const analysed = f.jobs.filter((j) => j.kind === 'asset_audio').length;
     await s.beatCut(p.id, { every: 1 });
     expect(f.jobs.filter((j) => j.kind === 'asset_audio').length).toBe(analysed);
+    // Beats kept by an older Keo are found again after a restart, once.
+    (s as unknown as { heardBeats: Set<string> }).heardBeats.clear();
+    (s as unknown as { learn: (p: string, a: string, o: object) => void }).learn(p.id, song.id, { beats: [0.1, 0.7, 1.3, 1.9], bpm: 100 });
+    expect(await s.analyzeBeats(p.id, song.id)).toEqual({ beats, bpm: 120 });
+    expect(f.jobs.filter((j) => j.kind === 'asset_audio').length).toBe(analysed + 1);
     // One undo puts the clips back.
     s.undoEdit(p.id);
     s.undoEdit(p.id);

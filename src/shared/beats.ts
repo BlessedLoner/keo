@@ -3,7 +3,7 @@ export const BEAT_RATE = 11025;
 
 /**
  * Onsets (sudden rises in loudness) and, when the sound has a steady pulse, the beat grid and
- * tempo. A simple energy-flux method: good enough to put cuts on the beat of pop music.
+ * tempo (trackBeats finds the beats; here it is only decided whether there is a pulse at all).
  */
 export function detectBeats(pcm: Int16Array, rate = BEAT_RATE): { onsets: number[]; beats: number[]; bpm: number | null } {
   const hop = 256;
@@ -45,7 +45,7 @@ export function detectBeats(pcm: Int16Array, rate = BEAT_RATE): { onsets: number
   // Tempo: autocorrelation of the flux over 60–180 BPM, gently preferring ~120.
   const minLag = Math.round((fps * 60) / 180);
   const maxLag = Math.round((fps * 60) / 60);
-  let bestLag = 0;
+  let pulse = false;
   let best = 0;
   let mean = 0;
   let count = 0;
@@ -59,52 +59,23 @@ export function detectBeats(pcm: Int16Array, rate = BEAT_RATE): { onsets: number
     count++;
     if (s * w > best) {
       best = s * w;
-      bestLag = lag;
+      pulse = true;
     }
   }
   mean /= Math.max(1, count);
   let zero = 0;
   for (let f = 0; f < frames; f++) zero += flux[f]! * flux[f]!;
   zero /= frames;
-  const periodic = bestLag > 0 && best > mean * 1.15 && zero > 0;
+  const periodic = pulse && best > mean * 1.15 && zero > 0;
   if (!periodic) return { onsets, beats: onsets, bpm: null };
-  // Phase: the grid offset that lands on the most flux.
-  let bestPhase = 0;
-  let phaseScore = -1;
-  for (let p = 0; p < bestLag; p++) {
-    let s = 0;
-    for (let f = p; f < frames; f += bestLag) s += flux[f]!;
-    if (s > phaseScore) {
-      phaseScore = s;
-      bestPhase = p;
-    }
-  }
-  // The lag is a whole number of frames (about 23 ms), so the tempo and phase are refined on the
-  // onsets themselves (least squares), and each beat then moves onto an onset within 60 ms: a grid
-  // that drifted 20 ms a beat would be off the music within a few seconds.
-  const ms = (t: number) => Math.round(t * 1000) / 1000;
-  let period = (bestLag * hop) / rate;
-  let phase = (bestPhase * hop + shift) / rate;
-  for (let pass = 0; pass < 2; pass++) {
-    const pts = onsets.map((o) => ({ k: Math.round((o - phase) / period), o })).filter((p) => Math.abs(p.o - (phase + p.k * period)) < period * 0.25);
-    if (pts.length < 4) break;
-    const n = pts.length;
-    const mk = pts.reduce((a, p) => a + p.k, 0) / n;
-    const mo = pts.reduce((a, p) => a + p.o, 0) / n;
-    const vk = pts.reduce((a, p) => a + (p.k - mk) ** 2, 0);
-    if (vk <= 0) break;
-    const fit = pts.reduce((a, p) => a + (p.k - mk) * (p.o - mo), 0) / vk;
-    if (fit < period * 0.8 || fit > period * 1.2) break;
-    period = fit;
-    phase = mo - fit * mk;
-  }
-  phase = ((phase % period) + period) % period;
-  const end = (frames * hop + win) / rate;
-  const beats: number[] = [];
-  for (let t = phase; t < end; t += period) {
-    const close = onsets.reduce<number | null>((b, o) => (Math.abs(o - t) <= 0.06 && (b === null || Math.abs(o - t) < Math.abs(b - t)) ? o : b), null);
-    beats.push(ms(close ?? t));
-  }
+  // The beats themselves, followed through the song. A sound too short or too loose for that keeps its hits.
+  const beats = trackBeats(pcm, rate);
+  if (beats.length < 4) return { onsets, beats: onsets, bpm: null };
+  // The tempo over the whole song, not from one rounded step.
+  const n = beats.length;
+  const mk = (n - 1) / 2;
+  const mb = beats.reduce((a, b) => a + b, 0) / n;
+  const period = beats.reduce((a, b, k) => a + (k - mk) * (b - mb), 0) / beats.reduce((a, _, k) => a + (k - mk) ** 2, 0);
   return { onsets, beats, bpm: Math.round(60 / period) };
 }
 
