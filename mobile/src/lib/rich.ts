@@ -15,7 +15,7 @@ export interface Inline {
 
 export type Block =
   | { kind: 'para' | 'heading' | 'quote'; spans: Inline[] }
-  | { kind: 'list'; ordered: boolean; items: Inline[][] }
+  | { kind: 'list'; ordered: boolean; items: Inline[][]; /** The first number, when it is not 1. */ start?: number }
   | { kind: 'code'; text: string }
   | { kind: 'table'; head: Inline[][]; rows: Inline[][][] }
   /** A message or email the user will send: shown on its own, ready to copy. */
@@ -127,7 +127,7 @@ export function parseRich(text: string): Block[] {
       const ordered = !!item[2];
       const prev = blocks[blocks.length - 1];
       if (prev && prev.kind === 'list' && prev.ordered === ordered) prev.items.push(parseInline(item[3]!));
-      else blocks.push({ kind: 'list', ordered, items: [parseInline(item[3]!)] });
+      else blocks.push({ kind: 'list', ordered, items: [parseInline(item[3]!)], ...(ordered && Number(item[2]) > 1 ? { start: Number(item[2]) } : {}) });
       continue;
     }
     if (!line.trim()) {
@@ -190,7 +190,7 @@ export function plainText(text: string): string {
         : b.kind === 'draft'
           ? draftText(b)
           : b.kind === 'list'
-            ? b.items.map((it, i) => `${b.ordered ? `${i + 1}.` : '•'} ${line(it)}`).join('\n')
+            ? b.items.map((it, i) => `${b.ordered ? `${i + (b.start ?? 1)}.` : '•'} ${line(it)}`).join('\n')
             : b.kind === 'table'
               ? b.rows.map((r) => r.map((c, k) => (k === 0 ? line(c) : `${line(b.head[k] ?? [])}: ${line(c)}`)).join('\n')).join('\n\n')
               : line(b.spans),
@@ -203,3 +203,6 @@ export function plainText(text: string): string {
 export function draftText(b: Extract<Block, { kind: 'draft' }>): string {
   return `${b.subject ? `Subject: ${b.subject}\n\n` : ''}${stripMarks(b.text)}`.trim();
 }
+
+/** One paragraph of a draft, its own lines kept (a list stays as written), without heading marks. */
+export const draftSpans = (paragraph: string): Inline[] => parseInline(paragraph.replace(/^#{1,4}\s+/gm, ''));

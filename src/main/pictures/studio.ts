@@ -27,6 +27,8 @@ export interface PictureAi {
     o: {
       image: Buffer;
       name: string;
+      /** More pictures the change uses (the jacket, the product, the place…), in the order the description names them. */
+      others?: Array<{ image: Buffer; name: string }>;
       prompt: string;
       size: string;
       quality: string;
@@ -281,6 +283,7 @@ export class PictureStudio {
     source: string,
     prompt: string,
     o: {
+      others?: string[];
       name: string;
       size: string;
       quality: string;
@@ -295,14 +298,20 @@ export class PictureStudio {
         "no_ai",
         "Changing pictures with AI needs your Keo account (Settings → Providers) or an OpenAI API key.",
       );
-    this.checkSource(source);
-    const bytes = fs.readFileSync(source);
-    if (bytes.length > 25 * 1024 * 1024)
-      throw new PictureError("too_large", "That picture is larger than 25 MB.");
+    const read = (file: string) => {
+      this.checkSource(file);
+      const bytes = fs.readFileSync(file);
+      if (bytes.length > 25 * 1024 * 1024)
+        throw new PictureError("too_large", `${path.basename(file)} is larger than 25 MB.`);
+      return bytes;
+    };
+    const bytes = read(source);
+    const others = (o.others ?? []).map((f) => ({ image: read(f), name: path.basename(f) }));
     const png = await ai.edit(
       {
         image: bytes,
         name: path.basename(source),
+        ...(others.length ? { others } : {}),
         prompt,
         size: o.size,
         quality: o.quality,

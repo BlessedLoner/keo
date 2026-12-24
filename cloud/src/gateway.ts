@@ -571,7 +571,7 @@ export function keoSideProblem(status: number, message: string): boolean {
 }
 
 /** Picture models to use, best first (OpenRouter ids). */
-export const IMAGE_MODELS = ['openai/gpt-image-2', 'google/gemini-3.1-flash-image'];
+export const IMAGE_MODELS = ['openai/gpt-image-2.6-sunburst', 'openai/gpt-image-2', 'google/gemini-3.1-flash-image'];
 /** Speech-to-text models (they hear audio), best first. */
 export const STT_MODELS = ['google/gemini-3.5-flash-lite', 'qwen/qwen3.8-omni-flash'];
 
@@ -642,13 +642,16 @@ export function wavSeconds(bytes: Uint8Array): number {
 }
 
 /** Picture shapes the app asks for, as OpenRouter aspect ratios. */
+/** The most pictures one edit may use (the picture itself and what goes into it). */
+const MAX_REFERENCES = 6;
+const SHAPES = ['1:1', '4:5', '9:16', '16:9', '3:2', '2:3'];
 const ASPECT: Record<string, string> = { '1024x1024': '1:1', '1536x1024': '3:2', '1024x1536': '2:3' };
 
 /**
  * What is held before a search, picture, voice or listening call (US$): above what each really costs,
  * so the hold is never short. The real cost from OpenRouter replaces it afterwards.
  */
-export const HOLD = { search: 0.05, picture: 0.08, voicePerSecond: 0.0015, listenPerSecond: 0.0002 } as const;
+export const HOLD = { search: 0.05, picture: 0.08, reference: 0.03, voicePerSecond: 0.0015, listenPerSecond: 0.0002 } as const;
 
 export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitUntil: (p: Promise<unknown>) => void; now?: () => number }): Promise<Response> {
   const url = new URL(req.url);
@@ -848,7 +851,7 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       return json(200, { results: results.slice(0, count) });
     }
 
-    // Pictures: a new one from a description, or a changed copy of one (base64 in, base64 out).
+    // Pictures: a new one from a description, a changed copy of one, or one made from several (base64 in, base64 out).
     if (req.method === 'POST' && route === '/v1/images') {
       const a = await media('images');
       if (a instanceof Response) return a;
@@ -856,12 +859,17 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       if (body instanceof Response) return body;
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 4000) : '';
       if (!prompt) return fail(400, 'Describe the picture.', 'no_prompt', 'invalid_request_error');
-      const image = body.image as { data?: unknown; type?: unknown } | undefined;
-      const ref = image && typeof image.data === 'string' && typeof image.type === 'string' && /^image\/(png|jpeg|webp)$/.test(image.type) ? `data:${image.type};base64,${image.data}` : null;
+      // `images`: several, in the order the description names them; `image`: just one.
+      const given = (Array.isArray(body.images) ? body.images : body.image ? [body.image] : []) as Array<{ data?: unknown; type?: unknown } | null>;
+      if (given.length > MAX_REFERENCES) return fail(400, `Use at most ${MAX_REFERENCES} pictures at once.`, 'too_many_pictures', 'invalid_request_error');
+      const refs = given.flatMap((p) => (p && typeof p.data === 'string' && p.data && typeof p.type === 'string' && /^image\/(png|jpeg|webp)$/.test(p.type) ? [`data:${p.type};base64,${p.data}`] : []));
+      // Never a picture made without one the user gave.
+      if (refs.length < given.length) return fail(400, 'One of the pictures could not be used. Send JPG, PNG or WebP pictures.', 'bad_picture', 'invalid_request_error');
       const quality = typeof body.quality === 'string' && ['low', 'medium', 'high'].includes(body.quality) ? body.quality : undefined;
       const background = body.background === 'transparent' || body.background === 'opaque' ? body.background : undefined;
-      const aspect = typeof body.size === 'string' ? ASPECT[body.size] : undefined;
-      const h = await holdFor(a, HOLD.picture, 'picture');
+      const aspect = typeof body.aspect === 'string' && SHAPES.includes(body.aspect) ? body.aspect : typeof body.size === 'string' ? ASPECT[body.size] : undefined;
+      const hold = HOLD.picture + Math.max(0, refs.length - 1) * HOLD.reference;
+      const h = await holdFor(a, hold, 'picture');
       if (h instanceof Response) return h;
       // The chosen model first; when the service no longer offers it, the next one (a model can be
       // retired at any time — every picture failing because of that is worse than a different model).
@@ -877,7 +885,8 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
             ...(aspect ? { aspect_ratio: aspect } : {}),
             ...(quality ? { quality } : {}),
             ...(background ? { background } : {}),
-            ...(ref ? { input_references: [{ type: 'image_url', image_url: { url: ref } }] } : {}),
+            ...(background === 'transparent' ? { output_format: 'png' } : {}),
+            ...(refs.length ? { input_references: refs.map((url) => ({ type: 'image_url', image_url: { url } })) } : {}),
           },
           a.user.id,
         );
@@ -891,9 +900,9 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       const data = (await up.json()) as { data?: Array<{ b64_json?: string; media_type?: string }>; usage?: { cost?: number } };
       const pic = data.data?.find((d) => typeof d.b64_json === 'string');
       // A picture with no cost reported is counted at what was held.
-      done(a, h, { cost: Number(data.usage?.cost) || (pic ? HOLD.picture : 0), images: pic ? 1 : 0 });
+      done(a, h, { cost: Number(data.usage?.cost) || (pic ? hold : 0), images: pic ? 1 : 0 });
       if (!pic) return fail(502, 'The picture service returned no picture.', 'no_picture', 'api_error');
-      return json(200, { b64: pic.b64_json, mediaType: pic.media_type ?? 'image/png' });
+      return json(200, { b64: pic.b64_json, mediaType: pic.media_type ?? 'image/png', ...(refs.length > 1 ? { references: refs.length } : {}) });
     }
 
     // Keo's voice: text read aloud word for word (a WAV file), in one of Keo's voices.

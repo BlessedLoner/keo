@@ -1,4 +1,4 @@
-import type { CallPc, ChatEngine } from './chatEngine';
+import type { CallPc, ChatEngine, ChatPicture, MadePicture } from './chatEngine';
 import { titleFrom } from './chatEngine';
 import { newId, type ChatStore, type PhoneMessage } from './chatStore';
 
@@ -28,6 +28,16 @@ export interface Attachment {
 
 /** The latest messages with pictures whose pictures go to Keo's AI (older ones are described by the chat). */
 const PICTURE_MESSAGES = 3;
+
+/** The conversation's pictures that can be changed, oldest first (the latest twelve). */
+export function picturesOf(history: readonly PhoneMessage[]): ChatPicture[] {
+  return history
+    .flatMap((m): ChatPicture[] => {
+      if (m.role === 'user') return (Array.isArray(m.meta.attachments) ? (m.meta.attachments as Attachment[]) : []).filter((a) => a.kind === 'image' && a.uri).map((a) => ({ uri: a.uri, by: 'user', about: m.content }));
+      return (Array.isArray(m.meta.pictures) ? (m.meta.pictures as MadePicture[]) : []).filter((p) => p.uri).map((p) => ({ uri: p.uri, by: 'keo', about: p.prompt }));
+    })
+    .slice(-12);
+}
 
 export class ChatController {
   private readonly running = new Map<string, { controller: AbortController; messageId: string; text: string }>();
@@ -121,6 +131,7 @@ export class ChatController {
         if (urls.length) images[m.id] = urls;
       }
     }
+    const made: MadePicture[] = [];
     let final: PhoneMessage;
     try {
       const r = await this.d.engine.reply(
@@ -136,7 +147,7 @@ export class ChatController {
           }
         },
         controller.signal,
-        { voice, images, ...(pc ? { pc } : {}) },
+        { voice, images, pictures: picturesOf(history), onPicture: (p) => made.push(p), ...(pc ? { pc } : {}) },
       );
       final = {
         ...reply,
@@ -154,6 +165,8 @@ export class ChatController {
       if (controller.signal.aborted) final = { ...reply, content: soFar, status: 'cancelled' };
       else final = { ...reply, content: soFar, status: 'error', meta: { ...reply.meta, error: e instanceof Error ? e.message : String(e) } };
     }
+    // Whatever happened afterwards, a picture that was made is shown.
+    if (made.length) final = { ...final, meta: { ...final.meta, pictures: made } };
     // Talked over before Keo said anything: there is no reply to keep.
     if (voice && final.status === 'cancelled' && !this.running.get(id)?.text) {
       await s.deleteMessage(reply.id);

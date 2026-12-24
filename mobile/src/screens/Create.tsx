@@ -30,6 +30,7 @@ import {
   type VideoChoice,
   type VideoLook,
   type VideoMode,
+  keepCreation,
 } from '../lib/create';
 import { newId } from '../lib/chatStore';
 import { useKeo } from '../keo';
@@ -133,10 +134,7 @@ function useCreations() {
   }, [load]);
   const save = useCallback(
     async (c: Creation) => {
-      const all = JSON.parse((await chat?.store.getMeta('creations')) ?? '[]') as Creation[];
-      const next = [c, ...all.filter((x) => x.id !== c.id)].slice(0, 60);
-      await chat?.store.setMeta('creations', JSON.stringify(next));
-      setItems(next);
+      if (chat) setItems(await keepCreation(chat.store, c));
     },
     [chat],
   );

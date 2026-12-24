@@ -3,7 +3,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
-import { draftText, parseRich, type Block, type Inline } from '../lib/rich';
+import { draftSpans, draftText, parseRich, type Block, type Inline } from '../lib/rich';
 import { color, font, radius, space, type } from '../theme';
 
 /**
@@ -37,7 +37,7 @@ function BlockView({ b }: { b: Block }) {
       <View style={{ gap: 6 }}>
         {b.items.map((it, j) => (
           <View key={j} style={{ flexDirection: 'row', gap: space.sm }}>
-            <Text style={[type.body, { color: color.text2, minWidth: 16 }]}>{b.ordered ? `${j + 1}.` : '•'}</Text>
+            <Text style={[type.body, { color: color.text2, minWidth: 16 }]}>{b.ordered ? `${j + (b.start ?? 1)}.` : '•'}</Text>
             <Text selectable style={[type.body, { flex: 1 }]}>
               <Spans spans={it} />
             </Text>
@@ -112,7 +112,7 @@ function Draft({ b }: { b: Extract<Block, { kind: 'draft' }> }) {
         ) : null}
         {b.text.split(/\n{2,}/).map((p, k) => (
           <Text key={k} selectable style={type.body}>
-            <Spans spans={parseRich(p).flatMap((x) => (x.kind === 'para' || x.kind === 'heading' || x.kind === 'quote' ? x.spans : [{ text: p }]))} />
+            <Spans spans={draftSpans(p)} />
           </Text>
         ))}
       </View>

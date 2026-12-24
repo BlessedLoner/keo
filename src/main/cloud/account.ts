@@ -424,11 +424,14 @@ export class KeoAccount {
   }
 
   /** A new picture, or a changed copy of `image` (counts toward the plan's daily pictures). */
-  async image(o: { prompt: string; size: string; quality: string; background: string; image?: { data: Buffer; type: string } }, signal: AbortSignal): Promise<{ bytes: Buffer; mediaType: string }> {
-    const { image, ...rest } = o;
-    const r = await this.post('/images', { ...rest, ...(image ? { image: { data: image.data.toString('base64'), type: image.type } } : {}) }, signal);
-    const j = (await r.json().catch(() => ({}))) as { b64?: string; mediaType?: string };
+  async image(o: { prompt: string; size: string; quality: string; background: string; images?: Array<{ data: Buffer; type: string }> }, signal: AbortSignal): Promise<{ bytes: Buffer; mediaType: string }> {
+    const { images = [], ...rest } = o;
+    const sent = images.map((p) => ({ data: p.data.toString('base64'), type: p.type }));
+    const r = await this.post('/images', { ...rest, ...(sent.length > 1 ? { images: sent } : sent.length ? { image: sent[0] } : {}) }, signal);
+    const j = (await r.json().catch(() => ({}))) as { b64?: string; mediaType?: string; references?: number };
     if (!j.b64) throw new AccountError('Keo Cloud returned no picture.');
+    // An older Keo Cloud would leave the pictures out: said, not shown as if it had worked.
+    if (sent.length > 1 && j.references !== sent.length) throw new AccountError('Keo Cloud did not use all of the pictures, so this one was not kept.');
     return { bytes: Buffer.from(j.b64, 'base64'), mediaType: j.mediaType ?? 'image/png' };
   }
 

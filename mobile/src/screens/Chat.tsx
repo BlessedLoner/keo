@@ -10,7 +10,9 @@ import { useKeo } from '../keo';
 import { color, font, radius, space, type } from '../theme';
 import { Empty, KeoFace, Screen } from '../ui';
 import { AccountButton } from './Account';
+import { MadePictures } from './MadePictures';
 import { Rich } from './Rich';
+import type { MadePicture } from '../lib/chatEngine';
 import { plainText } from '../lib/rich';
 import * as ImagePicker from 'expo-image-picker';
 import { newId } from '../lib/chatStore';
@@ -483,11 +485,13 @@ function Bubble({ m, live, onAnswer }: { m: PhoneMessage; live: string | null; o
   // Keo's next-step buttons: from the phone's reply itself, or the box Keo showed on the PC.
   const own = m.meta.nextStep as NextStepMeta | undefined;
   const next = own && Array.isArray(own.options) ? own : ((m.meta.tools as Array<{ nextStep?: NextStepMeta }> | undefined) ?? []).map((t) => t.nextStep).filter((n): n is NextStepMeta => !!n && typeof n.recap === 'string').pop();
+  const pictures = ((m.meta.pictures as MadePicture[] | undefined) ?? []).filter((p) => typeof p?.uri === 'string');
   // One chip per website (five pages of one site are one source to the reader).
   const sources = ((m.meta.sources as Array<{ title: string; url: string }> | undefined) ?? []).filter((x, i, all) => typeof x?.url === 'string' && all.findIndex((y) => typeof y?.url === 'string' && hostOf(y.url) === hostOf(x.url)) === i).slice(0, 5);
   return (
     <View style={{ gap: space.xs }}>
-      {m.status === 'streaming' && !text ? <Thinking /> : <Rich text={text} />}
+      {m.status === 'streaming' && !text ? <Thinking /> : text ? <Rich text={text} /> : null}
+      {pictures.length > 0 && <MadePictures list={pictures} />}
       {sources.length > 0 && m.status !== 'streaming' && (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.xs }}>
           {sources.map((x) => (

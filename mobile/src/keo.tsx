@@ -11,14 +11,14 @@ import { EMPTY_SNAPSHOT, primaryPc } from './lib/remoteState';
 import { ChatController } from './lib/chatController';
 import { ChatEngine, describePc, pickModel } from './lib/chatEngine';
 import { CloudTools } from './lib/cloudTools';
-import type { ChatStore } from './lib/chatStore';
+import { newId, type ChatStore } from './lib/chatStore';
 import { PhoneSync } from './lib/phoneSync';
 import { VoiceApi } from './lib/voice';
-import { CreateApi } from './lib/create';
+import { CreateApi, keepCreation } from './lib/create';
 import { EditAi } from './lib/reelEdit';
 import { deleteChatStore, openChatStore } from './sqliteStore';
 import { streamPost } from './streamPost';
-import { imageDataUrl } from './media';
+import { imageDataUrl, keepPicture } from './media';
 import { crashToken } from './Crash';
 import { currentVoice } from './voiceChoice';
 
@@ -145,6 +145,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
       const sync = new PhoneSync({ store, fetch: (u, i) => fetch(u, i), gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), pulled: bump });
       const cloud = new CloudTools({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) });
       void cloud.refresh();
+      const create = new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) });
       const engine = new ChatEngine({
         gatewayUrl: KEO_CLOUD.gatewayUrl,
         token: () => auth.token(),
@@ -153,6 +154,16 @@ export function KeoProvider({ children }: { children: ReactNode }) {
         model: (turn) => pickModel(cloud.allowedModels(), turn),
         search: (query, signal) => cloud.search(query, signal),
         replyStyle: async () => { const v = await store.getMeta("pref.replyStyle"); return v === "short" || v === "detailed" ? v : "auto"; },
+        picture: async (o, signal) => {
+          const pictures = await Promise.all(o.uris.map(imageDataUrl));
+          if (pictures.some((p) => !p)) throw new Error('One of those pictures is no longer on this phone. Add it again.');
+          const r = await create.chatPicture({ prompt: o.prompt, pictures: pictures as string[], shape: o.shape, cutout: o.cutout }, signal);
+          const id = newId();
+          const uri = await keepPicture(id, r.b64, r.mediaType);
+          // Also in Create, under Recent.
+          await keepCreation(store, { id, kind: 'picture', prompt: o.prompt, uri, createdAt: new Date().toISOString(), credits: 0 });
+          return { uri, name: uri.split('/').pop()! };
+        },
         pcContext: () => describePc(remoteRef.current.snapshot, primaryPc(remoteRef.current.snapshot)?.id ?? null),
         askPc: async (request) => {
           const pc = primaryPc(remoteRef.current.snapshot);
@@ -164,7 +175,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
         },
       });
       const controller = new ChatController({ store, engine, changed: bump, synced: () => void sync.sync().then(bump), loadImage: imageDataUrl });
-      const services = { store, controller, sync, cloud, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), voice: () => currentVoice().id }), edit: new EditAi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), model: (images) => pickModel(cloud.allowedModels(), { text: '', voice: false, images }) }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
+      const services = { store, controller, sync, cloud, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), voice: () => currentVoice().id }), edit: new EditAi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), model: (images) => pickModel(cloud.allowedModels(), { text: '', voice: false, images }) }), create };
       chatRef.current = services;
       setChat(services);
       void sync.sync().then(bump);

@@ -184,9 +184,10 @@ describe('picture capabilities', () => {
     expect('rejected' in none && none.rejected).toMatch(/OpenAI API key/);
     await h.close();
     const calls: string[] = [];
+    const others: string[][] = [];
     const ai: PictureAi = {
       generate: async (o) => (calls.push(`gen:${o.prompt}:${o.quality}`), Buffer.from('png-gen')),
-      edit: async (o) => (calls.push(`edit:${o.name}:${o.background}`), Buffer.from('png-edit')),
+      edit: async (o) => (calls.push(`edit:${o.name}:${o.background}`), others.push(...(o.others ?? []).map((x) => [x.name, x.image.toString()])), Buffer.from('png-edit')),
     };
     const { pic, docs } = setup({ ai });
     h.services.settings.update({ autonomy: { level: 'hands_free' } });
@@ -197,6 +198,15 @@ describe('picture capabilities', () => {
     expect(fs.readFileSync(g.path, 'utf8')).toBe('png-gen');
     const e = ok<{ path: string }>(await run('picture.ai_edit', { source: pic, instruction: 'remove the background', background: 'transparent' }));
     expect(e.path).toBe(path.join(docs, 'Keo', 'Keo new logo no background.png'));
+    // Two pictures in one change: both go, in order; one outside the allowed folders stops it.
+    const jacket = path.join(path.dirname(pic), 'jacket.png');
+    fs.writeFileSync(jacket, 'jacket-bytes');
+    const two = ok<{ path: string }>(await run('picture.ai_edit', { source: pic, others: [jacket], instruction: 'put the jacket of picture 2 on the person in picture 1' }));
+    expect(fs.existsSync(two.path)).toBe(true);
+    expect(others).toEqual([['jacket.png', 'jacket-bytes']]);
+    calls.pop();
+    const out = await run('picture.ai_edit', { source: pic, others: ['C:\\Windows\\x.png'], instruction: 'use picture 2' });
+    expect('rejected' in out && out.rejected).toMatch(/outside the folders/);
     expect(calls).toEqual(['gen:a futuristic robot logo:medium', 'edit:Keo new logo.jpeg:transparent']);
   });
 

@@ -20,7 +20,7 @@ SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS
 # Settings → Variables) any time; see openrouter.ai/models for what exists and what it costs.
 KEO_SEARCH_MODEL = "openai/gpt-4o-mini"
 KEO_SEARCH_ENGINE = "exa"
-KEO_IMAGE_MODEL = "openai/gpt-image-2"
+KEO_IMAGE_MODEL = "openai/gpt-image-2.6-sunburst"
 KEO_STT_MODEL = "google/gemini-3.5-flash-lite"
 # Keo's voices are in src/voices.ts; KEO_VOICES (JSON) replaces any of them.
 KEO_SUPPORT_EMAIL = "support@heykeo.com"

@@ -333,18 +333,34 @@ describe('Keo Cloud gateway', () => {
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ b64: 'UElD', mediaType: 'image/png' });
     const sent = w.upstream[0]!.body;
-    expect(sent).toMatchObject({ model: 'openai/gpt-image-2', aspect_ratio: '3:2', quality: 'high', input_references: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } }] });
+    expect(sent).toMatchObject({ model: 'openai/gpt-image-2.6-sunburst', aspect_ratio: '3:2', quality: 'high', input_references: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } }] });
     expect(sent.background).toBeUndefined();
     await w.settle();
     expect(w.usage.get(`u-ana|${DAY}`)).toMatchObject({ images: 1, cost_usd: 0.01 });
   });
 
+  it('makes one picture from several, in their order, and never leaves one out quietly', async () => {
+    w.setPlan('pro');
+    const pic = (data: string, type = 'image/jpeg') => ({ data, type });
+    const r = await w.call('/v1/images', { token: 'tok-ana', body: { prompt: 'the jacket of picture 2 on picture 1', aspect: '9:16', background: 'transparent', images: [pic('QUJD'), pic('REVG', 'image/png')] } });
+    expect(await r.json()).toEqual({ b64: 'UElD', mediaType: 'image/png', references: 2 });
+    const sent = w.upstream[0]!.body as { input_references: Array<{ image_url: { url: string } }> };
+    expect(sent).toMatchObject({ aspect_ratio: '9:16', background: 'transparent', output_format: 'png' });
+    expect(sent.input_references.map((x) => x.image_url.url)).toEqual(['data:image/jpeg;base64,QUJD', 'data:image/png;base64,REVG']);
+    const heic = await w.call('/v1/images', { token: 'tok-ana', body: { prompt: 'x', images: [pic('QUJD'), pic('REVG', 'image/heic')] } });
+    expect((await err(heic)).code).toBe('bad_picture');
+    const many = await w.call('/v1/images', { token: 'tok-ana', body: { prompt: 'x', images: Array.from({ length: 7 }, () => pic('QUJD')) } });
+    expect((await err(many)).code).toBe('too_many_pictures');
+    expect(w.upstream).toHaveLength(1);
+  });
+
   it('a picture or speech model the service has retired is replaced by the next one (nothing fails because of it)', async () => {
     w.setPlan('pro');
+    w.goneModels.add('openai/gpt-image-2.6-sunburst');
     w.goneModels.add('openai/gpt-image-2');
     const r = await w.call('/v1/images', { token: 'tok-ana', body: { prompt: 'a red bicycle' } });
     expect(r.status).toBe(200);
-    expect(w.upstream.map((u) => u.body.model)).toEqual(['openai/gpt-image-2', 'google/gemini-3.1-flash-image']);
+    expect(w.upstream.map((u) => u.body.model)).toEqual(['openai/gpt-image-2.6-sunburst', 'openai/gpt-image-2', 'google/gemini-3.1-flash-image']);
   });
 
   it('speaks text in the chosen voice as a WAV file, and counts the seconds', async () => {

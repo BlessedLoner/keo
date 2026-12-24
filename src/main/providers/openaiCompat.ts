@@ -334,14 +334,12 @@ export class OpenAICompatProvider implements ChatProvider {
   }
 
   /** A changed copy of a picture, as described (PNG). */
-  async editImage(o: { model: string; image: Buffer; name: string; prompt: string; size: string; quality: string; background: 'auto' | 'transparent' | 'opaque' }, signal: AbortSignal): Promise<Buffer> {
+  async editImage(o: { model: string; image: Buffer; name: string; others?: Array<{ image: Buffer; name: string }>; prompt: string; size: string; quality: string; background: 'auto' | 'transparent' | 'opaque' }, signal: AbortSignal): Promise<Buffer> {
     if (this.kind !== 'openai') throw new ProviderError('unconfigured', 'Changing pictures with AI is only available through the OpenAI provider.');
     try {
-      const ext = (o.name.split('.').pop() ?? 'png').toLowerCase();
-      const type = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
-      const file = await toFile(o.image, o.name, { type });
+      const files = await Promise.all([{ image: o.image, name: o.name }, ...(o.others ?? [])].map((p) => toFile(p.image, p.name, { type: pictureType(p.name) })));
       const r = await this.client().images.edit(
-        { model: o.model, image: file, prompt: o.prompt, n: 1, size: o.size as never, quality: o.quality as never, ...(o.background !== 'auto' ? { background: o.background } : {}), output_format: 'png' } as never,
+        { model: o.model, image: files.length > 1 ? files : files[0], prompt: o.prompt, n: 1, size: o.size as never, quality: o.quality as never, ...(o.background !== 'auto' ? { background: o.background } : {}), output_format: 'png' } as never,
         { signal },
       );
       const b64 = (r as { data?: Array<{ b64_json?: string }> }).data?.[0]?.b64_json;
@@ -364,6 +362,12 @@ export class OpenAICompatProvider implements ChatProvider {
       throw mapOpenAIError(err, signal, this.label);
     }
   }
+}
+
+/** A picture file's type from its name. */
+export function pictureType(name: string): string {
+  const ext = (name.split('.').pop() ?? 'png').toLowerCase();
+  return ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
 }
 
 const LABEL: Record<Kind, string> = { openai: 'OpenAI', openrouter: 'OpenRouter', local: 'Local model (OpenAI-compatible)', keo: 'Keo' };

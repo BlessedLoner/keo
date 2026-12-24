@@ -1,3 +1,4 @@
+import { pictureType } from './providers/openaiCompat';
 import { CodeNotes } from './projects/codebase';
 import { Outreach } from './outreach/outreach';
 import { outreachCapabilities } from './capabilities/outreachTools';
@@ -1041,9 +1042,8 @@ export class Services {
             ? {
                 generate: async (o, signal) => this.asPng(await this.cloudPicture(() => this.account.image(o, signal)), d),
                 edit: async (o, signal) => {
-                  const ext = (o.name.split('.').pop() ?? 'png').toLowerCase();
-                  const type = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
-                  return this.asPng(await this.cloudPicture(() => this.account.image({ prompt: o.prompt, size: o.size, quality: o.quality, background: o.background, image: { data: o.image, type } }, signal)), d);
+                  const images = [{ image: o.image, name: o.name }, ...(o.others ?? [])].map((p) => ({ data: p.image, type: pictureType(p.name) }));
+                  return this.asPng(await this.cloudPicture(() => this.account.image({ prompt: o.prompt, size: o.size, quality: o.quality, background: o.background, images }, signal)), d);
                 },
               }
             : null;

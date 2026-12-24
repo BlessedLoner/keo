@@ -168,8 +168,8 @@ export function pictureCapabilities(d: PictureDeps): AnyCapability[] {
     version: '1.0.0',
     title: 'Change a picture with AI',
     description:
-      'Change an existing picture with the user’s OpenAI image model when local edits cannot do it: redesign or restyle it, change colours of objects, add or remove objects, remove the background (background: transparent, instruction “remove the background”), extend the scene. The picture is sent to OpenAI, it costs money, and it always asks first. The result is a new PNG; the original is not changed.',
-    input: z.object({ source: Source, instruction: z.string().trim().min(3).max(4000), size: Size, background: z.enum(['auto', 'transparent', 'opaque']).default('auto'), name: Name, folder: Folder, open: z.boolean().default(false).describe('Also open it in its usual app (it is shown in the chat either way)') }).strict(),
+      'Change an existing picture with the user’s OpenAI image model when local edits cannot do it: redesign or restyle it, change colours of objects, add or remove objects, remove the background (background: transparent, instruction “remove the background”), extend the scene. It can also use up to five more pictures (`others`): put an outfit, product, logo, object, pet or character from one picture into another, swap a background or a place, combine people from the user’s photos into one scene, or copy a style. In the instruction call `source` picture 1 and the others picture 2, 3… in order, say exactly what is taken from which, and what must stay as it is (face, pose, light, text). Never use it to put one real person’s face on another person, to undress anyone, or to show a real person doing something they did not do. The pictures are sent to the picture model, it costs money, and it always asks first. The result is a new PNG; the originals are not changed.',
+    input: z.object({ source: Source, others: z.array(Source).max(5).optional().describe('More pictures the change uses, as picture 2, 3…'), instruction: z.string().trim().min(3).max(4000), size: Size.unwrap().default('auto').describe('auto keeps the picture’s own shape'), background: z.enum(['auto', 'transparent', 'opaque']).default('auto'), name: Name, folder: Folder, open: z.boolean().default(false).describe('Also open it in its usual app (it is shown in the chat either way)') }).strict(),
     output: z.object({ path: z.string(), opened: z.boolean() }),
     risk: 'medium',
     approval: 'always',
@@ -182,17 +182,17 @@ export function pictureCapabilities(d: PictureDeps): AnyCapability[] {
     modelVisible: true,
     verificationPolicy: 'OpenAI returned the changed picture and Keo saved it as a new file.',
     unavailableReason: () => aiOff(),
-    precheck: (i) => where(i.source, i.folder),
+    precheck: (i) => where(i.source, i.folder) ?? i.others?.map((f) => where(f)).find((x) => x) ?? null,
     preview: (i) => ({
-      summary: `Change ${path.basename(i.source)} with AI: “${i.instruction.slice(0, 140)}”`,
+      summary: `Change ${path.basename(i.source)}${i.others?.length ? ` with ${i.others.map((f) => path.basename(f)).join(', ')}` : ''} with AI: “${i.instruction.slice(0, 140)}”`,
       target: i.source,
       consequences: [cost(d.aiQuality()), 'Saves a new PNG; the original is not changed.'],
-      dataExport: `The picture and the instruction go to OpenAI (${d.aiModel()}).`,
+      dataExport: `The ${i.others?.length ? `${i.others.length + 1} pictures` : 'picture'} and the instruction go to OpenAI (${d.aiModel()}).`,
     }),
     auditView: (i) => ({ instructionLength: i.instruction.length, background: i.background, model: d.aiModel() }),
     async execute(i, ctx) {
       try {
-        const r = await d.studio.aiEdit(i.source, i.instruction, { name: i.name ?? baseName(i.source, i.background === 'transparent' ? 'no background' : 'AI edit'), size: i.size, quality: d.aiQuality(), background: i.background, ...(i.folder ? { folder: i.folder } : {}) }, ctx.signal);
+        const r = await d.studio.aiEdit(i.source, i.instruction, { ...(i.others?.length ? { others: i.others } : {}), name: i.name ?? baseName(i.source, i.background === 'transparent' ? 'no background' : 'AI edit'), size: i.size, quality: d.aiQuality(), background: i.background, ...(i.folder ? { folder: i.folder } : {}) }, ctx.signal);
         const opened = i.open ? await d.openPath(r.path).catch(() => false) : false;
         return { ...r, opened };
       } catch (e) {

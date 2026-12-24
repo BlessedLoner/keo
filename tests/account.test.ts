@@ -166,6 +166,10 @@ describe('Keo account', () => {
     const sent = cloud.sent('/v1/images') as unknown as { prompt: string; image: { data: string; type: string } };
     expect(sent.prompt).toBe('make the sky purple');
     expect(sent.image).toEqual({ data: Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64'), type: 'image/jpeg' });
+    // Several pictures: all of them go; an answer that did not use them all is refused.
+    const two = h.services.pictures.aiEdit(src, 'the hat of picture 2 on picture 1', { others: [made.path], name: 'hat', size: 'auto', quality: 'medium', background: 'auto', folder }, signal());
+    await expect(two).rejects.toThrow(/did not use all of the pictures/);
+    expect((cloud.sent('/v1/images') as unknown as { images: Array<{ type: string }> }).images.map((x) => x.type)).toEqual(['image/jpeg', 'image/png']);
     cloud.mediaStatus = 403;
     await expect(h.services.pictures.generate('a cat', { name: 'cat', size: '1024x1024', quality: 'medium', background: 'auto', folder }, signal())).rejects.toThrow(/not in the Free plan.*Nothing was made/);
     // With the user's own OpenAI key, 'auto' uses that key; 'keo' still uses the Keo account.

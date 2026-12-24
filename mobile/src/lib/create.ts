@@ -169,6 +169,23 @@ export class CreateApi {
     return this.call('images', { method: 'POST', body: JSON.stringify({ prompt, size, quality: 'medium', ...(reference ? { image: reference } : {}) }) });
   }
 
+  /** A picture made or changed in the chat, from the plan's pictures. `pictures`: data URLs, in the order the words name them. */
+  async chatPicture(o: { prompt: string; pictures: string[]; shape: Aspect | null; cutout: boolean }, signal: AbortSignal): Promise<{ b64: string; mediaType: string }> {
+    const images = o.pictures.map((u) => {
+      const m = /^data:([^;,]+);base64,(.+)$/s.exec(u);
+      if (!m) throw new Error('One of the pictures could not be read.');
+      return { type: m[1]!, data: m[2]! };
+    });
+    if (images.reduce((n, p) => n + p.data.length, 0) > 28_000_000) throw new Error('Those pictures are too big together. Use fewer or smaller ones.');
+    const r = await this.call<{ b64: string; mediaType: string; references?: number }>('images', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ prompt: o.prompt, quality: 'medium', ...(o.shape ? { aspect: o.shape } : {}), ...(o.cutout ? { background: 'transparent' } : {}), ...(images.length > 1 ? { images } : images.length ? { image: images[0] } : {}) }),
+    });
+    if (images.length > 1 && r.references !== images.length) throw new Error('Keo Cloud did not use all of your pictures, so this one was not kept.');
+    return r;
+  }
+
   /** Starts a Keo Studio AI request (paid in credits); returns its id and what it cost. */
   async run(req: StudioRequest): Promise<{ id: string; statusUrl: string; resultUrl: string; credits: number; left: number }> {
     const r = await this.call<{ request_id: string; status_url: string; response_url: string; credits: number; left: number }>('studio/run', { method: 'POST', body: JSON.stringify(req) });
@@ -252,6 +269,14 @@ export interface Creation {
   made?: string;
   /** A 480p draft that can be made 1080p: its request at Keo Cloud and its length. */
   draft?: { request: string; seconds: number; expiresAt: number | null } | null;
+}
+
+/** Puts a creation at the top of Recent (the newest sixty). */
+export async function keepCreation(store: { getMeta(k: string): Promise<string | null>; setMeta(k: string, v: string): Promise<void> }, c: Creation): Promise<Creation[]> {
+  const all = JSON.parse((await store.getMeta('creations')) ?? '[]') as Creation[];
+  const next = [c, ...all.filter((x) => x.id !== c.id)].slice(0, 60);
+  await store.setMeta('creations', JSON.stringify(next));
+  return next;
 }
 
 /** A clip just paid for, as Recent keeps it while it is made. */
