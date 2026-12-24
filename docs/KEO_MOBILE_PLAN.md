@@ -120,8 +120,14 @@ Built, not yet tried on a real phone:
   - A reply that was talked over is stopped at once and can never come back over the next one.
   - Screens: the wave (`WaveView.kt`, `voiceWave.ts`: the same drawing), the clock and the buttons; words only for an approval or a problem. The first call asks which voice to use.
   - Tests: `tests/callEcho.test.ts`, `tests/mobileVoice.test.ts`, `cloud/test/gateway.test.ts`.
+- The quick video editor, part 2 (2026-12-24). The Android parts are compiled only by an EAS build; nothing here has run on a phone yet:
+  - Styles and Keo's own edit (`src/lib/reelEdit.ts`): ten styles; "Let Keo edit" looks at up to 100 moments of the clips (`Looker.kt`: small numbered sheets for Keo's AI, and brightness, sharpness and change measured on the phone), keeps the best and cuts them on the song's beat. "Talking" picks whole sentences from what is said, without pauses or "um", with captions. When Keo's AI cannot be asked the phone chooses by itself and says so. Another style starts again from the user's own clips.
+  - Movement, changes between clips, colours and animated words (`src/lib/reelMotion.ts`): worked out once as lists of numbers over time; the preview and the video maker (`MoveEffect.kt`, `CardsOverlay.kt`, `Keys.kt`) only draw straight lines between them. The preview does not show the glitch's split colours; the finished video does.
+  - Eight songs and twelve sound effects made by Keo (`src/lib/reelSounds.ts`, `scripts/make_music.py`, `scripts/encode.ps1`): free to use anywhere. Cut on the beat (Keo's songs exactly, the user's own songs by listening: `src/shared/beats.ts`), quieter under speech, fades out at the end (`Loudness.kt`); effects are mixed on the phone (`EffectsLane.kt`).
+  - The preview uses two players in turn, so quick cuts do not stop.
+  - Carry on in Studio on the PC: the clips, then a `.keoreel` description (`src/shared/reelProject.ts`, `src/reelToPc.ts`); the PC opens it as a new project (`src/main/studio/phoneReel.ts`). Needs Keo 1.31.0 or later on the PC; the phone says so on an older one.
+  - Tests: `tests/mobileReelStyles.test.ts`, `tests/mobileReel.test.ts`.
 
 Not done yet (next):
-- Continue a phone edit in Keo Studio on the PC (the finished video can be sent now).
 - An Expo account + project id (needed for push and for building the app), then a test build on a real phone.
 - Deploying: the owner runs `npx wrangler deploy` in `cloud/` and adds the `KEO_SYNC_KEY` secret when ready.

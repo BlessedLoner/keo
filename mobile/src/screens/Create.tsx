@@ -205,7 +205,7 @@ function Home({ onOpen, show }: { onOpen: (p: Page) => void; show: Creation | nu
         <Card icon="image-outline" title="Picture or design" body="Describe it, or start from a photo." onPress={() => onOpen({ name: 'picture' })} />
         <Card icon="film-outline" title="AI video" body="From words, a picture or your photos. Real or anime, with sound." onPress={() => onOpen({ name: 'video' })} />
         {canEdit ? (
-          <Card icon="cut-outline" title="Quick video edit" body="Your clips into one video: cut, words, captions and music. No credits." onPress={() => onOpen({ name: 'reel', reel: newReel(), files: [] })} />
+          <Card icon="cut-outline" title="Quick video edit" body="Let Keo cut your best moments to music, or do it yourself: styles, songs, sounds, movement, animated words. No credits." onPress={() => onOpen({ name: 'reel', reel: newReel(), files: [] })} />
         ) : (
           <Card icon="cut-outline" title="Quick video edit" body="On Android for now. Here, edit in Keo Studio on your PC." disabled />
         )}

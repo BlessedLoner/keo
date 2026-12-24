@@ -1,3 +1,4 @@
+import { BEAT_RATE, detectBeats } from '../../shared/beats';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -260,7 +261,6 @@ export function shotsFromCuts(cuts: number[], duration: number, minShot = 0.25):
 
 // ------------------------------------------------------------------ audio beats
 
-export const BEAT_RATE = 11025;
 
 /** The sound as mono 16-bit samples at a low rate (enough for beats; nothing is saved). */
 export async function monoPcm(r: FfmpegRunner, file: string, signal: AbortSignal, maxSec = 180, startSec = 0): Promise<Int16Array> {
@@ -272,113 +272,6 @@ export async function monoPcm(r: FfmpegRunner, file: string, signal: AbortSignal
   if (res.code !== 0) throw new FfmpegError('audio_failed', `ffmpeg could not read the sound of ${path.basename(file)}: ${lastError(res.stderr)}`);
   const b = res.stdout;
   return new Int16Array(b.buffer, b.byteOffset, Math.floor(b.byteLength / 2));
-}
-
-/**
- * Onsets (sudden rises in loudness) and, when the sound has a steady pulse, the beat grid and
- * tempo. A simple energy-flux method: good enough to put cuts on the beat of pop music.
- */
-export function detectBeats(pcm: Int16Array, rate = BEAT_RATE): { onsets: number[]; beats: number[]; bpm: number | null } {
-  const hop = 256;
-  const win = 1024;
-  // A rise in frame f's energy means the sound started near the end of its window, not its start.
-  const shift = win - hop / 2;
-  const frames = Math.floor((pcm.length - win) / hop);
-  if (frames < 20) return { onsets: [], beats: [], bpm: null };
-  const energy = new Float64Array(frames);
-  for (let f = 0; f < frames; f++) {
-    let s = 0;
-    const o = f * hop;
-    for (let i = 0; i < win; i++) {
-      const v = pcm[o + i]! / 32768;
-      s += v * v;
-    }
-    energy[f] = Math.log(1e-6 + s / win);
-  }
-  const flux = new Float64Array(frames);
-  for (let f = 1; f < frames; f++) flux[f] = Math.max(0, energy[f]! - energy[f - 1]!);
-  const fps = rate / hop;
-  // Adaptive threshold: a peak well above the local average.
-  const half = Math.round(fps * 0.4);
-  const onsets: number[] = [];
-  let last = -Infinity;
-  for (let f = 1; f < frames - 1; f++) {
-    let sum = 0;
-    let n = 0;
-    for (let k = Math.max(0, f - half); k < Math.min(frames, f + half); k++) {
-      sum += flux[k]!;
-      n++;
-    }
-    const thr = (sum / n) * 1.6 + 0.08;
-    if (flux[f]! > thr && flux[f]! >= flux[f - 1]! && flux[f]! >= flux[f + 1]! && f - last > fps * 0.1) {
-      onsets.push(Math.round(((f * hop + shift) / rate) * 1000) / 1000);
-      last = f;
-    }
-  }
-  // Tempo: autocorrelation of the flux over 60–180 BPM, gently preferring ~120.
-  const minLag = Math.round((fps * 60) / 180);
-  const maxLag = Math.round((fps * 60) / 60);
-  let bestLag = 0;
-  let best = 0;
-  let mean = 0;
-  let count = 0;
-  for (let lag = minLag; lag <= maxLag && lag < frames / 2; lag++) {
-    let s = 0;
-    for (let f = 0; f + lag < frames; f++) s += flux[f]! * flux[f + lag]!;
-    s /= frames - lag;
-    const bpm = (60 * fps) / lag;
-    const w = Math.exp(-0.5 * Math.pow(Math.log2(bpm / 120) / 0.9, 2));
-    mean += s;
-    count++;
-    if (s * w > best) {
-      best = s * w;
-      bestLag = lag;
-    }
-  }
-  mean /= Math.max(1, count);
-  let zero = 0;
-  for (let f = 0; f < frames; f++) zero += flux[f]! * flux[f]!;
-  zero /= frames;
-  const periodic = bestLag > 0 && best > mean * 1.15 && zero > 0;
-  if (!periodic) return { onsets, beats: onsets, bpm: null };
-  // Phase: the grid offset that lands on the most flux.
-  let bestPhase = 0;
-  let phaseScore = -1;
-  for (let p = 0; p < bestLag; p++) {
-    let s = 0;
-    for (let f = p; f < frames; f += bestLag) s += flux[f]!;
-    if (s > phaseScore) {
-      phaseScore = s;
-      bestPhase = p;
-    }
-  }
-  // The lag is a whole number of frames (about 23 ms), so the tempo and phase are refined on the
-  // onsets themselves (least squares), and each beat then moves onto an onset within 60 ms: a grid
-  // that drifted 20 ms a beat would be off the music within a few seconds.
-  const ms = (t: number) => Math.round(t * 1000) / 1000;
-  let period = (bestLag * hop) / rate;
-  let phase = (bestPhase * hop + shift) / rate;
-  for (let pass = 0; pass < 2; pass++) {
-    const pts = onsets.map((o) => ({ k: Math.round((o - phase) / period), o })).filter((p) => Math.abs(p.o - (phase + p.k * period)) < period * 0.25);
-    if (pts.length < 4) break;
-    const n = pts.length;
-    const mk = pts.reduce((a, p) => a + p.k, 0) / n;
-    const mo = pts.reduce((a, p) => a + p.o, 0) / n;
-    const vk = pts.reduce((a, p) => a + (p.k - mk) ** 2, 0);
-    if (vk <= 0) break;
-    const fit = pts.reduce((a, p) => a + (p.k - mk) * (p.o - mo), 0) / vk;
-    if (fit < period * 0.8 || fit > period * 1.2) break;
-    period = fit;
-    phase = mo - fit * mk;
-  }
-  phase = ((phase % period) + period) % period;
-  const end = (frames * hop + win) / rate;
-  const beats: number[] = [];
-  for (let t = phase; t < end; t += period) {
-    const close = onsets.reduce<number | null>((b, o) => (Math.abs(o - t) <= 0.06 && (b === null || Math.abs(o - t) < Math.abs(b - t)) ? o : b), null);
-    beats.push(ms(close ?? t));
-  }
-  return { onsets, beats, bpm: Math.round(60 / period) };
 }
 
 // ------------------------------------------------------------------ frames
@@ -440,3 +333,5 @@ export function encoderArgs(enc: VideoEncoder, preview: boolean, height: number)
       return ['-c:v', 'mpeg4', '-q:v', preview ? '8' : '3', '-pix_fmt', 'yuv420p'];
   }
 }
+
+export { BEAT_RATE, detectBeats };

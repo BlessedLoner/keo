@@ -11,6 +11,8 @@ import type { DnaVisionModel } from '../shared/editDna';
 import type { ProviderId } from '../shared/domain';
 import crypto from 'node:crypto';
 import { mergeHints, namesIn } from './voice/hintWords';
+import { missingFiles, openReel, readReel } from './studio/phoneReel';
+import { REEL_EXT } from '../shared/reelProject';
 import { StudioError, StudioService, type ProbeResult, type RenderJob, type Transcriber } from './studio/studioService';
 import type { CaptionLine } from './studio/captions';
 import { clipEnd as studioClipEnd, findClip as findStudioClip, projectDuration, replaceWords, timelineWords, sourceSpan as studioSourceSpan, type Asset as StudioAsset, type EditOp, type MediaClip as StudioMediaClip, type Project as StudioProject, type TextStyle } from '../shared/studio';
@@ -1685,6 +1687,8 @@ export class Services {
       synced: () => this.chatSync?.nudge(300),
       filesDir: path.join(this.knownFolders().downloads, 'Keo'),
       fileReceived: (f) => {
+        // An edit from the phone's quick video editor: a new Studio project, not one more file.
+        if (f.name.toLowerCase().endsWith(REEL_EXT)) return void this.openPhoneReel(f);
         // Said in the "From your phone" chat, so the user (and Keo) know where it is.
         const conv = this.conversations.list().find((c) => c.title === 'From your phone') ?? this.conversations.create('From your phone');
         this.conversations.addMessage({ conversationId: conv.id, role: 'note', content: `${f.from} sent “${f.name}”. It is saved in ${f.path}.`, status: 'complete' });
@@ -5569,6 +5573,40 @@ export class Services {
     }
     const task = this.tasks.create({ title: plan.title, rationale: plan.rationale, origin: 'plan', conversationId: ctx.conversationId, correlationId: ctx.correlationId, steps });
     return { taskId: task.id, rejected };
+  }
+
+  /**
+   * An edit from the phone's quick video editor: opened as a new Studio project once all of its files
+   * are here (big clips can still be on their way when the description arrives).
+   */
+  private async openPhoneReel(f: { name: string; path: string; from: string }): Promise<void> {
+    const say = (content: string) => {
+      const conv = this.conversations.list().find((c) => c.title === 'From your phone') ?? this.conversations.create('From your phone');
+      this.conversations.addMessage({ conversationId: conv.id, role: 'note', content, status: 'complete' });
+      this.push('conversations:changed', { conversationId: conv.id });
+    };
+    try {
+      const reel = readReel(f.path);
+      const dir = path.dirname(f.path);
+      for (const until = Date.now() + 20 * 60_000; missingFiles(reel, dir).length; ) {
+        if (Date.now() > until) throw new Error(`These files did not arrive: ${missingFiles(reel, dir).slice(0, 5).join(', ')}. Send it again from the phone.`);
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      // The project someone (or Keo) is working on stays the one that is open.
+      const open = this.studio.current;
+      let id: string;
+      try {
+        id = (await openReel(this.studio, reel, dir)).id;
+      } finally {
+        if (open) this.studio.current = open;
+      }
+      const name = this.studio.get(id).name;
+      say(`${f.from} sent a video edit. It is open in Keo Studio as “${name}”, with its clips, words, captions, music and sounds on their own tracks.`);
+      this.ui.notify('A video edit from your phone', `It is in Keo Studio as “${name}”.`, 'chat');
+    } catch (e) {
+      this.log.warn('studio.phone_edit_failed', { error: e instanceof Error ? e.message : String(e) });
+      say(`${f.from} sent a video edit, but it could not be opened in Studio: ${e instanceof Error ? e.message : String(e)} Its clips are in Downloads\\Keo.`);
+    }
   }
 
   /** When a task from a conversation settles and no live turn is waiting on it, add a visible note. */

@@ -1,26 +1,35 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
+import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
+import { useFonts } from 'expo-font';
 import * as ImagePicker from 'expo-image-picker';
 import { useIsFocused } from '@react-navigation/native';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useKeo } from '../../keo';
 import {
   addClips,
+  addSound,
   addText,
+  beatsOf,
   captionLines,
   clipOf,
   clipSeconds,
   clock,
   fixLine,
+  FONTS,
   listen,
   MAX_PHOTO,
   moveClip,
+  onBeat,
   removeClip,
+  removeSound,
   removeText,
+  setAll,
   setClip,
   setHeard,
+  setSound,
   setText,
   SHAPES,
   SPEEDS,
@@ -32,16 +41,25 @@ import {
   unheard,
   type CaptionStyle,
   type Clip,
+  type FontId,
   type Reel,
+  type ReelMusic,
   type ReelText,
   type Shape,
 } from '../../lib/reel';
-import { bringClip, bringMusic, makeVideo, soundOf, Stopped, stopMaking, thumbOf, tidyReel, type Given } from '../../reelFiles';
+import { autoEdit, dress, sourceClips, STYLES, type Style } from '../../lib/reelEdit';
+import { JOINS, LOOKS, MOVES, TEXT_MOVES, type Join, type LookId, type Move, type TextMove } from '../../lib/reelMotion';
+import { EFFECTS, SONGS, type EffectId, type SongId } from '../../lib/reelSounds';
+import { primaryPc } from '../../lib/remoteState';
+import { EFFECT_FILES, FONT_FAMILY, FONT_FILES, SONG_FILES } from '../../reelAssets';
+import { sendReelToPc } from '../../reelToPc';
+import { bringClip, bringMusic, bringSong, lookAt, makeVideo, soundOf, Stopped, stopMaking, thumbOf, tidyReel, type Given } from '../../reelFiles';
 import { color, font, radius, space, type } from '../../theme';
 import { Preview, usePlayback } from './Preview';
 import { Track } from './Slider';
 
-type Panel = { name: 'clip'; id: string } | { name: 'text'; id: string } | { name: 'captions' } | { name: 'music' } | { name: 'shape' } | null;
+type Panel = { name: 'clip'; id: string } | { name: 'text'; id: string } | { name: 'captions' } | { name: 'music' } | { name: 'effects' } | { name: 'style' } | { name: 'shape' } | null;
+type ClipSet = Partial<Pick<Clip, 'volume' | 'fit' | 'speed' | 'move' | 'look' | 'join'>>;
 
 export interface Made {
   id: string;
@@ -51,11 +69,13 @@ export interface Made {
 }
 
 /**
- * The quick video editor: clips in a row, cut, words, captions and music, then one finished video
- * made on the phone. Every change is kept at once and can be undone.
+ * The quick video editor: clips in a row, cut, moved and coloured, words, captions, music and sound
+ * effects, a style for the whole thing or Keo's own edit, then one finished video made on the phone. Every change is kept at once and can be undone.
  */
 export function Editor({ start, incoming, save, onMade, onBack }: { start: Reel; incoming: Given[]; save: (r: Reel) => Promise<void>; onMade: (r: Reel, made: Made) => Promise<void>; onBack: () => void }) {
-  const { chat } = useKeo();
+  const { chat, client, remote } = useKeo();
+  const pc = primaryPc(remote.snapshot);
+  useFonts(LETTERS);
   const inset = useSafeAreaInsets();
   const window = useWindowDimensions();
   const [reel, setReel] = useState(start);
@@ -191,6 +211,106 @@ export function Editor({ start, incoming, save, onMade, onBack }: { start: Reel;
     }
   };
 
+  // -- styles, and Keo's own edit --------------------------------------------------------------------
+
+  const song = async (id: SongId) => {
+    playback.pause();
+    try {
+      const music = await bringSong(now.current.id, id, now.current.music?.volume ?? 0.6);
+      apply({ ...now.current, music: { ...music, ...(now.current.music?.duck === false ? { duck: false } : {}) } });
+    } catch (e) {
+      Alert.alert('Not added', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** The style's look, movement, changes and song on the user's own cuts. */
+  const wear = async (style: Style) => {
+    playback.pause();
+    try {
+      apply(dress(now.current, style, await bringSong(now.current.id, style.song, style.music), { clips: null }));
+      playback.seek(0);
+      if (style.talk) await caption(style.talk);
+    } catch (e) {
+      Alert.alert('Not changed', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const auto = async (style: Style, seconds: number, about: string) => {
+    if (!chat) return;
+    playback.pause();
+    const stopper = new AbortController();
+    const stop = () => {
+      stopper.abort();
+      setBusy(null);
+    };
+    const say = (what: string, percent: number | null = null) => !stopper.signal.aborted && setBusy({ what, percent, stop });
+    try {
+      const { reel: made, note } = await autoEdit(
+        now.current,
+        style,
+        { seconds, about: about.trim() },
+        {
+          ai: chat.edit,
+          look: lookAt,
+          song: (id, volume) => bringSong(now.current.id, id, volume),
+          hear: async (r) => {
+            let heard = r;
+            await listen(r, {
+              sound: soundOf,
+              words: (wav) => chat.voice.timedWords(wav),
+              heard: (clip, words) => void (heard = setHeard(heard, clip, words)),
+              progress: (done, of) => say('Listening to what is said…', of > 1 ? Math.round((done / of) * 100) : null),
+              stopped: () => stopper.signal.aborted,
+            });
+            return heard;
+          },
+          step: say,
+          signal: stopper.signal,
+        },
+      );
+      if (stopper.signal.aborted) return;
+      apply(made);
+      setBusy(null);
+      setPanel(null);
+      playback.seek(0);
+      if (note) Alert.alert('Your edit is ready', note);
+    } catch (e) {
+      if (stopper.signal.aborted) return;
+      setBusy(null);
+      Alert.alert('Not edited', e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const toBeat = () => {
+    const next = onBeat(now.current);
+    if (!next) return Alert.alert('No beat to follow', 'Keo found no steady beat in this song. Pick one of Keo’s songs, or cut by hand.');
+    apply(next);
+  };
+
+  // -- to the PC -------------------------------------------------------------------------------------
+
+  const toStudio = async () => {
+    if (!pc) return;
+    playback.pause();
+    const stopper = { stopped: false };
+    const stop = () => {
+      stopper.stopped = true;
+      setBusy(null);
+    };
+    const what = `Sending to ${pc.name}…`;
+    setBusy({ what, percent: 0, stop });
+    try {
+      await sendReelToPc(client, pc, now.current, (done) => !stopper.stopped && setBusy({ what, percent: Math.round(done * 100), stop }), () => stopper.stopped);
+      if (stopper.stopped) return;
+      setBusy(null);
+      Alert.alert('Sent to your PC', pc.online ? `It opens as a new project in Keo Studio on ${pc.name}.` : `${pc.name} is offline. It gets the project when it comes online (within 24 hours).`);
+    } catch (e) {
+      if (stopper.stopped) return;
+      setBusy(null);
+      Alert.alert('Not sent', e instanceof Error ? e.message : String(e));
+    }
+  };
+
   // -- captions --------------------------------------------------------------------------------------
 
   const caption = async (style: CaptionStyle) => {
@@ -310,6 +430,8 @@ export function Editor({ start, incoming, save, onMade, onBack }: { start: Reel;
         {clip && (
           <ClipPanel
             clip={clip}
+            many={reel.clips.length > 1}
+            onAll={(o) => apply(setAll(now.current, o))}
             first={reel.clips[0]!.id === clip.id}
             last={reel.clips.at(-1)!.id === clip.id}
             onTrim={(end, v) => apply(trim(now.current, clip.id, end, v), `trim-${clip.id}`)}
@@ -337,14 +459,19 @@ export function Editor({ start, incoming, save, onMade, onBack }: { start: Reel;
         {panel?.name === 'captions' && (
           <CaptionPanel reel={reel} onStyle={(s) => void caption(s)} onY={(y) => apply({ ...now.current, captions: { ...now.current.captions!, y } }, 'caption-y')} onDropped={dropped} onOff={() => apply({ ...now.current, captions: null })} onFix={(line, words) => apply(fixLine(now.current, line, words))} onSeek={playback.seek} />
         )}
+        {panel?.name === 'style' && <StylePanel clips={sourceClips(reel).length} onAuto={(s, seconds, about) => void auto(s, seconds, about)} onWear={(s) => void wear(s)} />}
+        {panel?.name === 'effects' && (
+          <EffectsPanel reel={reel} time={playback.time} onAdd={(id) => apply(addSound(now.current, id, playback.time))} onVolume={(id, volume) => apply(setSound(now.current, id, { volume }), `sound-${id}`)} onDropped={dropped} onRemove={(id) => apply(removeSound(now.current, id))} onJoins={(on) => apply({ ...now.current, joinSounds: on })} onSeek={playback.seek} />
+        )}
         {panel?.name === 'music' && (
-          <MusicPanel reel={reel} onPick={() => void pickMusic()} onSet={(o) => apply({ ...now.current, music: { ...now.current.music!, ...o } }, 'music')} onDropped={dropped} onOff={() => apply({ ...now.current, music: null })} />
+          <MusicPanel reel={reel} onSong={(id) => void song(id)} onBeat={toBeat} onPick={() => void pickMusic()} onSet={(o) => apply({ ...now.current, music: { ...now.current.music!, ...o } }, 'music')} onDropped={dropped} onOff={() => apply({ ...now.current, music: null })} />
         )}
         {panel?.name === 'shape' && (
           <Section title="Shape">
             <Choices value={reel.shape} options={(Object.keys(SHAPES) as Shape[]).map((s) => [s, `${SHAPES[s].label} ${s}`])} onChange={(shape) => apply({ ...now.current, shape })} />
           </Section>
         )}
+        {!panel && pc && reel.clips.length > 0 && <Small icon="desktop-outline" label={`Carry on in Keo Studio on ${pc.name}`} onPress={() => void toStudio()} />}
         {!panel && reel.texts.length > 0 && (
           <Section title="Text on the video">
             {reel.texts.map((t) => (
@@ -370,13 +497,15 @@ export function Editor({ start, incoming, save, onMade, onBack }: { start: Reel;
       </ScrollView>
 
       {reel.clips.length > 0 && (
-        <View style={[styles.tools, { paddingBottom: space.sm }]}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tools} contentContainerStyle={{ flexGrow: 1, paddingBottom: space.sm }} keyboardShouldPersistTaps="handled">
+          <Tool icon="sparkles-outline" label="Styles" on={panel?.name === 'style'} onPress={() => setPanel(panel?.name === 'style' ? null : { name: 'style' })} />
           <Tool icon="cut-outline" label="Cut here" onPress={cut} />
           <Tool icon="text-outline" label="Text" on={panel?.name === 'text'} onPress={write} />
           <Tool icon="chatbox-ellipses-outline" label="Captions" on={panel?.name === 'captions'} onPress={() => setPanel(panel?.name === 'captions' ? null : { name: 'captions' })} />
           <Tool icon="musical-notes-outline" label="Music" on={panel?.name === 'music'} onPress={() => setPanel(panel?.name === 'music' ? null : { name: 'music' })} />
+          <Tool icon="volume-high-outline" label="Sounds" on={panel?.name === 'effects'} onPress={() => setPanel(panel?.name === 'effects' ? null : { name: 'effects' })} />
           <Tool icon="crop-outline" label="Shape" on={panel?.name === 'shape'} onPress={() => setPanel(panel?.name === 'shape' ? null : { name: 'shape' })} />
-        </View>
+        </ScrollView>
       )}
 
       {busy && (
@@ -407,7 +536,11 @@ export function Editor({ start, incoming, save, onMade, onBack }: { start: Reel;
 
 // -- the panels ---------------------------------------------------------------------------------------
 
-function ClipPanel({ clip, first, last, onTrim, onSet, onDropped, onMove, onRemove }: { clip: Clip; first: boolean; last: boolean; onTrim: (end: 'from' | 'to', v: number) => void; onSet: (o: Partial<Pick<Clip, 'volume' | 'fit' | 'speed'>>, drag?: string) => void; onDropped: () => void; onMove: (by: -1 | 1) => void; onRemove: () => void }) {
+const options = <T extends string>(all: Record<T, string>): Array<[T, string]> => Object.entries(all) as Array<[T, string]>;
+const LETTERS = Object.fromEntries((Object.keys(FONTS) as FontId[]).map((f) => [FONT_FAMILY[f], FONT_FILES[f]]));
+const LOOK_NAMES = Object.fromEntries((Object.keys(LOOKS) as LookId[]).map((l) => [l, LOOKS[l].label])) as Record<LookId, string>;
+
+function ClipPanel({ clip, many, first, last, onAll, onTrim, onSet, onDropped, onMove, onRemove }: { clip: Clip; many: boolean; onAll: (o: Partial<Pick<Clip, 'move' | 'look' | 'join'>>) => void; first: boolean; last: boolean; onTrim: (end: 'from' | 'to', v: number) => void; onSet: (o: ClipSet, drag?: string) => void; onDropped: () => void; onMove: (by: -1 | 1) => void; onRemove: () => void }) {
   return (
     <>
       {clip.kind === 'video' ? (
@@ -425,6 +558,18 @@ function ClipPanel({ clip, first, last, onTrim, onSet, onDropped, onMove, onRemo
         <Small icon={clip.fit === 'fill' ? 'contract-outline' : 'expand-outline'} label={clip.fit === 'fill' ? 'Show all of it' : 'Fill the frame'} onPress={() => onSet({ fit: clip.fit === 'fill' ? 'fit' : 'fill' })} />
         <Small icon="trash-outline" label="Remove" onPress={onRemove} />
       </View>
+      {!last && (
+        <Section title="Change to the next clip">
+          <Strip value={clip.join ?? 'cut'} options={options<Join>(JOINS)} onChange={(join) => onSet({ join })} />
+        </Section>
+      )}
+      <Section title="Movement">
+        <Strip value={clip.move ?? 'none'} options={options<Move>(MOVES)} onChange={(move) => onSet({ move })} />
+      </Section>
+      <Section title="Colours">
+        <Strip value={clip.look ?? 'none'} options={options(LOOK_NAMES)} onChange={(look) => onSet({ look })} />
+      </Section>
+      {many && <Small icon="copy-outline" label="Use these on every clip" onPress={() => onAll({ move: clip.move ?? 'none', look: clip.look ?? 'none', ...(last ? {} : { join: clip.join ?? 'cut' }) })} />}
       {clip.kind === 'video' && (
         <Section title="Speed">
           <Choices value={String(clip.speed)} options={SPEEDS.map((s) => [String(s), `${s}×`])} onChange={(s) => onSet({ speed: Number(s) })} />
@@ -443,11 +588,17 @@ function TextPanel({ text, total, onSet, onDropped, onRemove }: { text: ReelText
   return (
     <>
       <TextInput style={styles.input} value={text.text} onChangeText={(t) => onSet({ text: t }, `words-${text.id}`)} onBlur={onDropped} placeholder="Your text" placeholderTextColor={color.text3} multiline maxLength={200} selectTextOnFocus={text.text === 'Your text'} />
+      <Section title="Movement">
+        <Strip value={text.move ?? 'none'} options={options<TextMove>(TEXT_MOVES)} onChange={(move) => onSet({ move })} />
+      </Section>
+      <Section title="Letters">
+        <Strip value={text.font ?? 'outfit'} options={options<FontId>(FONTS)} onChange={(f) => onSet({ font: f })} family={(f) => FONT_FAMILY[f]} />
+      </Section>
       <Section title={`Shows ${clock(text.start)}–${clock(text.end)}`}>
         <Track label="When the text shows" min={0} max={total} values={[text.start, text.end]} onChange={(i, v) => onSet(i === 0 ? { start: Math.min(v, text.end - 0.3) } : { end: Math.max(v, text.start + 0.3) }, `when-${text.id}`)} onDone={onDropped} />
       </Section>
       <Section title="Size">
-        <Track label="Size of the text" min={4} max={20} values={[text.size]} onChange={(_, v) => onSet({ size: v }, `size-${text.id}`)} onDone={onDropped} />
+        <Track label="Size of the text" min={4} max={24} values={[text.size]} onChange={(_, v) => onSet({ size: v }, `size-${text.id}`)} onDone={onDropped} />
       </Section>
       <Section title="Height on the screen">
         <Track label="Height of the text on the screen" min={0.05} max={0.95} values={[text.y]} onChange={(_, v) => onSet({ y: v }, `y-${text.id}`)} onDone={onDropped} />
@@ -463,10 +614,12 @@ function TextPanel({ text, total, onSet, onDropped, onRemove }: { text: ReelText
   );
 }
 
-const STYLES: Array<[CaptionStyle, string]> = [
+const CAPTIONS: Array<[CaptionStyle, string]> = [
   ['bold', 'Bold, word by word'],
+  ['one', 'One big word'],
   ['clean', 'Clean'],
   ['box', 'Boxed'],
+  ['serif', 'Elegant'],
 ];
 
 function CaptionPanel({ reel, onStyle, onY, onDropped, onOff, onFix, onSeek }: { reel: Reel; onStyle: (s: CaptionStyle) => void; onY: (y: number) => void; onDropped: () => void; onOff: () => void; onFix: (line: ReturnType<typeof captionLines>[number], words: string) => void; onSeek: (t: number) => void }) {
@@ -475,7 +628,7 @@ function CaptionPanel({ reel, onStyle, onY, onDropped, onOff, onFix, onSeek }: {
   return (
     <>
       <Section title="Captions">
-        <Choices value={reel.captions?.style ?? ('' as CaptionStyle)} options={STYLES} onChange={onStyle} />
+        <Choices value={reel.captions?.style ?? ('' as CaptionStyle)} options={CAPTIONS} onChange={onStyle} />
         <Text style={type.small}>{reel.captions ? 'Tap a line to correct it.' : 'Keo listens to your clips (English for now) and writes what is said. It uses your plan’s voice time.'}</Text>
       </Section>
       {reel.captions && left > 0 && <Small icon="refresh" label={`Listen to ${left} new ${left === 1 ? 'clip' : 'clips'}`} onPress={() => onStyle(reel.captions!.style)} />}
@@ -504,13 +657,163 @@ function Line({ at, text, onFocus, onFix }: { at: number; text: string; onFocus:
   );
 }
 
-function MusicPanel({ reel, onPick, onSet, onDropped, onOff }: { reel: Reel; onPick: () => void; onSet: (o: Partial<NonNullable<Reel['music']>>) => void; onDropped: () => void; onOff: () => void }) {
+/** Hears a song or effect before it is used: one at a time, quiet when the panel closes. */
+function useTry() {
+  const player = useRef<AudioPlayer | null>(null);
+  const [on, setOn] = useState<number | null>(null);
+  const stop = useCallback(() => {
+    player.current?.remove();
+    player.current = null;
+    setOn(null);
+  }, []);
+  useEffect(() => () => player.current?.remove(), []);
+  const hear = useCallback(
+    (file: number) => {
+      stop();
+      const p = createAudioPlayer(file);
+      p.addListener('playbackStatusUpdate', (s) => s.didJustFinish && player.current === p && stop());
+      player.current = p;
+      p.play();
+      setOn(file);
+    },
+    [stop],
+  );
+  return { on, hear, stop };
+}
+
+function Songs({ value, onSong }: { value: SongId | undefined; onSong: (id: SongId) => void }) {
+  const { on, hear, stop } = useTry();
+  return (
+    <>
+      {(Object.keys(SONGS) as SongId[]).map((id) => (
+        <View key={id} style={[styles.row, value === id && { borderWidth: 1, borderColor: color.text }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel={on === SONG_FILES[id] ? 'Stop' : `Hear ${SONGS[id].name}`} hitSlop={8} onPress={() => (on === SONG_FILES[id] ? stop() : hear(SONG_FILES[id]))}>
+            <Ionicons name={on === SONG_FILES[id] ? 'stop-circle-outline' : 'play-circle-outline'} size={28} color={color.text} />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: value === id }}
+            style={{ flex: 1 }}
+            onPress={() => {
+              stop();
+              onSong(id);
+            }}
+          >
+            <Text style={type.body}>{SONGS[id].name}</Text>
+            <Text style={type.small}>{SONGS[id].mood}</Text>
+          </Pressable>
+          {value === id && <Ionicons name="checkmark" size={18} color={color.text} />}
+        </View>
+      ))}
+    </>
+  );
+}
+
+function EffectsPanel({ reel, time, onAdd, onVolume, onDropped, onRemove, onJoins, onSeek }: { reel: Reel; time: number; onAdd: (id: EffectId) => void; onVolume: (id: string, v: number) => void; onDropped: () => void; onRemove: (id: string) => void; onJoins: (on: boolean) => void; onSeek: (t: number) => void }) {
+  const { hear } = useTry();
+  const sounds = [...(reel.sounds ?? [])].sort((a, b) => a.at - b.at);
+  return (
+    <>
+      <Section title={`Add a sound at ${clock(time)}`}>
+        <View style={styles.wrap}>
+          {(Object.keys(EFFECTS) as EffectId[]).map((id) => (
+            <Pressable
+              key={id}
+              accessibilityRole="button"
+              style={styles.chip}
+              onPress={() => {
+                hear(EFFECT_FILES[id]);
+                onAdd(id);
+              }}
+            >
+              <Text style={[type.small, { color: color.text }]}>{EFFECTS[id].label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </Section>
+      {sounds.map((s) => (
+        <View key={s.id} style={styles.row}>
+          <Pressable accessibilityRole="button" onPress={() => onSeek(s.at)} style={{ width: 96 }}>
+            <Text style={type.body}>{EFFECTS[s.effect].label}</Text>
+            <Text style={type.small}>{s.at.toFixed(1)} s</Text>
+          </Pressable>
+          <View style={{ flex: 1 }}>
+            <Track label={`Volume of ${EFFECTS[s.effect].label}`} min={0} max={1} values={[s.volume]} onChange={(_, v) => onVolume(s.id, v)} onDone={onDropped} />
+          </View>
+          <Round icon="trash-outline" label={`Remove ${EFFECTS[s.effect].label}`} onPress={() => onRemove(s.id)} />
+        </View>
+      ))}
+      <Small icon={reel.joinSounds === false ? 'volume-mute-outline' : 'volume-high-outline'} label={reel.joinSounds === false ? 'Changes between clips are silent' : 'Changes between clips have a sound'} onPress={() => onJoins(reel.joinSounds === false)} />
+    </>
+  );
+}
+
+function StylePanel({ clips, onAuto, onWear }: { clips: number; onAuto: (s: Style, seconds: number, about: string) => void; onWear: (s: Style) => void }) {
+  const [id, setId] = useState(STYLES[0]!.id);
+  const [seconds, setSeconds] = useState(30);
+  const [about, setAbout] = useState('');
+  const { on, hear, stop } = useTry();
+  const style = STYLES.find((s) => s.id === id)!;
+  return (
+    <>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }} keyboardShouldPersistTaps="handled">
+        {STYLES.map((s) => (
+          <Pressable
+            key={s.id}
+            accessibilityRole="button"
+            accessibilityState={{ selected: s.id === id }}
+            onPress={() => {
+              setId(s.id);
+              hear(SONG_FILES[s.song]);
+            }}
+            style={[styles.style, s.id === id && { borderColor: color.text, borderWidth: 2 }]}
+          >
+            <Text style={{ fontFamily: FONT_FAMILY[s.title.font], fontSize: 22, color: s.title.color }} numberOfLines={1} adjustsFontSizeToFit>
+              {s.name}
+            </Text>
+            <Text style={type.small} numberOfLines={3}>
+              {s.about}
+            </Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      {on !== null && <Small icon="stop" label="Stop the song" onPress={stop} />}
+      <Section title="How long">
+        <Choices value={String(seconds)} options={[['15', '15 s'], ['30', '30 s'], ['60', '1 min']]} onChange={(s) => setSeconds(Number(s))} />
+      </Section>
+      <TextInput style={styles.input} value={about} onChangeText={setAbout} placeholder="What is it about? (you can leave this empty)" placeholderTextColor={color.text3} maxLength={200} />
+      <Pressable
+        accessibilityRole="button"
+        style={[styles.make, { height: 48, alignItems: 'center' }]}
+        onPress={() => {
+          stop();
+          onAuto(style, seconds, about);
+        }}
+      >
+        <Text style={styles.makeText}>Let Keo edit {clips === 1 ? 'my clip' : `my ${clips} clips`}</Text>
+      </Pressable>
+      <Text style={type.small}>{style.talk ? 'Keo listens to your clips (English for now), keeps the best parts and adds captions. It uses your plan’s voice time.' : 'Keo looks at small pictures of your clips, keeps the best moments and cuts them to the song. It uses a little of your plan.'} You can change or undo everything after.</Text>
+      <Small
+        icon="color-palette-outline"
+        label="Keep my cuts, only use the style"
+        onPress={() => {
+          stop();
+          onWear(style);
+        }}
+      />
+    </>
+  );
+}
+
+function MusicPanel({ reel, onSong, onBeat, onPick, onSet, onDropped, onOff }: { reel: Reel; onSong: (id: SongId) => void; onBeat: () => void; onPick: () => void; onSet: (o: Partial<ReelMusic>) => void; onDropped: () => void; onOff: () => void }) {
   const m = reel.music;
+  const beat = useMemo(() => beatsOf(reel).length > 1, [reel]);
   if (!m)
     return (
-      <Section title="Music">
+      <Section title="Keo’s songs, free to use anywhere">
+        <Songs value={undefined} onSong={onSong} />
         <Small icon="musical-notes-outline" label="Choose a song from your phone" onPress={onPick} />
-        <Text style={type.small}>Use music you have the right to use: apps like Instagram and YouTube mute songs they recognise.</Text>
+        <Text style={type.small}>For your own songs, use music you have the right to use: apps like Instagram and YouTube mute songs they recognise.</Text>
       </Section>
     );
   return (
@@ -522,9 +825,14 @@ function MusicPanel({ reel, onPick, onSet, onDropped, onOff }: { reel: Reel; onP
         <Track label="Where the song starts" min={0} max={Math.max(0.5, m.length - 1)} values={[m.from]} onChange={(_, v) => onSet({ from: v })} onDone={onDropped} />
       </Section>
       <View style={styles.wrap}>
-        <Small icon="swap-horizontal" label="Another song" onPress={onPick} />
+        {beat && reel.clips.length > 1 && <Small icon="pulse-outline" label="Cut on the beat" onPress={onBeat} />}
+        <Small icon={m.duck === false ? 'volume-high-outline' : 'volume-low-outline'} label={m.duck === false ? 'Same volume all through' : 'Quieter under speech'} onPress={() => onSet({ duck: m.duck === false })} />
         <Small icon="trash-outline" label="Remove" onPress={onOff} />
       </View>
+      <Section title="Another song">
+        <Songs value={m.song} onSong={onSong} />
+        <Small icon="musical-notes-outline" label="Choose one from your phone" onPress={onPick} />
+      </Section>
     </>
   );
 }
@@ -575,6 +883,19 @@ function Choices<T extends string>({ value, options, onChange }: { value: T; opt
   );
 }
 
+/** The same, in one row that slides: for long lists. */
+function Strip<T extends string>({ value, options: all, onChange, family }: { value: T; options: Array<[T, string]>; onChange: (v: T) => void; family?: (v: T) => string }) {
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }} keyboardShouldPersistTaps="handled">
+      {all.map(([v, label]) => (
+        <Pressable key={v} accessibilityRole="button" accessibilityState={{ selected: v === value }} onPress={() => onChange(v)} style={[styles.chip, v === value && styles.chipOn]}>
+          <Text style={[type.small, { color: v === value ? color.onChrome : color.text }, family && { fontFamily: family(v), fontSize: 16 }]}>{label}</Text>
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+}
+
 type Icon = keyof typeof Ionicons.glyphMap;
 const Round = ({ icon, label, onPress, off }: { icon: Icon; label: string; onPress: () => void; off?: boolean }) => (
   <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={!!off} onPress={onPress} hitSlop={6} style={[styles.round, off && { opacity: 0.35 }]}>
@@ -588,7 +909,7 @@ const Small = ({ icon, label, onPress, off }: { icon: Icon; label: string; onPre
   </Pressable>
 );
 const Tool = ({ icon, label, onPress, on }: { icon: Icon; label: string; onPress: () => void; on?: boolean }) => (
-  <Pressable accessibilityRole="button" accessibilityState={{ selected: !!on }} onPress={onPress} style={{ flex: 1, alignItems: 'center', gap: 3, paddingVertical: 6, opacity: on === false ? 0.8 : 1 }}>
+  <Pressable accessibilityRole="button" accessibilityState={{ selected: !!on }} onPress={onPress} style={{ flexGrow: 1, minWidth: 64, alignItems: 'center', gap: 3, paddingVertical: 6, opacity: on === false ? 0.8 : 1 }}>
     <Ionicons name={icon} size={22} color={on ? '#ffffff' : color.text2} />
     <Text style={{ fontFamily: font.medium, fontSize: 11, color: on ? '#ffffff' : color.text3 }}>{label}</Text>
   </Pressable>
@@ -606,7 +927,8 @@ const styles = StyleSheet.create({
   add: { borderWidth: 1, borderColor: color.hair2 },
   badge: { position: 'absolute', right: 3, bottom: 3, borderRadius: 5, paddingHorizontal: 4, backgroundColor: 'rgba(0,0,0,0.7)' },
   badgeText: { fontFamily: font.medium, fontSize: 10, color: '#ffffff' },
-  tools: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hair },
+  style: { width: 132, height: 104, borderRadius: radius.md, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass, padding: space.md, gap: 4 },
+  tools: { flexGrow: 0, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hair },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, alignItems: 'center' },
   chip: { paddingHorizontal: space.md, paddingVertical: 9, borderRadius: radius.pill, borderWidth: 1, borderColor: color.hair2 },
   chipOn: { backgroundColor: '#e8e9ec', borderColor: '#e8e9ec' },

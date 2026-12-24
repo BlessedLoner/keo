@@ -1,8 +1,10 @@
-import { Asset } from 'expo-asset';
-import { Outfit_700Bold } from '@expo-google-fonts/outfit/700Bold';
 import { Directory, File, Paths } from 'expo-file-system';
 import KeoVideo from '../modules/keo-video';
-import { exportSpec, type FileFacts, type Reel } from './lib/reel';
+import { trackBeats } from '../../src/shared/beats';
+import { exportSpec, FONTS, type FileFacts, type FontId, type Reel, type ReelMusic } from './lib/reel';
+import { SHEET, songMusic, type Glance, type Moment } from './lib/reelEdit';
+import { EFFECTS, type EffectId, type SongId } from './lib/reelSounds';
+import { EFFECT_FILES, fileOf, FONT_FILES, SONG_FILES } from './reelAssets';
 import { newId } from './lib/chatStore';
 
 /**
@@ -78,7 +80,46 @@ export async function bringMusic(reelId: string, g: Given): Promise<NonNullable<
     new File(uri).delete();
     throw new Error(`${g.name} could not be read as music.`);
   }
-  return { uri, name: g.name.replace(/\.[^.]+$/, ''), length: p.seconds, from: 0, volume: 0.35 };
+  return { uri, name: g.name.replace(/\.[^.]+$/, ''), length: p.seconds, from: 0, volume: 0.35, beats: await beatsIn(uri, p.seconds).catch(() => []) };
+}
+
+/** One of Keo's songs, put in the video's folder. */
+export async function bringSong(reelId: string, song: SongId, volume: number): Promise<ReelMusic> {
+  const to = new File(dir(reelId), `song-${song}.m4a`);
+  if (!to.exists) await new File(await fileOf(SONG_FILES[song])).copy(to);
+  return songMusic(song, to.uri, volume);
+}
+
+/** Where the beats of the user's own song are (the first four minutes; empty when there is no steady beat). */
+async function beatsIn(uri: string, seconds: number): Promise<number[]> {
+  const f = temp(`${newId()}.wav`);
+  try {
+    if (!(await maker().sound(uri, 0, Math.min(seconds, 240) * 1000, f.uri))) return [];
+    const bytes = await f.bytes();
+    // After the 44-byte head: 16 kHz, one channel. Half of that is plenty for a beat, and twice as quick.
+    const all = new DataView(bytes.buffer, bytes.byteOffset + 44);
+    const pcm = new Int16Array(Math.floor(all.byteLength / 4));
+    for (let i = 0; i < pcm.length; i++) pcm[i] = (all.getInt16(i * 4, true) + all.getInt16(i * 4 + 2, true)) >> 1;
+    return trackBeats(pcm, 8000);
+  } finally {
+    if (f.exists) f.delete();
+  }
+}
+
+/** Looks at moments of the clips: how each one looks, and numbered sheets of them for Keo's AI (JPEG data URLs). */
+export async function lookAt(moments: Moment[]): Promise<{ glances: Glance[]; sheets: string[] }> {
+  const glances: Glance[] = [];
+  const sheets: string[] = [];
+  for (let i = 0; i < moments.length; i += SHEET) {
+    const f = temp(`${newId()}.jpg`);
+    try {
+      glances.push(...(await maker().look(moments.slice(i, i + SHEET).map((m) => ({ uri: m.uri, photo: m.photo, atMs: m.at * 1000 })), i + 1, f.uri)));
+      sheets.push(`data:image/jpeg;base64,${await f.base64()}`);
+    } finally {
+      if (f.exists) f.delete();
+    }
+  }
+  return { glances, sheets };
 }
 
 /** Files another app shared, held in Keo's own temporary folder (theirs is emptied right after). */
@@ -95,7 +136,7 @@ export async function hold(files: Given[]): Promise<Given[]> {
 /** After editing: files the video no longer uses go (removed clips, replaced songs). */
 export function tidyReel(r: Reel): void {
   if (!r.clips.length) return dropReel(r.id);
-  const used = new Set([...r.clips.map((c) => c.uri), r.music?.uri].map((u) => u?.split('/').pop()));
+  const used = new Set([...r.clips, ...(r.source ?? [])].map((c) => c.uri).concat(r.music?.uri ?? []).map((u) => u.split('/').pop()));
   const d = new Directory(Paths.document, 'keo-edits', r.id);
   if (d.exists) for (const f of d.list()) if (f instanceof File && !used.has(f.uri.split('/').pop())) f.delete();
 }
@@ -141,23 +182,32 @@ export class Stopped extends Error {}
  */
 export async function makeVideo(reel: Reel, percent: (n: number) => void): Promise<{ uri: string; id: string; seconds: number; smaller: boolean }> {
   const m = maker();
-  const font = await Asset.fromModule(Outfit_700Bold)
-    .downloadAsync()
-    .then((a) => a.localUri)
-    .catch(() => null);
+  const files = async <K extends string>(all: Record<K, number>, keys: K[]) => {
+    const out: Partial<Record<K, string>> = {};
+    for (const k of keys) out[k] = await fileOf(all[k]);
+    return out;
+  };
+  const fonts = await files(FONT_FILES, Object.keys(FONTS) as FontId[]);
+  const effects = await files(EFFECT_FILES, Object.keys(EFFECTS) as EffectId[]);
+  let lane: File | null = null;
   const id = newId();
   const tmp = temp(`${id}.mp4`);
   const sub = m.addListener('progress', (e) => percent(e.percent));
   try {
+    const spec = exportSpec(reel, { out: tmp.uri, fonts, effects });
+    if (spec.sounds.length) {
+      lane = temp(`${id}.wav`);
+      await m.lane(spec.sounds, spec.seconds, lane.uri);
+    }
     let smaller = false;
     let r: { seconds: number };
     try {
-      r = await m.make(exportSpec(reel, { out: tmp.uri, font }));
+      r = await m.make({ ...spec, lane: lane?.uri ?? null });
     } catch (e) {
       if (codeOf(e) !== 'ENCODER') throw e;
       smaller = true;
       percent(0);
-      r = await m.make(exportSpec(reel, { out: tmp.uri, font, smaller: true }));
+      r = await m.make({ ...exportSpec(reel, { out: tmp.uri, fonts, effects, smaller: true }), lane: lane?.uri ?? null });
     }
     const made = new Directory(Paths.document, 'keo-creations');
     if (!made.exists) made.create({ intermediates: true });
@@ -173,6 +223,7 @@ export async function makeVideo(reel: Reel, percent: (n: number) => void): Promi
     throw e;
   } finally {
     sub.remove();
+    if (lane?.exists) lane.delete();
   }
 }
 

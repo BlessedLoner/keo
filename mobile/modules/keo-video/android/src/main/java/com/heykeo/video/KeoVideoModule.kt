@@ -124,6 +124,16 @@ class KeoVideoModule : Module() {
       }
     }.runOnQueue(Queues.MAIN)
 
+    /** The video's sound effects mixed into one sound as long as the video, written to `out` (WAV). */
+    AsyncFunction("lane") { sounds: List<SoundSpec>, seconds: Double, out: String ->
+      EffectsLane.write(sounds, seconds, ::fileOf, fileOf(out))
+    }
+
+    /** Looks at moments of clips and photos: [{bright, sharp, change}], and a sheet of them numbered from `first` (JPEG) at `sheet`. */
+    AsyncFunction("look") { moments: List<MomentSpec>, first: Int, sheet: String ->
+      Looker.look(context, moments, first, fileOf(sheet), ::fileOf)
+    }
+
     AsyncFunction("make") { spec: ReelSpec, promise: Promise ->
       val out = fileOf(spec.out)
       start(compose(spec), out, promise, told = true) { result ->
@@ -231,9 +241,13 @@ class KeoVideoModule : Module() {
     val sound = spec.clips.any { !it.photo && it.volume > 0 }
     // Clips without sound get silence, so the ones after them stay in time.
     val sequences = mutableListOf(if (sound) EditedMediaItemSequence.withAudioAndVideoFrom(items) else EditedMediaItemSequence.withVideoFrom(items))
-    spec.music?.takeIf { it.volume > 0 }?.let { sequences.add(music(it)) }
+    spec.music?.let { sequences.add(music(it)) }
+    spec.lane?.let {
+      val lane = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(it))).setRemoveVideo(true).setEffects(Effects(listOf(mix(2, 1f)), emptyList())).build()
+      sequences.add(EditedMediaItemSequence.withAudioFrom(listOf(lane)))
+    }
     val builder = Composition.Builder(sequences)
-    if (spec.cards.isNotEmpty()) builder.setEffects(Effects(emptyList(), listOf<Effect>(CardsEffect(spec.cards, spec.width, spec.height, typeface(spec.font)))))
+    if (spec.cards.isNotEmpty()) builder.setEffects(Effects(emptyList(), listOf<Effect>(CardsEffect(spec.cards, spec.width, spec.height, spec.fonts.mapValues { typeface(it.value) }))))
     // Phones film in HDR; the finished video is normal colour, which plays everywhere.
     if (Build.VERSION.SDK_INT >= 29) builder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
     return builder.build()
@@ -241,7 +255,8 @@ class KeoVideoModule : Module() {
 
   private fun clip(c: ClipSpec, spec: ReelSpec): EditedMediaItem {
     val layout = if (c.fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT
-    val frame = listOf<Effect>(Presentation.createForWidthAndHeight(spec.width, spec.height, layout))
+    val frame = mutableListOf<Effect>(Presentation.createForWidthAndHeight(spec.width, spec.height, layout))
+    if (c.keys.isNotEmpty() || c.look.isNotEmpty()) frame.add(MoveEffect(c.keys, c.look))
     if (c.photo) {
       val item = MediaItem.Builder().setUri(Uri.parse(c.uri)).setImageDurationMs((c.toMs - c.fromMs).toLong()).build()
       return EditedMediaItem.Builder(item).setFrameRate(30).setEffects(Effects(emptyList(), frame)).build()
@@ -262,9 +277,9 @@ class KeoVideoModule : Module() {
   }
 
   private fun music(m: MusicSpec): EditedMediaItemSequence {
-    val item = EditedMediaItem.Builder(clipped(m.uri, m.fromMs, null))
+    val item = EditedMediaItem.Builder(clipped(m.uri, m.fromMs, m.toMs))
       .setRemoveVideo(true)
-      .setEffects(Effects(listOf(mix(2, m.volume.toFloat())), emptyList()))
+      .setEffects(Effects(listOf(mix(2, 1f), Loudness(m.keys)), emptyList()))
       .build()
     // Plays again from its start when the video is longer, and ends with the video.
     return EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addItem(item).setIsLooping(true).build()
@@ -282,8 +297,8 @@ class KeoVideoModule : Module() {
     for (n in 3..6) putChannelMixingMatrix(ChannelMixingMatrix.createForConstantPower(n, channels).scaleBy(volume))
   }
 
-  private fun typeface(font: String?): Typeface = try {
-    if (font == null) Typeface.DEFAULT_BOLD else Typeface.createFromFile(fileOf(font))
+  private fun typeface(font: String): Typeface = try {
+    Typeface.createFromFile(fileOf(font))
   } catch (e: RuntimeException) {
     Typeface.DEFAULT_BOLD
   }

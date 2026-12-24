@@ -15,6 +15,7 @@ import type { ChatStore } from './lib/chatStore';
 import { PhoneSync } from './lib/phoneSync';
 import { VoiceApi } from './lib/voice';
 import { CreateApi } from './lib/create';
+import { EditAi } from './lib/reelEdit';
 import { deleteChatStore, openChatStore } from './sqliteStore';
 import { streamPost } from './streamPost';
 import { imageDataUrl } from './media';
@@ -38,6 +39,8 @@ export interface ChatServices {
   sync: PhoneSync;
   voice: VoiceApi;
   create: CreateApi;
+  /** Keo choosing the best moments in the quick video editor. */
+  edit: EditAi;
   cloud: CloudTools;
 }
 
@@ -161,7 +164,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
         },
       });
       const controller = new ChatController({ store, engine, changed: bump, synced: () => void sync.sync().then(bump), loadImage: imageDataUrl });
-      const services = { store, controller, sync, cloud, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), voice: () => currentVoice().id }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
+      const services = { store, controller, sync, cloud, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), voice: () => currentVoice().id }), edit: new EditAi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), model: (images) => pickModel(cloud.allowedModels(), { text: '', voice: false, images }) }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
       chatRef.current = services;
       setChat(services);
       void sync.sync().then(bump);

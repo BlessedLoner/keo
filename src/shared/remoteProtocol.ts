@@ -35,8 +35,14 @@ export const FILES_PENDING_MAX_BYTES = 500 * 1024 * 1024;
 
 /** Whether a device's Keo takes files checked piece by piece (PC 1.27.1+, Keo Mobile 0.2.0+). */
 export function takesBigFiles(d: { kind: DeviceKind; appVersion: string }): boolean {
-  const [a = 0, b = 0, c = 0] = d.appVersion.split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
-  const [x, y, z] = d.kind === 'phone' ? [0, 2, 0] : [1, 27, 1];
+  return since(d.appVersion, d.kind === 'phone' ? [0, 2, 0] : [1, 27, 1]);
+}
+
+/** Whether a PC's Keo opens the phone's video edits in Studio (1.31.0+). */
+export const takesReels = (d: { kind: DeviceKind; appVersion: string }): boolean => d.kind === 'desktop' && since(d.appVersion, [1, 31, 0]);
+
+function since(version: string, [x, y, z]: [number, number, number]): boolean {
+  const [a = 0, b = 0, c = 0] = version.split(/[.+-]/).map((n) => Number.parseInt(n, 10) || 0);
   return a !== x ? a > x : b !== y ? b > y : c >= z;
 }
 

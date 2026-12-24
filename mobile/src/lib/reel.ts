@@ -1,4 +1,7 @@
+import type { ReelProject } from '../../../src/shared/reelProject';
 import { newId } from './chatStore';
+import { cardKeys, JOIN_SOUND, lookNumbers, poseKeys, reveal, type Join, type LookId, type Move, type TextMove } from './reelMotion';
+import { songBeats, type EffectId, type SongId } from './reelSounds';
 
 /**
  * The quick video editor's project (a "reel"): clips one after another, words on top, captions and
@@ -9,7 +12,18 @@ import { newId } from './chatStore';
  * the finished video's timeline.
  */
 export type Shape = '9:16' | '1:1' | '16:9';
-export type CaptionStyle = 'bold' | 'clean' | 'box';
+export type CaptionStyle = 'bold' | 'clean' | 'box' | 'one' | 'serif';
+
+/** The letters to choose from (the files: mobile/src/reelAssets.ts). */
+export const FONTS = {
+  outfit: 'Outfit',
+  anton: 'Anton',
+  bebas: 'Bebas',
+  poppins: 'Poppins',
+  archivo: 'Archivo',
+  serif: 'Serif',
+} as const;
+export type FontId = keyof typeof FONTS;
 
 export interface Word {
   t: string;
@@ -34,6 +48,10 @@ export interface Clip {
   hasSound: boolean;
   /** What is said in it, and which part was listened to. */
   heard: { from: number; to: number; words: Word[] } | null;
+  /** How the camera moves in it, its colours, and the change into the next clip (none: still, original, a plain cut). */
+  move?: Move;
+  look?: LookId;
+  join?: Join;
 }
 
 export interface ReelText {
@@ -47,6 +65,31 @@ export interface ReelText {
   size: number;
   color: string;
   box: boolean;
+  font?: FontId;
+  move?: TextMove;
+}
+
+/** A sound effect at a moment of the finished video. */
+export interface ReelSound {
+  id: string;
+  effect: EffectId;
+  at: number;
+  /** 0 to 1. */
+  volume: number;
+}
+
+export interface ReelMusic {
+  uri: string;
+  name: string;
+  length: number;
+  from: number;
+  volume: number;
+  /** One of Keo's own songs. */
+  song?: SongId;
+  /** Where the beats are in the file (Keo listened to it; empty: it has no steady beat). */
+  beats?: number[];
+  /** Quieter while someone speaks (on unless turned off; Keo knows where from the captions' words). */
+  duck?: boolean;
 }
 
 export interface Reel {
@@ -58,7 +101,12 @@ export interface Reel {
   clips: Clip[];
   texts: ReelText[];
   captions: { style: CaptionStyle; y: number } | null;
-  music: { uri: string; name: string; length: number; from: number; volume: number } | null;
+  music: ReelMusic | null;
+  sounds?: ReelSound[];
+  /** The changes between clips have their sound (on unless turned off). */
+  joinSounds?: boolean;
+  /** The clips as the user brought them, before Keo's own edit: another style starts from these. */
+  source?: Clip[];
 }
 
 /** Words on the picture for a moment: what the preview shows and what is drawn into the video. */
@@ -75,6 +123,12 @@ export interface TextCard {
   hlFrom: number;
   hlTo: number;
   hlColor: string;
+  font: FontId;
+  /** Only this many characters show yet (the others keep their place). */
+  chars: number;
+  /** How the words move: cardKeys (reelMotion.ts), counted from `zero`. */
+  zero: number;
+  keys: number[];
 }
 
 export const MIN_CLIP = 0.3;
@@ -144,7 +198,8 @@ function settle(r: Reel): Reel {
     const start = Math.min(t.start, Math.max(0, total - Math.min(MIN_CLIP, total)));
     return { ...t, start: r3(start), end: r3(total) };
   });
-  return { ...r, texts };
+  const sounds = r.sounds?.filter((s) => s.at < total);
+  return { ...r, texts, ...(sounds ? { sounds } : {}) };
 }
 
 const withClips = (r: Reel, clips: Clip[]): Reel => settle({ ...r, clips });
@@ -191,19 +246,22 @@ export function moveClip(r: Reel, id: string, by: -1 | 1): Reel {
   return withClips(r, clips);
 }
 
-export const setClip = (r: Reel, id: string, o: Partial<Pick<Clip, 'volume' | 'fit' | 'speed'>>): Reel =>
+export const setClip = (r: Reel, id: string, o: Partial<Pick<Clip, 'volume' | 'fit' | 'speed' | 'move' | 'look' | 'join'>>): Reel =>
   change(r, id, (c) => ({
     ...c,
     ...(o.fit ? { fit: o.fit } : {}),
+    ...(o.move ? { move: o.move } : {}),
+    ...(o.look ? { look: o.look } : {}),
+    ...(o.join ? { join: o.join } : {}),
     ...(o.volume !== undefined ? { volume: clamp(o.volume, 0, 1) } : {}),
     ...(o.speed !== undefined && c.kind === 'video' ? { speed: clamp(o.speed, 0.25, 4) } : {}),
   }));
 
 /** New words on the picture from `time`, for 3 seconds (or to the end). */
-export function addText(r: Reel, text: string, time: number): Reel {
+export function addText(r: Reel, text: string, time: number, o: Partial<Omit<ReelText, 'id' | 'text'>> = {}): Reel {
   const total = totalSeconds(r);
   const start = clamp(time, 0, Math.max(0, total - 1));
-  return { ...r, texts: [...r.texts, { id: newId(), text: text.trim(), start: r3(start), end: r3(Math.min(total, start + 3)), y: 0.2, size: 9, color: '#ffffff', box: false }] };
+  return { ...r, texts: [...r.texts, { id: newId(), text: text.trim(), start: r3(start), end: r3(Math.min(total, start + 3)), y: 0.2, size: 9, color: '#ffffff', box: false, move: 'pop', ...o }] };
 }
 
 export function setText(r: Reel, id: string, o: Partial<Omit<ReelText, 'id'>>): Reel {
@@ -220,6 +278,108 @@ export function setText(r: Reel, id: string, o: Partial<Omit<ReelText, 'id'>>): 
 }
 
 export const removeText = (r: Reel, id: string): Reel => ({ ...r, texts: r.texts.filter((t) => t.id !== id) });
+
+/** The same movement, colours or change on every clip (the last clip has no change after it). */
+export const setAll = (r: Reel, o: Partial<Pick<Clip, 'move' | 'look' | 'join'>>): Reel => ({ ...r, clips: r.clips.map((c) => ({ ...c, ...o })) });
+
+// -- sound effects ----------------------------------------------------------------------------------
+
+export const addSound = (r: Reel, effect: EffectId, at: number): Reel => ({ ...r, sounds: [...(r.sounds ?? []), { id: newId(), effect, at: r3(clamp(at, 0, Math.max(0, totalSeconds(r) - 0.05))), volume: 0.8 }] });
+export const setSound = (r: Reel, id: string, o: Partial<Pick<ReelSound, 'at' | 'volume'>>): Reel => ({
+  ...r,
+  sounds: (r.sounds ?? []).map((s) => (s.id === id ? { ...s, ...(o.at !== undefined ? { at: r3(clamp(o.at, 0, Math.max(0, totalSeconds(r) - 0.05))) } : {}), ...(o.volume !== undefined ? { volume: clamp(o.volume, 0, 1) } : {}) } : s)),
+});
+export const removeSound = (r: Reel, id: string): Reel => ({ ...r, sounds: (r.sounds ?? []).filter((s) => s.id !== id) });
+
+/** Where the strongest moment of an effect is, so it lands on the cut. */
+const HIT: Partial<Record<EffectId, number>> = { whoosh: 0.25, swipe: 0.09, shutter: 0.01, glitch: 0.15, riser: 1.75 };
+
+/** Every sound effect of the video: the user's, and the ones that come with the changes between clips. */
+export function soundsOf(r: Reel): Array<{ effect: EffectId; at: number; volume: number }> {
+  const s = starts(r);
+  const joins =
+    r.joinSounds === false
+      ? []
+      : r.clips.slice(0, -1).flatMap((c, i) => {
+          const effect = JOIN_SOUND[c.join ?? 'cut'] as EffectId | null;
+          return effect ? [{ effect, at: r3(Math.max(0, s[i + 1]! - (HIT[effect] ?? 0))), volume: 0.45 }] : [];
+        });
+  return [...(r.sounds ?? []).map(({ effect, at, volume }) => ({ effect, at, volume })), ...joins].filter((x) => x.volume > 0 && x.at < totalSeconds(r)).sort((a, b) => a.at - b.at);
+}
+
+// -- music ------------------------------------------------------------------------------------------
+
+/** The song's beats on the finished video's timeline (the song plays again when the video is longer). */
+export function beatsOf(r: Reel): number[] {
+  const m = r.music;
+  const own = m?.song ? songBeats(m.song) : m?.beats;
+  if (!m || !own?.length) return [];
+  const total = totalSeconds(r);
+  const part = m.length - m.from;
+  if (part < 0.5) return [];
+  const once = own.filter((b) => b >= m.from - 1e-6 && b < m.length - 0.02).map((b) => b - m.from);
+  const out: number[] = [];
+  for (let again = 0; again < total; again += part) for (const b of once) if (again + b < total) out.push(r3(again + b));
+  return out;
+}
+
+/** Ends every clip on the nearest beat it can reach. Null when there is no beat to follow. */
+export function onBeat(r: Reel): Reel | null {
+  // The beats must reach past the end: a clip may get longer.
+  const beats = beatsOf({ ...r, clips: [...r.clips, ...r.clips] });
+  if (beats.length < 2) return null;
+  let start = 0;
+  const clips = r.clips.map((c) => {
+    const end = start + clipSeconds(c);
+    const most = c.kind === 'photo' ? start + MAX_PHOTO : start + (c.length - c.from) / c.speed;
+    const near = beats.filter((b) => b >= start + MIN_CLIP && b <= most + 1e-6);
+    const beat = near.length ? near.reduce((a, b) => (Math.abs(b - end) < Math.abs(a - end) ? b : a)) : end;
+    const to = Math.min(c.kind === 'photo' ? MAX_PHOTO : c.length, c.from + (beat - start) * c.speed);
+    start += (to - c.from) / c.speed;
+    // Not rounded: a hundred small roundings would drift off the beat.
+    return { ...c, to };
+  });
+  return withClips(r, clips);
+}
+
+/** When someone speaks in the finished video (from the words Keo heard), close ones joined. */
+export function speech(r: Reel): Array<{ from: number; to: number }> {
+  const s = starts(r);
+  const out: Array<{ from: number; to: number }> = [];
+  r.clips.forEach((c, i) => {
+    if (!c.heard || c.volume <= 0) return;
+    for (const w of c.heard.words) {
+      if (w.e <= c.from || w.s >= c.to) continue;
+      const from = s[i]! + (Math.max(w.s, c.from) - c.from) / c.speed;
+      const to = s[i]! + (Math.min(w.e, c.to) - c.from) / c.speed;
+      const last = out.at(-1);
+      if (last && from - last.to < 0.9) last.to = Math.max(last.to, to);
+      else out.push({ from, to });
+    }
+  });
+  return out;
+}
+
+/** How loud the music is over the video, as [seconds, 0–1, …]: down while someone speaks, gone at the end. */
+export function musicKeys(r: Reel): number[] {
+  const m = r.music;
+  if (!m) return [];
+  const total = totalSeconds(r);
+  const fade = Math.min(1.5, total / 4);
+  const quiet = m.duck === false ? [] : speech(r);
+  const talk = (t: number) => {
+    let g = 1;
+    for (const p of quiet) {
+      if (t >= p.from && t <= p.to) return 0.32;
+      const near = t < p.from ? (p.from - t) / 0.25 : (t - p.to) / 0.5;
+      if (near < 1) g = Math.min(g, 0.32 + 0.68 * near);
+    }
+    return g;
+  };
+  const at = new Set([0, total - fade, total]);
+  for (const p of quiet) for (const t of [p.from - 0.25, p.from, p.to, p.to + 0.5]) at.add(clamp(t, 0, total));
+  return [...at].sort((a, b) => a - b).flatMap((t) => [r3(t), r3(m.volume * talk(t) * (t > total - fade ? clamp((total - t) / fade, 0, 1) : 1))]);
+}
 
 // -- captions ---------------------------------------------------------------------------------------
 
@@ -306,7 +466,14 @@ export interface CaptionLine {
   at: number[];
 }
 
-const LINE = { bold: { words: 3, chars: 18 }, clean: { words: 8, chars: 34 }, box: { words: 6, chars: 28 } } as const;
+const LINE = { bold: { words: 3, chars: 18 }, clean: { words: 8, chars: 34 }, box: { words: 6, chars: 28 }, one: { words: 1, chars: 18 }, serif: { words: 5, chars: 24 } } as const;
+const CAPTION: Record<CaptionStyle, { size: number; font: FontId; upper: boolean; box: boolean; outline: boolean; color: string; move: TextMove }> = {
+  bold: { size: 8.5, font: 'outfit', upper: true, box: false, outline: true, color: '#ffffff', move: 'none' },
+  clean: { size: 5.5, font: 'outfit', upper: false, box: false, outline: true, color: '#ffffff', move: 'none' },
+  box: { size: 5.5, font: 'poppins', upper: false, box: true, outline: false, color: '#ffffff', move: 'none' },
+  one: { size: 14, font: 'anton', upper: true, box: false, outline: true, color: '#ffffff', move: 'pop' },
+  serif: { size: 8, font: 'serif', upper: false, box: false, outline: false, color: '#fff4dc', move: 'fade' },
+};
 
 /** The spoken words in short lines, each inside its own clip and never over the next one. */
 export function captionLines(r: Reel): CaptionLine[] {
@@ -360,22 +527,35 @@ export function fixLine(r: Reel, line: CaptionLine, text: string): Reel {
 export function cardsOf(r: Reel): TextCard[] {
   const total = totalSeconds(r);
   const plain = { hlFrom: 0, hlTo: 0, hlColor: HIGHLIGHT };
-  const cards: TextCard[] = r.texts.filter((t) => t.text.trim() && t.end > t.start).map((t) => ({ start: t.start, end: Math.min(t.end, total), text: t.text.trim(), y: t.y, size: t.size, color: t.color, box: t.box, outline: false, ...plain }));
+  const cards: TextCard[] = [];
+  for (const t of r.texts) {
+    const text = t.text.trim();
+    const end = Math.min(t.end, total);
+    if (!text || end <= t.start) continue;
+    const move = t.move ?? 'none';
+    const card = { start: t.start, end, text, y: t.y, size: t.size, color: t.color, box: t.box, outline: false, ...plain, font: t.font ?? 'outfit', chars: text.length, zero: t.start, keys: cardKeys(move, end - t.start) };
+    const bits = reveal(move, text, end - t.start);
+    if (!bits) cards.push(card);
+    else bits.forEach((b, i) => cards.push({ ...card, start: r3(t.start + b.at), end: i === bits.length - 1 ? end : r3(t.start + bits[i + 1]!.at), chars: b.chars }));
+  }
   const cap = r.captions;
   if (!cap) return cards;
+  const style = CAPTION[cap.style];
   for (const l of captionLines(r)) {
-    const upper = cap.style === 'bold';
-    const words = l.words.map((w) => (upper ? w.t.toUpperCase() : w.t));
-    const base = { text: words.join(' '), y: cap.y, size: cap.style === 'bold' ? 8.5 : 5.5, color: '#ffffff', box: cap.style === 'box', outline: cap.style !== 'box' };
+    const words = l.words.map((w) => (style.upper ? w.t.toUpperCase() : w.t));
+    const text = words.join(' ');
+    const start = r3(l.start);
+    const end = r3(l.end);
+    const base = { text, y: cap.y, size: style.size, color: style.color, box: style.box, outline: style.outline, font: style.font, chars: text.length, zero: start, keys: cardKeys(style.move, end - start) };
     if (cap.style !== 'bold') {
-      cards.push({ start: r3(l.start), end: r3(l.end), ...base, ...plain });
+      if (end > start) cards.push({ start, end, ...base, ...plain });
       continue;
     }
     let char = 0;
     words.forEach((w, i) => {
-      const start = i === 0 ? l.start : l.at[i]!;
-      const end = i === words.length - 1 ? l.end : l.at[i + 1]!;
-      if (end > start) cards.push({ start: r3(start), end: r3(end), ...base, hlFrom: char, hlTo: char + w.length, hlColor: HIGHLIGHT });
+      const from = i === 0 ? l.start : l.at[i]!;
+      const to = i === words.length - 1 ? l.end : l.at[i + 1]!;
+      if (to > from) cards.push({ start: r3(from), end: r3(to), ...base, hlFrom: char, hlTo: char + w.length, hlColor: HIGHLIGHT });
       char += w.length + 1;
     });
   }
@@ -390,22 +570,92 @@ export const SHAPES: Record<Shape, { label: string; w: number; h: number }> = {
   '16:9': { label: 'Wide', w: 1920, h: 1080 },
 };
 
+/** How a clip's picture moves, with the changes on both its sides and the beats inside it. */
+export function motionOf(r: Reel, index: number, beats: number[] = beatsOf(r)): number[] {
+  const c = r.clips[index]!;
+  const start = starts(r)[index]!;
+  const seconds = clipSeconds(c);
+  return poseKeys({
+    seconds,
+    move: c.move ?? 'none',
+    before: index > 0 ? (r.clips[index - 1]!.join ?? 'cut') : 'cut',
+    after: index < r.clips.length - 1 ? (c.join ?? 'cut') : 'cut',
+    ...(c.move === 'pulse' || c.move === 'punch' ? { beats: beats.filter((b) => b >= start - 0.02 && b < start + seconds).map((b) => Math.max(0, b - start)) } : {}),
+  });
+}
+
 /** The whole video as the phone's video maker takes it. */
-export function exportSpec(r: Reel, o: { out: string; font: string | null; smaller?: boolean }) {
+export function exportSpec(r: Reel, o: { out: string; fonts?: Partial<Record<FontId, string | null>>; effects?: Partial<Record<EffectId, string>>; smaller?: boolean }) {
   if (!r.clips.length) throw new Error('Add a clip first.');
   const k = o.smaller ? 2 / 3 : 1;
   const { w, h } = SHAPES[r.shape];
+  const beats = beatsOf(r);
+  const cards = cardsOf(r);
   return {
     width: w * k,
     height: h * k,
-    clips: r.clips.map((c) => ({ uri: c.uri, photo: c.kind === 'photo', fromMs: Math.round(c.from * 1000), toMs: Math.round(c.to * 1000), speed: c.speed, volume: c.hasSound ? c.volume : 0, fill: c.fit === 'fill' })),
-    music: r.music ? { uri: r.music.uri, fromMs: Math.round(r.music.from * 1000), volume: r.music.volume } : null,
-    cards: cardsOf(r),
-    font: o.font,
+    seconds: totalSeconds(r),
+    clips: r.clips.map((c, i) => ({
+      uri: c.uri,
+      photo: c.kind === 'photo',
+      fromMs: Math.round(c.from * 1000),
+      toMs: Math.round(c.to * 1000),
+      speed: c.speed,
+      volume: c.hasSound ? c.volume : 0,
+      fill: c.fit === 'fill',
+      keys: motionOf(r, i, beats),
+      look: lookNumbers(c.look ?? 'none'),
+    })),
+    music: r.music && r.music.volume > 0 ? { uri: r.music.uri, fromMs: Math.round(r.music.from * 1000), toMs: Math.round(r.music.length * 1000), keys: musicKeys(r) } : null,
+    sounds: soundsOf(r).flatMap((s) => (o.effects?.[s.effect] ? [{ uri: o.effects[s.effect]!, atMs: Math.round(s.at * 1000), volume: s.volume }] : [])),
+    cards,
+    fonts: Object.fromEntries([...new Set(cards.map((c) => c.font))].flatMap((f) => (o.fonts?.[f] ? [[f, o.fonts[f]!]] : []))) as Record<string, string>,
     out: o.out,
   };
 }
 export type ExportSpec = ReturnType<typeof exportSpec>;
+
+const baseName = (uri: string) => decodeURIComponent(uri.split('/').pop()!);
+
+/**
+ * The edit for Keo Studio on the PC: which files it needs (sent first) and what to do with them. The
+ * changes between clips go by name, so Studio makes them its own way and they can be changed there.
+ */
+export function studioProject(r: Reel, effects: Partial<Record<EffectId, string>>): { files: Array<{ uri: string; name: string }>; project: Omit<ReelProject, 'files'> } {
+  const files = new Map<string, string>();
+  const use = (uri: string) => {
+    const name = files.get(uri) ?? `keo-edit-${baseName(uri)}`;
+    files.set(uri, name);
+    return name;
+  };
+  const begin = starts(r);
+  const beats = beatsOf(r);
+  const alone = { ...r, clips: r.clips.map((c) => ({ ...c, join: 'cut' as const })) };
+  const clips = r.clips.map((c, i) => ({
+    file: use(c.uri),
+    photo: c.kind === 'photo',
+    start: begin[i]!,
+    from: c.from,
+    seconds: clipSeconds(c),
+    speed: c.speed,
+    volume: c.hasSound ? c.volume : 0,
+    fill: c.fit === 'fill',
+    keys: motionOf(alone, i, beats),
+    look: c.look ?? 'none',
+    join: i < r.clips.length - 1 ? (c.join ?? 'cut') : 'cut',
+  }));
+  const project: Omit<ReelProject, 'files'> = {
+    v: 1,
+    name: r.title.slice(0, 120),
+    shape: r.shape,
+    clips,
+    texts: r.texts.flatMap((t) => (t.text.trim() && t.end > t.start ? [{ text: t.text.trim(), start: t.start, seconds: t.end - t.start, y: t.y, size: t.size, color: t.color, box: t.box, font: FONTS[t.font ?? 'outfit'], move: t.move ?? 'none' }] : [])),
+    captions: r.captions ? { style: r.captions.style, y: r.captions.y, lines: captionLines(r).map((l) => ({ words: l.words.map((w, i) => ({ text: w.t, start: l.at[i]!, end: i < l.words.length - 1 ? l.at[i + 1]! : l.end })) })) } : null,
+    music: r.music && r.music.volume > 0 ? { file: use(r.music.uri), from: r.music.from, length: r.music.length, volume: r.music.volume, duck: r.music.duck !== false } : null,
+    sounds: soundsOf(r).flatMap((s) => (effects[s.effect] ? [{ file: use(effects[s.effect]!), at: s.at, volume: s.volume }] : [])),
+  };
+  return { files: [...files].map(([uri, name]) => ({ uri, name })), project };
+}
 
 /** 75 → "1:15". */
 export function clock(seconds: number): string {

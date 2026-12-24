@@ -157,8 +157,8 @@ describe('The quick video editor on the phone', () => {
     let r = reelOf(video('a', 10), photo(), video('mute', 3, false));
     r = trim(r, r.clips[0]!.id, 'from', 1.5);
     r = { ...r, music: { uri: 'file:///m.mp3', name: 'm', length: 60, from: 12.5, volume: 0.3 } };
-    const spec = exportSpec(r, { out: 'file:///o.mp4', font: null });
-    expect(spec).toMatchObject({ width: 1080, height: 1920, music: { fromMs: 12500, volume: 0.3 } });
+    const spec = exportSpec(r, { out: 'file:///o.mp4' });
+    expect(spec).toMatchObject({ width: 1080, height: 1920, music: { fromMs: 12500, toMs: 60000 } });
     expect(spec.clips).toMatchObject([
       { photo: false, fromMs: 1500, toMs: 10000, speed: 1, volume: 1, fill: true },
       { photo: true, fromMs: 0, toMs: 3000, volume: 0 },
@@ -166,10 +166,10 @@ describe('The quick video editor on the phone', () => {
     ]);
     // Video hardware needs even sizes.
     for (const shape of ['9:16', '1:1', '16:9'] as const) {
-      const s = exportSpec({ ...r, shape }, { out: 'o', font: null, smaller: true });
+      const s = exportSpec({ ...r, shape }, { out: 'o', smaller: true });
       expect([s.width % 2, s.height % 2, Math.min(s.width, s.height)]).toEqual([0, 0, 720]);
     }
-    expect(() => exportSpec(newReel(), { out: 'o', font: null })).toThrow(/Add a clip/);
+    expect(() => exportSpec(newReel(), { out: 'o' })).toThrow(/Add a clip/);
     expect(parseReels(JSON.stringify([r, { id: 'broken' }]))).toEqual([r]);
     expect(parseReels('nonsense')).toEqual([]);
   });
