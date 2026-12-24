@@ -304,6 +304,7 @@ export const INVOKE_CHANNELS = [
   'vision:delete',
   'voice:transcribe',
   'voice:speak',
+  'voice:sample',
   'voice:liveBench',
   'live:start',
   'live:stop',

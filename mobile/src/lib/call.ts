@@ -4,6 +4,8 @@
  * finished a sentence, and talking over Keo to interrupt it. Pure; tested.
  */
 
+import { EchoGuard } from '../../../src/shared/echo';
+
 export interface ListenSocket {
   readonly readyState: number;
   binaryType?: string;
@@ -222,12 +224,16 @@ export class CallTurns {
   private cutWhile: 'speaking' | 'thinking' | null = null;
   /** The last sentence handed over (more words right after it while Keo thinks belong to it). */
   private lastTurn: { text: string; at: number } | null = null;
-  private lastSaid: { words: Set<string>; until: number } | null = null;
+  /** When the words being heard now began (what Keo said since then may be mixed into them). */
+  private from = 0;
+  /** Everything Keo says is told to this, as it starts and stops. */
+  readonly echo = new EchoGuard();
 
   constructor(private readonly d: CallTurnsDeps) {}
 
   partialHeard(text: string): void {
     if (this.muted) return;
+    this.began();
     this.partial = text;
     this.clear();
     this.d.hearing([...this.finals, text].join(' '));
@@ -236,6 +242,7 @@ export class CallTurns {
 
   finalHeard(text: string): void {
     if (this.muted) return;
+    this.began();
     this.finals.push(text);
     this.partial = '';
     this.d.hearing(this.finals.join(' '));
@@ -306,35 +313,23 @@ export class CallTurns {
 
   private maybeCutIn(text: string): void {
     const busy = this.d.busy();
-    if (busy === 'speaking') this.noteSaying();
+    this.echo.saying(this.d.saying());
     if (!busy || this.cutIn) return;
-    const b = bare(text);
-    const n = words(text).length;
+    const own = this.echo.clean(text, this.from);
+    const b = bare(own);
+    const n = words(own).length;
     if (!b || FILLER.test(b)) return;
-    // No echo cancelling on the phone: one word could be Keo's own voice, so it takes two (or a clear "stop").
+    // One word could be Keo's own voice, so it takes two of the user's (or a clear "stop").
     if (!HUSH.test(b) && n < 2) return;
-    if (this.isEcho(text)) return;
     this.cutIn = true;
     this.cutWhile = busy;
     this.d.interrupt();
   }
 
-  private noteSaying(): void {
-    const s = this.d.saying();
-    if (s) this.lastSaid = { words: new Set(words(s)), until: Date.now() + 1500 + s.length * 80 };
-  }
-
-  /**
-   * Keo's own words coming back through the phone's speaker. The phone does not cancel its echo, so
-   * while Keo talks this is stricter than on the PC: two words are enough to tell.
-   */
-  private isEcho(text: string): boolean {
-    if (this.d.busy() === 'speaking') this.noteSaying();
-    const e = this.lastSaid;
-    if (!e || Date.now() > e.until) return false;
-    const w = words(text);
-    if (w.length < 2) return false;
-    return w.filter((x) => e.words.has(x)).length / w.length >= 0.6;
+  private began(): void {
+    if (this.finals.length || this.partial) return;
+    this.echo.saying(this.d.saying());
+    this.from = Date.now();
   }
 
   private schedule(ms: number): void {
@@ -349,7 +344,8 @@ export class CallTurns {
 
   private flush(): void {
     this.clear();
-    const text = [...this.finals, this.partial].join(' ').replace(/\s+/g, ' ').trim();
+    this.echo.saying(this.d.saying());
+    const text = this.echo.clean([...this.finals, this.partial].join(' ').replace(/\s+/g, ' ').trim(), this.from);
     this.finals = [];
     this.partial = '';
     const cut = this.cutIn;
@@ -357,7 +353,7 @@ export class CallTurns {
     this.cutIn = false;
     this.cutWhile = null;
     this.d.hearing('');
-    if (!text || this.isEcho(text)) return;
+    if (!text) return;
     const b = bare(text);
     if ((cut && HUSH.test(b)) || (FILLER.test(b) && this.d.busy())) return;
     // The user went on talking before Keo answered: the stopped answer is asked again with all their words.

@@ -98,12 +98,20 @@ export class VoiceMode {
   private askedJobSteps = new Set<string>();
   /** The reply being handled, and the one the person talked over (the rest of it is not said). */
   private turn = 0;
+  /** Every turn up to this one was talked over. Only grows: an old reply can never come back to life. */
   private cut = -1;
+  /** All of what Keo says in this turn (its parts wait in line, so any of them may be playing). */
+  private saidNow = '';
 
   constructor(private readonly d: VoiceModeDeps) {}
 
   get(): VoiceModeView {
     return { ...this.view };
+  }
+
+  /** Keo's words being played now, or about to be (for telling its voice from the user's). */
+  saying(): string | null {
+    return this.view.active && this.view.state === 'speaking' && this.saidNow ? this.saidNow : null;
   }
 
   isActive(): boolean {
@@ -124,13 +132,19 @@ export class VoiceMode {
     const was = this.view.state;
     this.cut = this.turn;
     this.d.hush?.();
-    if (was === 'thinking') this.d.cancelTurn?.();
+    // Also while speaking: the reply may still be being written, and its words must not reach the next answer.
+    this.d.cancelTurn?.();
     this.d.audit.record({ kind: 'voice.mode', decision: 'interrupted', detail: { while: was } });
     this.set({ state: 'listening' });
   }
 
   private wasCut(turn: number): boolean {
-    return this.cut === turn;
+    return turn <= this.cut;
+  }
+
+  private nextTurn(): number {
+    this.saidNow = '';
+    return ++this.turn;
   }
 
   private set(p: Partial<VoiceModeView>): void {
@@ -230,7 +244,7 @@ export class VoiceMode {
       let text = pending;
       pending = null;
       if (!text) {
-        this.cut = -1;
+        this.nextTurn();
         await this.atPause(session);
         if (!this.alive(session)) return;
         this.set({ state: 'listening' });
@@ -275,7 +289,7 @@ export class VoiceMode {
   }
 
   private async handle(session: number, text: string, presend?: { done: Promise<Message> }): Promise<void> {
-    const turn = ++this.turn;
+    const turn = this.nextTurn();
     this.set({ heard: text, state: 'thinking' });
     // Speak finished sentences while the model is still writing (the answer starts sooner).
     let raw = '';
@@ -290,7 +304,7 @@ export class VoiceMode {
       const chunk = spokenVersion(raw.slice(spokenUpTo, end), 400);
       spokenUpTo = end;
       // Queued at once: the voice says the parts back to back, like one answer.
-      if (chunk) queued.push(this.sayQueued(session, chunk));
+      if (chunk) queued.push(this.sayQueued(session, chunk, turn));
     });
     const early = () => Promise.all(queued).then(() => undefined);
     const sent = presend ?? this.d.send(text);
@@ -302,7 +316,7 @@ export class VoiceMode {
     const asked = new Set<string>();
     let reply: Message | null;
     try {
-      reply = await this.awaitTurn(session, sent.done, asked);
+      reply = await this.awaitTurn(session, sent.done, asked, turn);
     } finally {
       off?.();
     }
@@ -326,11 +340,11 @@ export class VoiceMode {
     const rest = spokenUpTo > 0 && reply.content.startsWith(raw.slice(0, spokenUpTo)) ? reply.content.slice(spokenUpTo) : spokenUpTo > 0 ? '' : reply.content;
     // An explanation that is now playing on screen reads its own steps aloud: Keo only says it is there.
     if ((reply.meta.tools ?? []).some((t) => t.outcome === 'executed' && (t.visual || t.guide))) {
-      if (spokenUpTo === 0) await this.sayQueued(session, 'Here it is. I’m showing you now.');
+      if (spokenUpTo === 0) await this.sayQueued(session, 'Here it is. I’m showing you now.', turn);
       return;
     }
     const spoken = spokenVersion(rest);
-    if (spoken) await this.sayQueued(session, spoken);
+    if (spoken) await this.sayQueued(session, spoken, turn);
   }
 
   /** After a voice approval: wait briefly for the action and say how it went. */
@@ -349,10 +363,10 @@ export class VoiceMode {
   }
 
   /** Waits for Keo's reply, handling approvals for this conversation by voice meanwhile. */
-  private async awaitTurn(session: number, done: Promise<Message>, asked: Set<string>): Promise<Message | null> {
+  private async awaitTurn(session: number, done: Promise<Message>, asked: Set<string>, turn: number): Promise<Message | null> {
     let finished: Message | null = null;
     let settled = false;
-    done.then(
+    const over = done.then(
       (m) => {
         finished = m;
         settled = true;
@@ -361,12 +375,12 @@ export class VoiceMode {
         settled = true;
       },
     );
-    while (!settled && this.alive(session) && !this.wasCut(this.turn)) {
+    while (!settled && this.alive(session) && !this.wasCut(turn)) {
       const step = this.pendingApproval(asked);
       if (step) {
         asked.add(step.step.id);
         await this.confirm(session, step.task, step.step);
-      } else await new Promise((r) => setTimeout(r, 250));
+      } else await Promise.race([over, new Promise((r) => setTimeout(r, 250))]);
     }
     return finished;
   }
@@ -415,8 +429,9 @@ export class VoiceMode {
   }
 
   /** Says one part of a reply right after the parts before it (no pause in between). */
-  private async sayQueued(session: number, text: string): Promise<void> {
-    if (!this.alive(session) || !text || this.wasCut(this.turn)) return;
+  private async sayQueued(session: number, text: string, turn = this.turn): Promise<void> {
+    if (!this.alive(session) || !text || turn !== this.turn || this.wasCut(turn)) return;
+    this.saidNow = `${this.saidNow} ${text}`.trimStart();
     this.set({ state: 'speaking', said: text });
     try {
       await this.d.speak(text, { queue: true });
@@ -427,6 +442,7 @@ export class VoiceMode {
 
   private async say(session: number, text: string): Promise<void> {
     if (!this.alive(session) || !text) return;
+    this.saidNow = `${this.saidNow} ${text}`.trimStart();
     this.set({ state: 'speaking', said: text });
     try {
       await this.d.speak(text);

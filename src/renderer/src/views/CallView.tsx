@@ -1,47 +1,36 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { keoVoice, voiceChosen } from '@shared/voices';
+import { useAccount } from '../components/AccountPanel';
 import { Icon } from '../components/Icon';
-import type { EmblemState } from '../components/KeoEmblem';
-import { invoke } from '../lib/api';
-import { levelBus } from '../lib/levelBus';
-import { startSphere } from '../presence/voiceSphere';
 import { useUi } from '../components/ui';
+import { Wave } from '../components/Wave';
+import { errText, invoke } from '../lib/api';
+import type { WaveMood } from '../presence/voiceWave';
 import { useApp } from '../state/AppState';
+import { VoicePicker } from './VoicePicker';
 
 /**
- * A call with Keo: the voice sphere fills the view, a hands-free voice conversation runs while the
- * call is on, and one word says what is happening (no transcript on screen). This window records
- * and speaks, so the sphere reads the real audio level directly.
+ * A call with Keo: the wave, how long it has lasted, and the buttons. The wave moves with the real
+ * sound (this window records and speaks); words appear only when something is wrong.
  */
-const TINT: Partial<Record<EmblemState, [number, number, number]>> = {
-  idle: [0.86, 0.9, 1],
-  listening: [0.42, 0.88, 1],
-  speaking: [0.92, 0.95, 1],
-  thinking: [0.66, 0.68, 1],
-  understanding: [0.66, 0.68, 1],
-  planning: [0.66, 0.68, 1],
-  verifying: [0.66, 0.68, 1],
-  acting: [0.5, 0.8, 1],
-  working: [0.5, 0.8, 1],
-  awaiting_approval: [1, 0.76, 0.36],
-  attention: [1, 0.76, 0.36],
-  error: [1, 0.42, 0.48],
-  cancelled: [0.55, 0.57, 0.62],
-};
-
 export function CallView() {
   const app = useApp();
   const ui = useUi();
-  const p = app.presence;
-  const vm = p?.voiceMode;
+  const account = useAccount();
+  const vm = app.presence?.voiceMode;
   const inCall = !!vm?.active;
-  const state = app.emblem;
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const live = useRef({ state, voice: 'off', pointer: [0, 0] as [number, number] });
-  live.current.state = state;
-  live.current.voice = inCall ? vm!.state : 'off';
+  const realtime = inCall && !!vm.realtime;
+  const muted = inCall && !!vm.muted;
+  const mood: WaveMood = !inCall ? 'idle' : vm.state === 'speaking' || vm.state === 'confirming' ? 'speaking' : vm.state === 'listening' ? (muted ? 'muted' : 'listening') : 'thinking';
+  const settings = app.settings.data?.voice;
+  const keoSpeaks = !!account?.signedIn && settings?.ttsEngine === 'keo';
+  const voice = keoVoice(settings?.keoVoice);
   const [since, setSince] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState<'first' | 'change' | null>(null);
+  const [typing, setTyping] = useState(false);
+  const [draft, setDraft] = useState('');
 
   // The call's clock.
   useEffect(() => {
@@ -54,136 +43,96 @@ export function CallView() {
     return () => window.clearInterval(t);
   }, [since]);
 
-  useEffect(() => {
-    const c = canvas.current;
-    if (!c) return;
-    const onMove = (e: PointerEvent) => {
-      const r = c.getBoundingClientRect();
-      live.current.pointer = [((e.clientX - r.left) / r.width - 0.5) * 2, ((e.clientY - r.top) / r.height - 0.5) * 2];
-    };
-    window.addEventListener('pointermove', onMove);
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const stop = startSphere(c, {
-      energy: () => {
-        const { state: st, voice } = live.current;
-        if (voice === 'listening' || voice === 'speaking' || st === 'listening' || st === 'speaking') return Math.min(1, 0.12 + levelBus.get() * 1.6);
-        if (voice === 'thinking' || st === 'thinking' || st === 'understanding' || st === 'planning' || st === 'verifying') return 0.16 + Math.sin(performance.now() / 420) * 0.07;
-        if (st === 'acting' || st === 'working') return 0.14;
-        return reduce ? 0 : 0.035;
-      },
-      tint: () => TINT[live.current.state] ?? TINT.idle!,
-      pointer: () => live.current.pointer,
-    });
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      stop();
-    };
-  }, []);
-
-  const toggle = async () => {
+  const call = async (on: boolean) => {
     setBusy(true);
     try {
-      await invoke(inCall ? 'voice:modeStop' : 'voice:modeStart', {});
+      await invoke(on ? 'voice:modeStart' : 'voice:modeStop', {});
     } catch (e) {
-      ui.error(e instanceof Error ? e.message : String(e));
+      ui.error(errText(e));
     } finally {
       setBusy(false);
     }
   };
-
-  const secs = since ? Math.max(0, Math.floor((now - since) / 1000)) : 0;
-  const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
-  const mode = inCall ? vm!.state : 'off';
-  const realtime = inCall && !!vm!.realtime;
-  const muted = inCall && !!vm!.muted;
-  const hearing = inCall ? (vm!.hearing ?? '').trim() : '';
-  const word = !inCall ? 'Call Keo' : muted ? 'Muted' : hearing && mode !== 'speaking' ? 'Listening' : mode === 'listening' ? 'Listening' : mode === 'speaking' ? 'Keo is speaking' : mode === 'confirming' ? 'Yes or no?' : 'Thinking';
-  // One short line under the word: what to do now (a real-time call needs no button between turns).
-  const hint = !inCall
-    ? 'Then just talk, like a phone call.'
-    : muted
-      ? 'Keo can’t hear you. Unmute to talk.'
-      : mode === 'speaking'
-        ? realtime
-          ? 'Just talk to interrupt.'
-          : 'Keo listens again when it finishes.'
-        : mode === 'thinking'
-          ? realtime
-            ? 'Talk to change or add something.'
-            : 'Working on it…'
-          : mode === 'confirming'
-            ? 'Say yes or no.'
-            : realtime
-              ? 'Talk normally. Keo answers when you stop.'
-              : 'Talk now. Keo answers when you stop.';
-
-  const [typing, setTyping] = useState(false);
-  const [draft, setDraft] = useState('');
+  // The first call asks which voice Keo should have (its own voices come with the Keo account).
+  const press = () => {
+    if (!inCall && account?.signedIn && !voiceChosen(settings?.keoVoice)) setPicking('first');
+    else void call(!inCall);
+  };
   const sendTyped = async () => {
     const text = draft.trim();
     if (!text) return;
     setDraft('');
-    try {
-      await invoke('call:type', { text });
-    } catch (e) {
-      ui.error(e instanceof Error ? e.message : String(e));
-    }
+    await invoke('call:type', { text }).catch((e: unknown) => ui.error(errText(e)));
   };
-  const mute = () => void invoke('call:mute', { muted: !muted }).catch((e: unknown) => ui.error(e instanceof Error ? e.message : String(e)));
+  const mute = () => void invoke('call:mute', { muted: !muted }).catch((e: unknown) => ui.error(errText(e)));
 
+  const secs = since ? Math.max(0, Math.floor((now - since) / 1000)) : 0;
+  const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+
+  if (picking && !inCall)
+    return (
+      <div className="callview">
+        <VoicePicker
+          start={picking === 'first'}
+          onClose={() => setPicking(null)}
+          onDone={() => {
+            const first = picking === 'first';
+            setPicking(null);
+            if (first) void call(true);
+          }}
+        />
+      </div>
+    );
   return (
-    <div className={`callview ${inCall ? 'on' : 'off'} state-${state} mode-${mode} ${muted ? 'muted' : ''} ${realtime && typing ? 'typing' : ''}`}>
-      <div className="cv-bg" aria-hidden="true" />
-      <div className="cv-halo" aria-hidden="true" />
-      <canvas ref={canvas} className="cv-sphere" aria-hidden="true" />
+    <div className={`callview ${inCall ? 'on' : 'off'}`}>
+      <Wave className="cv-wave" mood={mood} colors={voice.colors} />
       <header className="cv-top">
-        {inCall ? (
-          <div className="cv-pill">
-            <span className="cv-dot live" aria-hidden="true" />
-            <span className="cv-clock">{clock}</span>
-          </div>
-        ) : (
-          <span />
-        )}
+        <span className="cv-clock">{inCall ? clock : ''}</span>
         <button className="cv-ghost" title="Full screen" aria-label="Full screen" onClick={() => void invoke('call:fullscreen', {})}>
           <Icon name="expand" size={15} />
         </button>
       </header>
-      <div className="cv-center" role="status" aria-live="polite">
-        <div className="cv-big" key={word}>
-          {word}
+      <footer className="cv-bottom">
+        {inCall && app.voice.error && (
+          <p className="cv-wrong" role="status">
+            {app.voice.error}
+          </p>
+        )}
+        {realtime && typing && (
+          <form
+            className="cv-type"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendTyped();
+            }}
+          >
+            <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type instead of talking" aria-label="Type a message to Keo" maxLength={2000} />
+            <button type="submit" className="cv-send" aria-label="Send" disabled={!draft.trim()}>
+              <Icon name="send" size={15} />
+            </button>
+          </form>
+        )}
+        {!inCall && account?.signedIn && (
+          <button className="cv-voice" onClick={() => setPicking('change')} aria-label={keoSpeaks ? `Keo’s voice: ${voice.name}. Change it.` : 'Choose Keo’s voice'}>
+            {keoSpeaks ? voice.name : 'Choose a voice'}
+            <Icon name="chevronRight" size={13} />
+          </button>
+        )}
+        <div className="cv-dock">
+          {inCall && (
+            <button className={`cv-round ${muted ? 'on' : ''}`} onClick={mute} disabled={!realtime} aria-pressed={muted} aria-label={muted ? 'Unmute' : 'Mute'} title={realtime ? (muted ? 'Unmute' : 'Mute') : 'Mute works when you are signed in to Keo Cloud'}>
+              <Icon name={muted ? 'mute' : 'mic'} size={20} />
+            </button>
+          )}
+          <button className={`cv-call ${inCall ? 'end' : 'start'}`} disabled={busy} onClick={press} aria-label={inCall ? 'End the call' : 'Start a call'} title={inCall ? 'End the call (or say “hang up”)' : 'Start a call (or say “call Keo”)'}>
+            <Icon name="phone" size={24} />
+          </button>
+          {inCall && (
+            <button className={`cv-round ${typing ? 'on' : ''}`} onClick={() => setTyping((t) => !t)} disabled={!realtime} aria-pressed={typing} aria-label="Type instead" title={realtime ? 'Type instead of talking' : 'Typing works when you are signed in to Keo Cloud'}>
+              <Icon name="text" size={20} />
+            </button>
+          )}
         </div>
-        <div className="cv-hintline">{hint}</div>
-      </div>
-      {realtime && typing && (
-        <form
-          className="cv-type"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void sendTyped();
-          }}
-        >
-          <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type instead of talking" aria-label="Type a message to Keo" maxLength={2000} />
-          <button type="submit" className="cv-send" aria-label="Send" disabled={!draft.trim()}>
-            <Icon name="send" size={15} />
-          </button>
-        </form>
-      )}
-      <footer className="cv-dock">
-        {inCall && (
-          <button className={`cv-round ${muted ? 'on' : ''}`} onClick={mute} disabled={!realtime} aria-pressed={muted} aria-label={muted ? 'Unmute' : 'Mute'} title={realtime ? (muted ? 'Unmute' : 'Mute') : 'Mute works when you are signed in to Keo Cloud'}>
-            <Icon name={muted ? 'mute' : 'mic'} size={20} />
-          </button>
-        )}
-        <button className={`cv-call ${inCall ? 'end' : 'start'}`} disabled={busy} onClick={() => void toggle()} aria-label={inCall ? 'End the call' : 'Start a call'} title={inCall ? 'End the call (or say “hang up”)' : 'Start a call (or say “call Keo”)'}>
-          <span className="cv-ring" aria-hidden="true" />
-          <Icon name="phone" size={24} />
-        </button>
-        {inCall && (
-          <button className={`cv-round ${typing ? 'on' : ''}`} onClick={() => setTyping((t) => !t)} disabled={!realtime} aria-pressed={typing} aria-label="Type instead" title={realtime ? 'Type instead of talking' : 'Typing works when you are signed in to Keo Cloud'}>
-            <Icon name="text" size={20} />
-          </button>
-        )}
       </footer>
     </div>
   );

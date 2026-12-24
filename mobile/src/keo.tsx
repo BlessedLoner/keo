@@ -19,6 +19,7 @@ import { deleteChatStore, openChatStore } from './sqliteStore';
 import { streamPost } from './streamPost';
 import { imageDataUrl } from './media';
 import { crashToken } from './Crash';
+import { currentVoice } from './voiceChoice';
 
 /**
  * The app's shared state: the Keo account (secure storage), and Keo Remote's live view of the PC.
@@ -160,7 +161,7 @@ export function KeoProvider({ children }: { children: ReactNode }) {
         },
       });
       const controller = new ChatController({ store, engine, changed: bump, synced: () => void sync.sync().then(bump), loadImage: imageDataUrl });
-      const services = { store, controller, sync, cloud, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
+      const services = { store, controller, sync, cloud, voice: new VoiceApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i), voice: () => currentVoice().id }), create: new CreateApi({ gatewayUrl: KEO_CLOUD.gatewayUrl, token: () => auth.token(), fetch: (u, i) => fetch(u, i) }) };
       chatRef.current = services;
       setChat(services);
       void sync.sync().then(bump);

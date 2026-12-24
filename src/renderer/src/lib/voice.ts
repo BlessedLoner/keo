@@ -37,8 +37,8 @@ class VoiceController {
   private endClip: (() => void) | null = null;
   /** Continuous speech: parts said back to back; a cloud part's audio is fetched as soon as it is queued. */
   private queue: Array<{ text: string; engine: 'system' | 'openai'; systemVoice: string; audio?: Promise<{ audio: Uint8Array; mimeType: string }>; seq: number; resolve: (r: 'spoken' | 'no_start' | 'skipped') => void }> = [];
-  /** The utterance (speechSeq) the cloud voice last played a part of. */
-  private cloudPlayedSeq = -1;
+  /** The voice this conversation is in, from the first thing said to its end: a call never changes voice. */
+  private conversationVoice: 'cloud' | 'system' | null = null;
   private draining = false;
   private audioUrl: string | null = null;
   private resolveRecording: ((text: string | null) => void) | null = null;
@@ -382,6 +382,20 @@ class VoiceController {
     });
   }
 
+  /** A voice conversation or call began or ended: the next one starts in Keo's voice again. */
+  newConversation(): void {
+    this.conversationVoice = null;
+  }
+
+  /** Plays a voice's sample (choosing Keo's voice). */
+  async playSample(clip: { audio: Uint8Array; mimeType: string }): Promise<void> {
+    this.stopSpeaking();
+    const seq = this.speechSeq;
+    this.set({ error: null });
+    await this.playClip(clip, seq);
+    if (seq === this.speechSeq) this.stopSpeaking();
+  }
+
   private async drain(): Promise<void> {
     if (this.draining) return;
     this.draining = true;
@@ -394,24 +408,27 @@ class VoiceController {
         }
         this.set({ speaking: true, speakingSync: null, error: null });
         let ok = false;
-        if (item.engine === 'openai') {
+        if (item.engine === 'openai' && this.conversationVoice !== 'system') {
           try {
-            const clip = await item.audio!;
+            // A failed download is tried once more before anything else says it.
+            const clip = await item.audio!.catch(() => invoke('voice:speak', { text: item.text.slice(0, 4000) }));
             if (item.seq === this.speechSeq) {
               await this.playClip(clip, item.seq);
               ok = true;
-              this.cloudPlayedSeq = item.seq;
+              this.conversationVoice = 'cloud';
             }
           } catch (e) {
             if (item.seq === this.speechSeq) this.set({ error: e instanceof Error ? e.message : String(e) });
           }
           if (!ok && item.seq === this.speechSeq) {
-            // Mid-reply, a part the cloud voice could not fetch is skipped (it is on screen) rather
-            // than said in another voice; before anything played, the system voice says it, in order.
-            if (this.cloudPlayedSeq === item.seq) {
+            // Once Keo's voice has spoken in this conversation, a part it could not say is skipped (the
+            // reason is on screen) rather than said in another voice; before that, the system voice
+            // takes the whole conversation.
+            if (this.conversationVoice === 'cloud') {
               item.resolve('skipped');
               continue;
             }
+            this.conversationVoice = 'system';
             ok = await this.utter(item.text, item.systemVoice, item.seq);
           }
         } else ok = await this.utter(item.text, item.systemVoice, item.seq);

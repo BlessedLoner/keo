@@ -157,6 +157,7 @@ import { phoneSteps } from './voice/phoneSteps';
 import { LiveMode, type HandResult, type LiveRunResult } from './voice/liveMode';
 import { LiveReflexes } from './voice/liveReflexes';
 import type { LiveCommand } from '../shared/liveCommands';
+import { keoVoice, voiceSample, type KeoVoiceId } from '../shared/voices';
 import { screenMap } from './desktop/fastHands';
 import { AiVideoPlan, aiVideoCost, DRAFT_SECONDS, draftCost, filmCost, parseShotPlan, SHOT_MODELS, shotModel, shotPlanPrompt, shotSeconds, TEST_SECONDS, type AiShot, type AiVideoPlanIn, type PlanModel, type ShotModelId } from '../shared/studioAiVideo';
 import { ANIME_FRAME, ANIME_MOTION, REAL_MOTION, REAL_PHOTO } from '../shared/videoLook';
@@ -1791,6 +1792,8 @@ export class Services {
           .map((j) => ({ conversationId: j.conversationId, title: j.title })),
       changed: (v) => {
         this.presence.setVoiceMode(v);
+        // The call's ear knows the moment Keo starts and stops talking.
+        this.callEar?.echo.saying(this.voiceMode.saying());
         // Cancel a pending recording or speech when voice mode ends.
         if (!v.active) {
           for (const [, w] of this.voiceWaiters) w({ text: null, reason: 'cancelled' });
@@ -1811,7 +1814,7 @@ export class Services {
         const st = this.voiceMode.get().state;
         return st === 'speaking' || st === 'thinking' ? st : null;
       },
-      saying: () => (this.voiceMode.get().state === 'speaking' ? this.voiceMode.get().said : null),
+      saying: () => this.voiceMode.saying(),
       interrupt: () => this.voiceMode.interrupt(),
       hearing: (text) => this.voiceMode.setCall({ hearing: text }),
       hints: () => this.nameHints(),
@@ -4228,8 +4231,8 @@ export class Services {
         },
       };
     }
-    const keoVoice = voice === 'male' || voice === 'female' ? voice : null;
-    if (keoVoice && this.account.signedIn()) return { destination: 'Keo Cloud', speak: (text, signal) => this.account.speak(text, keoVoice, signal) };
+    const readBy = voice === 'male' || voice === 'female' ? voice : null;
+    if (readBy && this.account.signedIn()) return { destination: 'Keo Cloud', speak: (text, signal) => this.account.speak(text, readBy, signal) };
     if (this.secrets.has('openai')) {
       const name = voice === 'female' ? 'nova' : voice === 'male' ? 'onyx' : voice;
       return { destination: 'OpenAI', speak: async (text, signal) => ({ audio: await this.providers.openai.speak(text, this.settings.get().voice.openaiTtsModel, name, signal), mimeType: 'audio/mpeg' }) };
@@ -5230,6 +5233,16 @@ export class Services {
     const turn = this.windowsVoiceTurn.then(() => ws(text).catch((e) => this.log.warn('voice.windows_voice_failed', { error: (e as Error).message })));
     this.windowsVoiceTurn = turn;
     await turn;
+  }
+
+  /** A voice introducing itself, for choosing one: made once by Keo Cloud, then kept on this PC. */
+  async voiceSample(id: KeoVoiceId, signal: AbortSignal): Promise<{ audio: Uint8Array; mimeType: string }> {
+    const file = path.join(this.deps.profile.userData, 'voice-samples', `${id}-1.wav`);
+    if (fs.existsSync(file)) return { audio: new Uint8Array(fs.readFileSync(file)), mimeType: 'audio/wav' };
+    const made = await this.account.speak(voiceSample(keoVoice(id)), id, signal);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, made.audio);
+    return made;
   }
 
   private windowsVoiceTurn: Promise<void> = Promise.resolve();

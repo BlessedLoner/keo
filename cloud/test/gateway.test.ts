@@ -192,12 +192,8 @@ class World {
         const cite = (u: string, t: string) => ({ type: 'url_citation', url_citation: { url: u, title: t, content: `About ${t}\n  text` } });
         return j(200, { choices: [{ message: { content: 'x', annotations: [cite('https://a.test/1', 'A'), cite('https://a.test/1', 'A again'), cite('javascript:alert(1)', 'bad'), cite('https://b.test/2', 'B')] } }], usage: { cost: 0.006 } });
       }
-      if (Array.isArray(body.modalities)) {
-        // One second of sound (24 kHz, 16-bit) in two pieces.
-        const half = btoa(String.fromCharCode(...new Uint8Array(24000)));
-        const sse = [`data: {"choices":[{"delta":{"audio":{"data":"${half}","transcript":"Hi"}}}]}`, `data: {"choices":[{"delta":{"audio":{"data":"${half}"}}}]}`, 'data: {"choices":[],"usage":{"cost":0.001}}', 'data: [DONE]', ''].join('\n\n');
-        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
-      }
+      // One second of sound (24 kHz, 16-bit).
+      if (url.pathname === '/api/v1/audio/speech') return new Response(new Uint8Array(48000), { status: 200, headers: { 'content-type': 'audio/pcm' } });
       if (JSON.stringify(body.messages).includes('input_audio')) return j(200, { choices: [{ message: { content: ' Open Notepad please. ' } }], usage: { cost: 0.0001 } });
       if (body.stream) {
         const lines = ['data: {"choices":[{"delta":{"content":"Hel"}}]}', 'data: {"choices":[{"delta":{"content":"lo"}}]}'];
@@ -358,12 +354,22 @@ describe('Keo Cloud gateway', () => {
     const bytes = new Uint8Array(await r.arrayBuffer());
     expect(String.fromCharCode(...bytes.subarray(0, 4))).toBe('RIFF');
     expect(bytes.length).toBe(44 + 48000);
-    expect(w.upstream[0]!.body).toMatchObject({ model: 'openai/gpt-audio-mini', modalities: ['text', 'audio'], audio: { voice: 'echo', format: 'pcm16' }, stream: true });
+    // A reading voice gets only the text: a chat model told to read it could answer it instead.
+    expect(w.upstream[0]!.body).toMatchObject({ model: 'elevenlabs/eleven-v4-turbo', voice: 'george', input: 'Hello there', response_format: 'pcm' });
+    expect(w.upstream[0]!.body.messages).toBeUndefined();
     await w.settle();
-    expect(w.usage.get(`u-ana|${DAY}`)).toMatchObject({ voice_seconds: 1, cost_usd: 0.001 });
+    expect(w.usage.get(`u-ana|${DAY}`)).toMatchObject({ voice_seconds: 1 });
+    expect(w.usage.get(`u-ana|${DAY}`)!.cost_usd).toBeCloseTo(11 * 0.00004, 8);
     // The Free plan's one voice minute is used up.
     w.usage.set(`u-ana|${DAY}`, { voice_seconds: 60 });
     expect((await w.call('/v1/speech', { token: 'tok-ana', body: { text: 'More' } })).status).toBe(429);
+  });
+
+  it('a voice whose service fails is said by the nearest voice of the other service', async () => {
+    w.setPlan('pro');
+    w.goneModels.add('elevenlabs/eleven-v4-turbo');
+    expect((await w.call('/v1/speech', { token: 'tok-ana', body: { text: 'Hello', voice: 'atlas' } })).status).toBe(200);
+    expect(w.upstream.map((u) => u.body.voice)).toEqual(['brian', 'aura-2-draco-en']);
   });
 
   it('a problem with Keo’s own AI account is never shown to the user as their credits, and costs them nothing', async () => {

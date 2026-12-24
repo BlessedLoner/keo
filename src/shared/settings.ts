@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { KEO_VOICE_IDS } from './voices';
 
 /**
  * Versioned settings schema. Settings never contain secrets — API keys live in
@@ -187,7 +188,8 @@ export const SettingsSchema = z
         sttModel: modelId.default('gpt-4o-transcribe'),
         ttsEngine: z.enum(['none', 'system', 'keo', 'openai']).default('system'),
         /** Keo's own voice (with a Keo account): a female or a male voice. */
-        keoVoice: z.enum(['female', 'male']).default('female'),
+        /** One of src/shared/voices.ts; “female” or “male” is from before the user could choose (a first call then asks). */
+        keoVoice: z.enum(['female', 'male', ...KEO_VOICE_IDS]).default('female'),
         systemVoice: z.string().max(200).default(''),
         openaiTtsModel: modelId.default('gpt-4o-mini-tts'),
         openaiTtsVoice: z.string().regex(/^[a-z]{2,20}$/).default('alloy'),

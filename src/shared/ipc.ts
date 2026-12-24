@@ -37,6 +37,7 @@ export interface AiVideoStatus {
 import { Character, CharacterId, CharacterPatch } from './studioCharacters';
 import { AiVideoPlan, type AiShot, type ShotModelId } from './studioAiVideo';
 import { SHOT_MODEL_IDS } from './videoModels';
+import { KEO_VOICE_IDS } from './voices';
 import { EditOp, ExportOptions, type Asset as StudioAsset, type Project as StudioProject, type ProjectSummary } from './studio';
 import type { AccountStatus } from './cloud';
 import { z } from 'zod';
@@ -509,6 +510,8 @@ export const invokeSchemas = {
     })
     .strict(),
   'voice:speak': z.object({ text: z.string().trim().min(1).max(4000) }).strict(),
+  /** One of Keo's voices introducing itself (made once, kept on this PC). */
+  'voice:sample': z.object({ voice: z.enum(KEO_VOICE_IDS) }).strict(),
   /** Live mode: Keo works while the user talks. */
   'live:start': z.object({ language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default('en') }).strict(),
   'live:stop': empty,
@@ -982,6 +985,7 @@ export interface InvokeOutputs {
   'vision:delete': { deleted: boolean };
   'voice:transcribe': { text: string };
   'voice:speak': { audio: Uint8Array; mimeType: string };
+  'voice:sample': { audio: Uint8Array; mimeType: string };
   'live:start': LiveView;
   'live:stop': LiveView;
   'live:get': LiveView;

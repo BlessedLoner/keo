@@ -1,20 +1,22 @@
 import { Ionicons } from '@expo/vector-icons';
-import { createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioStream, type AudioPlayer, type AudioStreamBuffer } from 'expo-audio';
-import { File, Paths } from 'expo-file-system';
+import { requestRecordingPermissionsAsync } from 'expo-audio';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KEO_CLOUD } from '../../../src/shared/cloud';
 import { straightToPc } from '../../../src/shared/liveCommands';
 import type { RemoteApproval } from '../../../src/shared/remoteProtocol';
-import { CallTurns, firstAndRest, HANG_UP, openListen, PcmFramer, ReplySpeaker, type ListenLine, type ListenSocket } from '../lib/call';
+import { CallTurns, firstAndRest, HANG_UP, openListen, ReplySpeaker, type ListenLine, type ListenSocket } from '../lib/call';
 import { newId } from '../lib/chatStore';
 import { PcOnCall, SAYS_NO, SAYS_YES, STOP_WORK } from '../lib/pcCall';
 import { spokenText } from '../lib/voice';
+import { useCallSound } from '../callSound';
 import { useKeo } from '../keo';
 import { color, font, space, type } from '../theme';
-import { Button, KeoFace } from '../ui';
+import { Button } from '../ui';
+import { currentVoice } from '../voiceChoice';
+import { Wave, type WaveMood } from '../Wave';
 import { Review } from './Review';
 
 /**
@@ -29,32 +31,29 @@ export function CallSession({ onClose }: { onClose: () => void }) {
   const { chat, auth, client, remote } = useKeo();
   const inset = useSafeAreaInsets();
   const [mode, setModeState] = useState<Mode>('connecting');
-  const [hearing, setHearing] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [needSettings, setNeedSettings] = useState(false);
   const [muted, setMuted] = useState(false);
   const [typing, setTyping] = useState(false);
   const [draft, setDraft] = useState('');
-  const [startedAt] = useState(() => Date.now());
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [level, setLevel] = useState(0);
+  const [voice] = useState(currentVoice);
   const [now, setNow] = useState(() => Date.now());
 
   const modeRef = useRef<Mode>('connecting');
   const saying = useRef<string | null>(null);
   const line = useRef<ListenLine | null>(null);
-  const player = useRef<AudioPlayer | null>(null);
   const alive = useRef(true);
-  const mutedRef = useRef(false);
   const conv = useRef<string | null>(null);
-  /** The reply being handled; one the user talked over is not said. */
+  /** The reply being handled. Every turn up to `cut` was talked over; it only grows, so none of them can ever speak again. */
   const turn = useRef(0);
   const cut = useRef(-1);
+  const dead = (t: number) => !alive.current || t <= cut.current || t !== turn.current;
   /** The turn whose words the PC is already acting on. */
   const acted = useRef(-1);
-  const [pcLine, setPcLine] = useState<string | null>(null);
   const [approval, setApproval] = useState<RemoteApproval | null>(null);
   const [review, setReview] = useState<RemoteApproval | null>(null);
-  const level = useRef(new Animated.Value(0)).current;
-  const pulse = useRef(new Animated.Value(0)).current;
 
   const pc = useRef(
     new PcOnCall({
@@ -67,7 +66,6 @@ export function CallSession({ onClose }: { onClose: () => void }) {
   ).current;
   const look = () => {
     pc.view();
-    setPcLine(pc.status());
     setApproval(pc.waitingApproval());
   };
   // The PC's news, as it comes and once a second.
@@ -78,15 +76,16 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     setModeState(m);
   };
 
+  const [trouble, setTrouble] = useState<string | null>(null);
+  const sound = useCallSound({ frame: (f) => line.current?.send(f), trouble: (t) => alive.current && setTrouble(t), level: setLevel });
+  /** What Keo is saying now; the echo filter hears it at once. */
+  const setSaying = (text: string | null) => {
+    saying.current = text;
+    turns.echo.saying(text);
+  };
   const stopVoice = () => {
-    saying.current = null;
-    const p = player.current;
-    player.current = null;
-    try {
-      p?.remove();
-    } catch {
-      /* gone */
-    }
+    setSaying(null);
+    sound.hush();
   };
 
   const turns = useRef(
@@ -94,30 +93,20 @@ export function CallSession({ onClose }: { onClose: () => void }) {
       busy: () => (modeRef.current === 'speaking' || modeRef.current === 'thinking' ? modeRef.current : null),
       saying: () => saying.current,
       acted: () => acted.current === turn.current,
-      hearing: (t) => alive.current && setHearing(t),
+      hearing: (t) => {
+        if (alive.current && t) setTrouble(null);
+      },
       interrupt: () => {
         // Talked over: Keo stops at once, and a reply still being written is stopped.
-        const was = modeRef.current;
         cut.current = turn.current;
         stopVoice();
-        if (was === 'thinking' && conv.current) chat?.controller.stop(conv.current);
+        // Also while speaking: the rest may still be being written, and must not reach the next answer.
+        if (conv.current) chat?.controller.stop(conv.current);
         void Haptics.selectionAsync().catch(() => undefined);
         setMode('listening');
       },
     }),
   ).current;
-
-  const framer = useRef(new PcmFramer((frame) => line.current?.send(frame))).current;
-  const { stream } = useAudioStream({
-    sampleRate: 16000,
-    channels: 1,
-    encoding: 'int16',
-    onBuffer: (b: AudioStreamBuffer) => {
-      if (mutedRef.current) return;
-      framer.push(b.data, b.sampleRate, b.channels);
-      if (modeRef.current !== 'speaking') level.setValue(PcmFramer.level(b.data));
-    },
-  });
 
   useEffect(() => {
     const t = setInterval(() => {
@@ -127,14 +116,6 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     return () => clearInterval(t);
   }, []);
 
-  // Keo's face breathes while it thinks and speaks.
-  useEffect(() => {
-    const loop = Animated.loop(Animated.sequence([Animated.timing(pulse, { toValue: 1, duration: 900, easing: Easing.inOut(Easing.quad), useNativeDriver: true }), Animated.timing(pulse, { toValue: 0, duration: 900, easing: Easing.inOut(Easing.quad), useNativeDriver: true })]));
-    if (mode === 'thinking' || mode === 'speaking') loop.start();
-    else pulse.setValue(0);
-    return () => loop.stop();
-  }, [mode, pulse]);
-
   /** Opens (or opens again) Keo Cloud's live listening. */
   const connect = async (): Promise<boolean> => {
     const tok = await auth.token();
@@ -143,7 +124,7 @@ export function CallSession({ onClose }: { onClose: () => void }) {
       return false;
     }
     try {
-      line.current = await openListen({
+      const open = await openListen({
         gatewayUrl: KEO_CLOUD.gatewayUrl,
         token: tok,
         language: 'en',
@@ -154,14 +135,24 @@ export function CallSession({ onClose }: { onClose: () => void }) {
         onClosed: () => {
           line.current = null;
           // The connection dropped mid-call: open it again (the call goes on).
-          if (alive.current) setTimeout(() => void (alive.current && connect()), 800);
+          if (alive.current) setTimeout(() => void again(), 800);
         },
       });
-      return true;
+      // Ended while it was connecting.
+      if (!alive.current) open.stop();
+      else line.current = open;
+      return alive.current;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       return false;
     }
+  };
+
+  /** After the connection dropped: tried for about half a minute, then the call says so. */
+  const again = async (tries = 0): Promise<void> => {
+    if (!alive.current) return;
+    if (await connect()) return setError(null);
+    if (tries < 8) setTimeout(() => void again(tries + 1), 1000 + tries * 700);
   };
 
   /** Short words said often ("Done.") are made into speech once. */
@@ -170,7 +161,11 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     if (!chat) return Promise.resolve(null);
     const have = ready.get(text);
     if (have) return have;
-    const made = chat.voice.speak(text).catch(() => null);
+    const made = chat.voice.speak(text).catch((e: unknown) => {
+      // No words are shown on a call, so a voice that fails has to say why on screen.
+      if (alive.current) setTrouble(e instanceof Error ? e.message : String(e));
+      return null;
+    });
     if (text.length <= 48) {
       ready.set(text, made);
       // One that failed is made again next time.
@@ -179,68 +174,30 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     return made;
   };
 
-  const speak = async (text: string, myTurn: number) => {
-    if (!chat) return;
-    const words = spokenText(text);
-    if (!words) return;
-    const [first, rest] = firstAndRest(words);
-    // The rest is made into speech while the first sentence plays.
-    const restAudio = rest ? voiceOf(rest) : Promise.resolve(null);
-    for (const [part, audio] of [
-      [first, voiceOf(first)],
-      [rest, restAudio],
-    ] as const) {
-      if (!part) continue;
-      const bytes = await audio;
-      if (!bytes || !alive.current || cut.current === myTurn) return;
-      setMode('speaking');
-      saying.current = part;
-      await play(bytes);
-      if (!alive.current || cut.current === myTurn) return;
-    }
-    saying.current = null;
+  /** Plays one part of what Keo says, unless its turn is over. */
+  const part = async (words: string, audio: Promise<Uint8Array | null>, myTurn: number): Promise<void> => {
+    const bytes = await audio;
+    if (!bytes || dead(myTurn)) return;
+    setMode('speaking');
+    setSaying(words);
+    await sound.play(bytes);
   };
 
-  /** Plays Keo's voice; resolves when it ends or when the user talked over it. */
-  const play = async (bytes: Uint8Array) => {
-    const file = new File(Paths.cache, `keo-call-${Date.now()}.wav`);
-    await file.write(bytes);
-    await new Promise<void>((resolve) => {
-      const p = createAudioPlayer({ uri: file.uri });
-      player.current = p;
-      let over = false;
-      const done = () => {
-        if (over) return;
-        over = true;
-        clearInterval(watch);
-        try {
-          file.delete();
-        } catch {
-          /* the cache is cleared anyway */
-        }
-        resolve();
-      };
-      p.addListener('playbackStatusUpdate', (st) => {
-        if (!st.didJustFinish) return;
-        if (player.current === p) {
-          player.current = null;
-          p.remove();
-        }
-        done();
-      });
-      // Talked over: the player was removed (no more updates come).
-      const watch = setInterval(() => {
-        if (player.current !== p) done();
-      }, 150);
-      p.play();
-    });
+  const speak = async (text: string, myTurn: number) => {
+    const words = spokenText(text);
+    if (!chat || !words) return;
+    const [first, rest] = firstAndRest(words);
+    // The rest is made into speech while the first sentence plays.
+    const parts = [first, rest].filter(Boolean).map((p) => [p, voiceOf(p)] as const);
+    for (const [p, audio] of parts) await part(p, audio, myTurn);
+    if (!dead(myTurn)) setSaying(null);
   };
 
   /** Says something that did not come from Keo's AI, and keeps it in the call's chat. */
   const answer = async (user: string | null, words: string, myTurn: number) => {
     conv.current = (await chat?.controller.note(conv.current, user, words).catch(() => conv.current)) ?? conv.current;
-    if (alive.current && cut.current !== myTurn) await speak(words, myTurn);
-    if (alive.current && cut.current !== myTurn) setMode('listening');
+    if (!dead(myTurn)) await speak(words, myTurn);
+    if (!dead(myTurn)) setMode('listening');
   };
 
   /** What needs no AI: yes or no to an approval, stopping the PC's work, a plain step on the PC. False: it does. */
@@ -279,7 +236,7 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     if (n.kind === 'progress') {
       // Where it is: said, not kept in the chat.
       await speak(n.text, myTurn);
-      if (alive.current && cut.current !== myTurn) setMode('listening');
+      if (!dead(myTurn)) setMode('listening');
     } else await answer(null, n.text, myTurn);
   };
 
@@ -293,16 +250,12 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     const speaker = new ReplySpeaker((md) => spokenText(md, 100_000));
     let chain: Promise<void> = Promise.resolve();
     let parts = 0;
-    const say = (part: string) => {
+    const say = (words: string) => {
       parts++;
-      const audio = voiceOf(part);
-      chain = chain.then(async () => {
-        const bytes = await audio;
-        if (!bytes || !alive.current || cut.current === myTurn) return;
-        setMode('speaking');
-        saying.current = part;
-        await play(bytes);
-      });
+      const audio = voiceOf(words);
+      chain = chain.then(() => part(words, audio, myTurn));
+      // Waited for below; a failure before that is not an unhandled one.
+      chain.catch(() => undefined);
     };
     try {
       let reply!: (m: { status: string; content: string; meta: Record<string, unknown> }) => void;
@@ -319,19 +272,21 @@ export function CallSession({ onClose }: { onClose: () => void }) {
         },
         onDone: (m) => reply(m as never),
         onText: (soFar) => {
-          if (alive.current && cut.current !== myTurn) for (const p of speaker.next(soFar)) say(p);
+          if (!dead(myTurn)) for (const p of speaker.next(soFar)) say(p);
         },
       });
+      // Talked over before there was a conversation to stop.
+      if (dead(myTurn)) chat.controller.stop(conv.current);
       const m = await done;
-      if (!alive.current || cut.current === myTurn) return;
+      if (dead(myTurn)) return;
       if (m.status === 'complete') for (const p of speaker.end(m.content)) say(p);
       else if (m.status !== 'cancelled' && !parts) say(typeof m.meta.error === 'string' ? m.meta.error : 'Sorry, I could not answer that.');
       await chain;
-      saying.current = null;
+      if (!dead(myTurn)) setSaying(null);
     } catch (e) {
       if (alive.current) setError(e instanceof Error ? e.message : String(e));
     }
-    if (alive.current && cut.current !== myTurn) setMode('listening');
+    if (!dead(myTurn)) setMode('listening');
   };
 
   // The call: open the microphone and the listening, then take turns until it ends.
@@ -343,14 +298,14 @@ export function CallSession({ onClose }: { onClose: () => void }) {
         setNeedSettings(!perm.canAskAgain);
         return setError(perm.canAskAgain ? 'Keo needs the microphone to hear you. End the call, call again and choose Allow.' : 'The microphone is off for Keo. Open settings → Permissions → Microphone → Allow.');
       }
-      // Recording stays on while Keo speaks (so you can talk over it), through the loudspeaker.
-      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, interruptionMode: 'doNotMix', shouldRouteThroughEarpiece: false });
       if (!(await connect()) || !alive.current) return;
-      await stream.start();
+      await sound.start();
+      // Ended while it was opening: close it again.
+      if (!alive.current) return sound.stop();
+      setStartedAt(Date.now());
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
       setMode('listening');
       while (alive.current) {
-        cut.current = -1;
         if (pc.hasNews() && !turns.talking()) {
           await sayNews();
           continue;
@@ -372,25 +327,19 @@ export function CallSession({ onClose }: { onClose: () => void }) {
       alive.current = false;
       turns.close('cancelled');
       stopVoice();
-      try {
-        stream.stop();
-      } catch {
-        /* stopped */
-      }
+      sound.stop();
       line.current?.stop();
       line.current = null;
       if (conv.current) chat?.controller.stop(conv.current);
-      void setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => undefined);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleMute = () => {
     const m = !muted;
-    mutedRef.current = m;
     setMuted(m);
     turns.setMuted(m);
-    if (m) level.setValue(0);
+    sound.setMuted(m);
     void Haptics.selectionAsync().catch(() => undefined);
   };
 
@@ -401,52 +350,30 @@ export function CallSession({ onClose }: { onClose: () => void }) {
     turns.typed(t);
   };
 
-  const word = mode === 'connecting' ? 'Calling…' : muted ? 'Muted' : hearing && mode !== 'speaking' ? 'Listening' : mode === 'listening' ? 'Listening' : mode === 'speaking' ? 'Keo is speaking' : 'Thinking';
-  const hint =
-    mode === 'connecting' ? 'Connecting to Keo.' : muted ? 'Keo can’t hear you. Unmute to talk.' : mode === 'speaking' ? 'Just talk to interrupt.' : mode === 'thinking' ? 'Talk to change or add something.' : 'Talk normally. Keo answers when you stop.';
-  const ring = level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] });
-  const breathe = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.06] });
+  const mood: WaveMood = mode === 'connecting' ? 'idle' : mode === 'listening' && muted ? 'muted' : mode;
+  const wrong = error ?? trouble;
 
   return (
     <Modal animationType="fade" onRequestClose={onClose} statusBarTranslucent>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.wrap, { paddingTop: inset.top + space.lg, paddingBottom: inset.bottom + space.xl }]}>
-        <View style={styles.top}>
-          <View style={styles.pill}>
-            <View style={[styles.dot, mode === 'connecting' && { backgroundColor: color.warn }]} />
-            <Text style={[type.small, { color: color.text }]}>{clock(now - startedAt)}</Text>
-          </View>
-          <Text style={type.label}>KEO</Text>
-        </View>
+        <Text style={styles.clock} accessibilityLabel={startedAt ? undefined : 'Calling'}>
+          {startedAt ? clock(now - startedAt) : ' '}
+        </Text>
 
         <View style={styles.center}>
-          <View style={styles.face}>
-            <Animated.View style={[styles.ring, { opacity: mode === 'listening' && !muted ? 0.5 : 0, transform: [{ scale: ring }] }]} />
-            <Animated.View style={{ transform: [{ scale: breathe }], opacity: muted ? 0.55 : 1 }}>
-              <KeoFace size={140} />
-            </Animated.View>
-          </View>
-          <Text style={styles.state} accessibilityLiveRegion="polite">
-            {word}
-          </Text>
-          <Text style={[type.small, { textAlign: 'center', color: color.text3 }]}>{hint}</Text>
-          {pcLine ? (
-            <View style={[styles.pill, { maxWidth: '100%' }]}>
-              <Ionicons name="desktop-outline" size={14} color={color.text2} />
-              <Text style={[type.small, { flexShrink: 1 }]} numberOfLines={1}>
-                {pcLine}
-              </Text>
-            </View>
-          ) : null}
+          <Wave mood={mood} colors={voice.colors} level={level} style={styles.wave} />
+        </View>
+
+        <View style={styles.cards}>
           {approval ? (
             <View style={styles.approval}>
-              <Text style={[type.label, { color: color.warn }]}>NEEDS YOUR OK</Text>
               <Text style={[type.body, { fontFamily: font.medium }]} numberOfLines={3}>
                 {approval.action}
               </Text>
               <Button label="Review and decide" onPress={() => setReview(approval)} />
             </View>
           ) : null}
-          {error ? <Text style={[type.small, { color: color.bad, textAlign: 'center' }]}>{error}</Text> : null}
+          {wrong ? <Text style={[type.small, { color: color.bad, textAlign: 'center' }]}>{wrong}</Text> : null}
           {needSettings ? (
             <Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()} style={styles.settingsBtn}>
               <Text style={[type.small, { color: color.text }]}>Open settings</Text>
@@ -479,12 +406,9 @@ export function CallSession({ onClose }: { onClose: () => void }) {
 
 function Round({ label, icon, on, onPress }: { label: string; icon: keyof typeof Ionicons.glyphMap; on: boolean; onPress: () => void }) {
   return (
-    <View style={{ alignItems: 'center', gap: 6 }}>
-      <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on }} onPress={onPress} style={({ pressed }) => [styles.round, on && styles.roundOn, pressed && { transform: [{ scale: 0.94 }] }]}>
-        <Ionicons name={icon} size={24} color={on ? color.onChrome : color.text} />
-      </Pressable>
-      <Text style={[type.label, { fontSize: 11 }]}>{label}</Text>
-    </View>
+    <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on }} onPress={onPress} style={({ pressed }) => [styles.round, on && styles.roundOn, pressed && { transform: [{ scale: 0.94 }] }]}>
+      <Ionicons name={icon} size={24} color={on ? color.onChrome : color.text} />
+    </Pressable>
   );
 }
 
@@ -496,19 +420,16 @@ function clock(ms: number): string {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1, backgroundColor: color.bg, paddingHorizontal: space.xl },
-  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, height: 32, borderRadius: 999, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass },
-  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.ok },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.md },
-  face: { width: 220, height: 220, alignItems: 'center', justifyContent: 'center' },
-  ring: { position: 'absolute', width: 180, height: 180, borderRadius: 90, borderWidth: 2, borderColor: '#ffffff' },
-  state: { fontFamily: font.semibold, fontSize: 24, color: color.text, letterSpacing: -0.5, textAlign: 'center' },
+  clock: { fontFamily: font.medium, fontSize: 16, color: color.text2, textAlign: 'center', fontVariant: ['tabular-nums'] },
+  center: { flex: 1, justifyContent: 'center', marginHorizontal: -space.xl },
+  wave: { height: 320, width: '100%' },
+  cards: { gap: space.md, marginBottom: space.xl },
   settingsBtn: { alignSelf: 'center', marginTop: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderRadius: 999, borderWidth: 1, borderColor: color.hair2 },
   approval: { alignSelf: 'stretch', gap: space.sm, padding: space.lg, borderRadius: 22, borderWidth: 1, borderColor: 'rgba(245,165,36,0.4)', backgroundColor: color.glass2 },
   typeRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, marginBottom: space.lg, paddingLeft: space.lg, paddingRight: 6, height: 48, borderRadius: 999, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass2 },
   input: { flex: 1, color: color.text, fontFamily: font.regular, fontSize: 15 },
   send: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#e8e9ec', alignItems: 'center', justifyContent: 'center' },
-  dock: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'center', gap: space.xxl },
+  dock: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: space.xxl },
   round: { width: 60, height: 60, borderRadius: 30, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass2, alignItems: 'center', justifyContent: 'center' },
   roundOn: { backgroundColor: '#e8e9ec', borderColor: '#e8e9ec' },
   end: { width: 72, height: 72, borderRadius: 36, backgroundColor: '#e5484d', alignItems: 'center', justifyContent: 'center' },

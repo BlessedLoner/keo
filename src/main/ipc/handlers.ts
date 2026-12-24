@@ -1322,6 +1322,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     },
 
     'voice:transcribe': async ({ audio, mimeType }) => ({ text: await s.voice.transcribe(audio, mimeType, abortAfter(120000)) }),
+    'voice:sample': async ({ voice }) => s.voiceSample(voice, abortAfter(60_000)),
     'voice:speak': async ({ text }) => s.voice.speak(text, abortAfter(120000)),
     'live:start': async ({ language }) => {
       await s.liveMode.start(language);

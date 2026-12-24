@@ -11,18 +11,22 @@ import { voice } from './voice';
 let close: (() => void) | null = null;
 let wanted = false;
 
+/** Whether a real-time call's microphone is open in this window. */
+export const callMicOpen = (): boolean => close !== null;
+
 export async function callMic(on: boolean): Promise<void> {
   wanted = on;
   if (!on) {
     close?.();
     close = null;
+    if (!voice.get().speaking) levelBus.reset();
     return;
   }
   if (close) return;
   try {
     const c = await openPcmMic(
       (pcm) => void invoke('call:audio', { pcm }).catch(() => undefined),
-      // The call's sphere follows the user's voice while Keo is not talking.
+      // The call's wave follows the user's voice while Keo is not talking.
       (level) => {
         if (!voice.get().speaking) levelBus.set(level, 'mic');
       },

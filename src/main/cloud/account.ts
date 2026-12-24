@@ -433,7 +433,7 @@ export class KeoAccount {
   }
 
   /** Text read aloud in Keo's voice (a WAV file). */
-  async speak(text: string, voice: 'female' | 'male', signal: AbortSignal): Promise<{ audio: Uint8Array; mimeType: string }> {
+  async speak(text: string, voice: string, signal: AbortSignal): Promise<{ audio: Uint8Array; mimeType: string }> {
     const r = await this.post('/speech', { text, voice }, signal);
     return { audio: new Uint8Array(await r.arrayBuffer()), mimeType: r.headers.get('content-type') ?? 'audio/wav' };
   }

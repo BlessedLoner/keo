@@ -32,6 +32,8 @@ const PICTURE_MESSAGES = 3;
 export class ChatController {
   private readonly running = new Map<string, { controller: AbortController; messageId: string; text: string }>();
   private readonly finished = new Map<string, (m: PhoneMessage) => void>();
+  /** On a call: what the user said that was never answered because they went on talking (by conversation). */
+  private readonly unanswered = new Map<string, { id: string; text: string }>();
 
   constructor(private readonly d: ChatControllerDeps) {}
 
@@ -76,7 +78,12 @@ export class ChatController {
       await s.saveConversation(conv);
     }
     const id = conv.id;
-    await s.saveMessage({ id: newId(), conversationId: id, role: 'user', content: words, status: 'complete', createdAt: at, meta: { from: 'phone', ...(o.voice ? { spoken: true } : {}), ...(pics.length ? { attachments: pics } : {}) } });
+    // The same sentence, now finished: it takes the place of its first half.
+    const half = this.unanswered.get(id);
+    this.unanswered.delete(id);
+    if (half && o.voice && words.startsWith(half.text)) await s.deleteMessage(half.id);
+    const mine = newId();
+    await s.saveMessage({ id: mine, conversationId: id, role: 'user', content: words, status: 'complete', createdAt: at, meta: { from: 'phone', ...(o.voice ? { spoken: true } : {}), ...(pics.length ? { attachments: pics } : {}) } });
     const reply: PhoneMessage = { id: newId(), conversationId: id, role: 'assistant', content: '', status: 'streaming', createdAt: new Date(Date.parse(at) + 1).toISOString(), meta: { from: 'phone' } };
     await s.saveMessage(reply);
     await s.saveConversation({ ...conv, updatedAt: reply.createdAt });
@@ -84,7 +91,7 @@ export class ChatController {
     this.running.set(id, { controller, messageId: reply.id, text: '' });
     if (o.onDone) this.finished.set(reply.id, o.onDone);
     this.d.changed(id);
-    void this.run(id, reply, controller, !!o.voice, o.onText, o.pc);
+    void this.run(id, reply, controller, !!o.voice, o.onText, o.pc, { id: mine, text: words });
     return id;
   }
 
@@ -102,7 +109,7 @@ export class ChatController {
     return conv.id;
   }
 
-  private async run(id: string, reply: PhoneMessage, controller: AbortController, voice: boolean, onText?: (soFar: string) => void, pc?: CallPc): Promise<void> {
+  private async run(id: string, reply: PhoneMessage, controller: AbortController, voice: boolean, onText?: (soFar: string) => void, pc?: CallPc, asked?: { id: string; text: string }): Promise<void> {
     const s = this.d.store;
     const history = (await s.messages(id)).filter((m) => m.id !== reply.id);
     // The pictures of the latest few messages that have them go to Keo's AI as pictures.
@@ -144,10 +151,14 @@ export class ChatController {
       };
     } catch (e) {
       const soFar = this.running.get(id)?.text ?? '';
-      if (controller.signal.aborted) final = { ...reply, content: soFar || 'Stopped.', status: 'cancelled' };
+      if (controller.signal.aborted) final = { ...reply, content: soFar, status: 'cancelled' };
       else final = { ...reply, content: soFar, status: 'error', meta: { ...reply.meta, error: e instanceof Error ? e.message : String(e) } };
     }
-    await s.saveMessage(final);
+    // Talked over before Keo said anything: there is no reply to keep.
+    if (voice && final.status === 'cancelled' && !this.running.get(id)?.text) {
+      await s.deleteMessage(reply.id);
+      if (asked) this.unanswered.set(id, asked);
+    } else await s.saveMessage(final);
     this.running.delete(id);
     this.finished.get(reply.id)?.(final);
     this.finished.delete(reply.id);

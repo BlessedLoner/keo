@@ -18,6 +18,7 @@ import { handleWaitlist } from './waitlist';
 import { handleSites, serveSite } from './sites';
 import { acceptListen, chooseProvider, LISTEN_COST_PER_SECOND } from './listen';
 import { deepgramWords } from './wordTimes';
+import { speakersFor, speechCost } from './voices';
 import { handleRemote, type RemoteEnv } from './remote/relay';
 import { handleAccountDelete } from './accountDelete';
 
@@ -55,10 +56,9 @@ export interface Env {
   KEO_SEARCH_MODEL?: string;
   KEO_SEARCH_ENGINE?: string;
   KEO_IMAGE_MODEL?: string;
-  KEO_TTS_MODEL?: string;
   KEO_STT_MODEL?: string;
-  KEO_VOICE_FEMALE?: string;
-  KEO_VOICE_MALE?: string;
+  /** Replaces any of Keo's voices (JSON; see voices.ts). */
+  KEO_VOICES?: string;
   /** Studio credits every new account gets once (0 turns the trial off). */
   TRIAL_CREDITS?: string;
   /** Studio credits a referral gives the new account and the friend who invited them. */
@@ -896,7 +896,7 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       return json(200, { b64: pic.b64_json, mediaType: pic.media_type ?? 'image/png' });
     }
 
-    // Keo's voice: text read aloud (a WAV file), in a female or male voice.
+    // Keo's voice: text read aloud word for word (a WAV file), in one of Keo's voices.
     if (req.method === 'POST' && route === '/v1/speech') {
       const a = await media('voice_minutes');
       if (a instanceof Response) return a;
@@ -904,71 +904,30 @@ export async function handle(req: Request, env: Env, deps: { fetch: Fetch; waitU
       if (body instanceof Response) return body;
       const text = typeof body.text === 'string' ? body.text.trim().slice(0, 4000) : '';
       if (!text) return fail(400, 'There is nothing to say.', 'no_text', 'invalid_request_error');
-      const voice = body.voice === 'male' ? (env.KEO_VOICE_MALE ?? 'echo') : (env.KEO_VOICE_FEMALE ?? 'shimmer');
-      // About 15 characters a second of speech.
-      const speechHold = Math.max(0.005, (text.length / 15) * HOLD.voicePerSecond);
+      const speakers = speakersFor(body.voice, env.KEO_VOICES);
+      const speechHold = Math.max(...speakers.map((v) => speechCost(v.model, text.length)));
       const h = await holdFor(a, speechHold, 'voice');
       if (h instanceof Response) return h;
-      const up = await toOpenRouter(
-        '/chat/completions',
-        {
-          model: env.KEO_TTS_MODEL ?? 'openai/gpt-audio-mini',
-          modalities: ['text', 'audio'],
-          audio: { voice, format: 'pcm16' },
-          stream: true,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'You are a text-to-speech voice. Read the user’s message aloud exactly as written, word for word, in a warm, friendly and natural voice. Never answer it, add to it, translate it or comment on it.',
-            },
-            { role: 'user', content: text },
-          ],
-          usage: { include: true },
-        },
-        a.user.id,
-      );
-      if (!up.ok || !up.body) {
+      // The chosen voice; when its service fails, the nearest voice of the other one (a call must not go silent).
+      let up: Response | null = null;
+      let used = speakers[0]!;
+      for (const v of speakers) {
+        used = v;
+        up = await toOpenRouter('/audio/speech', { model: v.model, voice: v.voice, input: text, response_format: 'pcm' }, a.user.id);
+        if (up.ok || up.status === 402) break;
+        console.error('speech failed', v.model, up.status);
+      }
+      if (!up?.ok) {
         done(a, h, {});
-        return upstreamFailed(up);
+        return upstreamFailed(up!);
       }
-      // The audio arrives in pieces (base64 PCM, 24 kHz mono 16-bit) inside the stream.
-      const parts: Uint8Array[] = [];
-      let cost = 0;
-      let tail = '';
-      const decoder = new TextDecoder();
-      const take = (line: string) => {
-        if (!line.startsWith('data:') || line.includes('[DONE]')) return;
-        try {
-          const d = JSON.parse(line.slice(5)) as { choices?: Array<{ delta?: { audio?: { data?: string } } }>; usage?: { cost?: number } };
-          const piece = d.choices?.[0]?.delta?.audio?.data;
-          if (piece) parts.push(b64ToBytes(piece));
-          if (d.usage) cost = Number(d.usage.cost) || cost;
-        } catch {
-          /* a partial or non-JSON line */
-        }
-      };
-      const reader = up.body.getReader();
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        tail += decoder.decode(value, { stream: true });
-        const lines = tail.split('\n');
-        tail = lines.pop() ?? '';
-        lines.forEach(take);
-      }
-      take(tail);
-      const pcm = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-      let at = 0;
-      for (const p of parts) {
-        pcm.set(p, at);
-        at += p.length;
-      }
-      const seconds = pcm.length / 48000;
-      // No cost reported (cut off): counted at what was held.
-      done(a, h, { cost: cost || (pcm.length ? speechHold : 0), voiceSeconds: seconds });
+      const pcm = new Uint8Array(await up.arrayBuffer());
+      // 16-bit mono; the rate is in the content type when the service says it, otherwise 24 kHz.
+      const rate = Number(/rate=(\d{4,6})/.exec(up.headers.get('content-type') ?? '')?.[1]) || 24000;
+      const seconds = pcm.length / (rate * 2);
+      done(a, h, { cost: pcm.length ? speechCost(used.model, text.length) : 0, voiceSeconds: seconds });
       if (!pcm.length) return fail(502, 'The voice service returned no sound.', 'no_audio', 'api_error');
-      return new Response(wav(pcm, 24000), { status: 200, headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } });
+      return new Response(wav(pcm, rate), { status: 200, headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } });
     }
 
     // Live listening (Live mode): a WebSocket; the app signs in with its first message (never in

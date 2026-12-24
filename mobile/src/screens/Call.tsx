@@ -3,41 +3,48 @@ import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useKeo } from '../keo';
-import { color, font, space, type } from '../theme';
-import { KeoFace, Screen } from '../ui';
+import { color, font, space } from '../theme';
+import { Screen } from '../ui';
+import { mustChooseVoice, useVoice } from '../voiceChoice';
+import { Wave } from '../Wave';
 import { AccountButton } from './Account';
 import { CallSession } from './CallSession';
+import { ChooseVoice } from './ChooseVoice';
 
-/**
- * Call Keo: a real call. The microphone stays on, Keo answers when you stop talking, and you can
- * talk over it to interrupt, until you end the call (or say “hang up”). Each call is saved as a chat, so it is in Chat and on
- * the PC too.
- */
+/** Call Keo: the wave, the voice it answers in, and the call button. Each call is saved as a chat. */
 export function Call() {
   const { chat } = useKeo();
-  const [on, setOn] = useState(false);
-  const start = () => {
+  const voice = useVoice();
+  const [on, setOn] = useState<'call' | 'first' | 'change' | null>(null);
+  const start = async () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
-    setOn(true);
+    setOn((await mustChooseVoice()) ? 'first' : 'call');
   };
   return (
     <Screen title="Call" right={<AccountButton />}>
       <View style={styles.center}>
-        <KeoFace size={120} />
-        <Text style={[type.title, { textAlign: 'center' }]}>Talk to Keo</Text>
-        <Text style={[type.body, { textAlign: 'center', color: color.text2 }]}>Like a phone call: just talk, and Keo answers when you stop. Talk over it to interrupt. It can run your PC too: “open Chrome on my PC”. Say “hang up” or tap End call when you’re done.</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Call Keo" onPress={start} disabled={!chat} style={({ pressed }) => [styles.call, pressed && { transform: [{ scale: 0.95 }] }, !chat && { opacity: 0.5 }]}>
-          <Ionicons name="call" size={34} color="#fff" />
-        </Pressable>
-        <Text style={[type.small, { color: color.text3, fontFamily: font.medium }]}>{chat ? 'Call Keo' : 'Sign in to call Keo'}</Text>
-        <Text style={[type.small, { textAlign: 'center', color: color.text3 }]}>Each call is saved in Chat, so you can read it later here or on your PC.</Text>
+        {on ? null : <Wave mood="idle" colors={voice.colors} style={styles.wave} />}
       </View>
-      {on && <CallSession onClose={() => setOn(false)} />}
+      <View style={styles.bottom}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Keo’s voice: ${voice.name}. Change it.`} onPress={() => setOn('change')} disabled={!chat} style={({ pressed }) => [styles.voice, pressed && { opacity: 0.6 }]}>
+          <Text style={styles.voiceName}>{voice.name}</Text>
+          <Ionicons name="chevron-forward" size={14} color={color.text3} />
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Call Keo" onPress={() => void start()} disabled={!chat} style={({ pressed }) => [styles.call, pressed && { transform: [{ scale: 0.95 }] }, !chat && { opacity: 0.5 }]}>
+          <Ionicons name="call" size={32} color={color.onChrome} />
+        </Pressable>
+      </View>
+      {on === 'call' && <CallSession onClose={() => setOn(null)} />}
+      {(on === 'first' || on === 'change') && <ChooseVoice start={on === 'first'} onDone={() => setOn(on === 'first' ? 'call' : null)} onClose={() => setOn(null)} />}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.lg, paddingHorizontal: space.xl },
-  call: { width: 88, height: 88, borderRadius: 44, backgroundColor: '#30a46c', alignItems: 'center', justifyContent: 'center', marginTop: space.md },
+  center: { flex: 1, justifyContent: 'center', marginHorizontal: -space.lg },
+  wave: { height: 260, width: '100%' },
+  bottom: { alignItems: 'center', gap: space.xl, paddingBottom: space.xxl },
+  voice: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 40, paddingLeft: space.lg, paddingRight: space.md, borderRadius: 999, borderWidth: 1, borderColor: color.hair2, backgroundColor: color.glass2 },
+  voiceName: { fontFamily: font.medium, fontSize: 15, color: color.text },
+  call: { width: 84, height: 84, borderRadius: 42, backgroundColor: '#f4f4f6', alignItems: 'center', justifyContent: 'center' },
 });

@@ -4,6 +4,7 @@ import type { PhotoIndexState, ProviderDiagnostic, ProviderInfo, SelfTestResult,
 import type { AiVideoStatus, WakeStatusInfo, WebStatus } from '@shared/ipc';
 import { subscribe } from '../lib/api';
 import type { Settings } from '@shared/settings';
+import { KEO_VOICES, keoVoice } from '@shared/voices';
 import { Icon } from '../components/Icon';
 import { KeoEmblem, type EmblemState } from '../components/KeoEmblem';
 import { Toggle, ViewHeader, useUi } from '../components/ui';
@@ -1370,9 +1371,12 @@ function Voice({ s, patch }: { s: Settings; patch: Patch }) {
           {v.ttsEngine === 'keo' ? (
             <div className="field">
               <label htmlFor="keovoice">Keo’s voice</label>
-              <select id="keovoice" className="select" value={v.keoVoice} onChange={(e) => void patch({ voice: { keoVoice: e.target.value as 'female' | 'male' } })}>
-                <option value="female">Female</option>
-                <option value="male">Male</option>
+              <select id="keovoice" className="select" value={keoVoice(v.keoVoice).id} onChange={(e) => void patch({ voice: { keoVoice: e.target.value } })}>
+                {KEO_VOICES.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}: {x.line.toLowerCase()}
+                  </option>
+                ))}
               </select>
             </div>
           ) : v.ttsEngine === 'system' ? (

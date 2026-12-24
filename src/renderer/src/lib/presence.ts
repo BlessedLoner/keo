@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Presence } from '@shared/domain';
 import type { EmblemState } from '../components/KeoEmblem';
 import { invoke, subscribe } from './api';
+import { callMicOpen } from './callMic';
 import { levelBus } from './levelBus';
 import { voice } from './voice';
 
@@ -50,7 +51,7 @@ export function useVoiceReporting(): void {
     let sent = 0;
     const t = window.setInterval(() => {
       const s = voice.get();
-      const v = s.speaking || s.recording ? levelBus.get() : 0;
+      const v = s.speaking || s.recording || callMicOpen() ? levelBus.get() : 0;
       if (v === 0 && sent === 0) return;
       sent = v;
       void invoke('voice:level', { level: Math.round(v * 1000) / 1000, source: v ? levelBus.source() : null }).catch(() => undefined);

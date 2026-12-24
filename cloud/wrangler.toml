@@ -21,10 +21,8 @@ SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS
 KEO_SEARCH_MODEL = "openai/gpt-4o-mini"
 KEO_SEARCH_ENGINE = "exa"
 KEO_IMAGE_MODEL = "openai/gpt-image-2"
-KEO_TTS_MODEL = "openai/gpt-audio-mini"
 KEO_STT_MODEL = "google/gemini-3.5-flash-lite"
-KEO_VOICE_FEMALE = "shimmer"
-KEO_VOICE_MALE = "echo"
+# Keo's voices are in src/voices.ts; KEO_VOICES (JSON) replaces any of them.
 KEO_SUPPORT_EMAIL = "support@heykeo.com"
 # Published sites are served at <name>.heykeo.com (needs the *.heykeo.com DNS record and route below).
 SITES_DOMAIN = "heykeo.com"

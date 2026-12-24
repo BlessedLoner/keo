@@ -8,6 +8,8 @@ export interface VoiceApiDeps {
   gatewayUrl: string;
   token: () => Promise<string | null>;
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  /** The voice the user chose (src/shared/voices.ts). */
+  voice?: () => string;
 }
 
 export class VoiceApi {
@@ -44,10 +46,24 @@ export class VoiceApi {
   }
 
   /** Keo's voice saying `text` (WAV bytes). */
-  async speak(text: string, voice: 'female' | 'male' = 'female'): Promise<Uint8Array> {
+  async speak(text: string, voice: string = this.d.voice?.() ?? 'willow'): Promise<Uint8Array> {
     const r = await this.post('speech', { text: text.slice(0, 4000), voice });
     return new Uint8Array(await r.arrayBuffer());
   }
+}
+
+/** How loud each 50 ms of a 16-bit mono WAV is, 0..1 (what the wave follows). */
+export function wavLevels(wav: Uint8Array): number[] {
+  const v = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  if (wav.length < 46) return [];
+  const step = Math.round(v.getUint32(24, true) / 20) * 2;
+  const out: number[] = [];
+  for (let at = 44; step > 0 && at + step <= wav.length; at += step) {
+    let sum = 0;
+    for (let i = at; i < at + step; i += 2) sum += (v.getInt16(i, true) / 32768) ** 2;
+    out.push(Math.min(1, Math.sqrt(sum / (step / 2)) * 5));
+  }
+  return out;
 }
 
 /** A written reply as it should be said: no markdown, no code, no links; at most about 40 seconds. */

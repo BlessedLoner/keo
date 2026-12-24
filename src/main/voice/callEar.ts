@@ -1,3 +1,4 @@
+import { EchoGuard } from '../../shared/echo';
 import type { LiveHandlers, LiveSession } from './liveSpeech';
 import { turnGraceMs } from './turnEnd';
 
@@ -53,8 +54,10 @@ export class CallEar {
   private cutWhile: 'speaking' | 'thinking' | null = null;
   /** The last sentence handed over, and when (more words right after it while Keo thinks belong to it). */
   private lastTurn: { text: string; at: number } | null = null;
-  /** Keo's last words, with when it stopped saying them (its echo can arrive a moment later). */
-  private lastSaid: { words: Set<string>; until: number } | null = null;
+  /** When the words being heard now began (what Keo said since then may be mixed into them). */
+  private from = 0;
+  /** Everything Keo says is told to this, as it starts and stops. */
+  readonly echo = new EchoGuard();
   private restarting: Promise<boolean> | null = null;
 
   constructor(private readonly d: CallEarDeps) {}
@@ -166,6 +169,7 @@ export class CallEar {
 
   private onPartial(text: string): void {
     if (this.muted) return;
+    this.began();
     this.partial = text;
     // Still talking: the sentence is not finished yet.
     this.clear();
@@ -175,6 +179,7 @@ export class CallEar {
 
   private onFinal(text: string): void {
     if (this.muted) return;
+    this.began();
     this.finals.push(text);
     this.partial = '';
     this.d.hearing(this.finals.join(' '));
@@ -185,32 +190,23 @@ export class CallEar {
   /** Talking over Keo: two real words (or a clear "stop") interrupt it; "mm" or "okay" do not. */
   private maybeCutIn(text: string, final: boolean): void {
     const busy = this.d.busy();
-    if (busy === 'speaking') this.noteSaying();
+    this.echo.saying(this.d.saying());
     if (!busy || this.cutIn) return;
-    const b = bare(text);
-    const n = words(text).length;
+    const own = this.echo.clean(text, this.from);
+    const b = bare(own);
+    const n = words(own).length;
     if (!b || FILLER.test(b)) return;
     if (!HUSH.test(b) && n < 2 && !(final && n >= 1)) return;
-    if (this.isEcho(text)) return;
     this.cutIn = true;
     this.cutWhile = busy;
     this.d.log.info('call.interrupted', { while: busy, words: n });
     this.d.interrupt();
   }
 
-  private noteSaying(): void {
-    const s = this.d.saying();
-    if (s) this.lastSaid = { words: new Set(words(s)), until: Date.now() + 1500 + s.length * 80 };
-  }
-
-  /** Keo's own words coming back through the speakers. */
-  private isEcho(text: string): boolean {
-    if (this.d.busy() === 'speaking') this.noteSaying();
-    const e = this.lastSaid;
-    if (!e || Date.now() > e.until) return false;
-    const w = words(text);
-    if (w.length < 3) return false;
-    return w.filter((x) => e.words.has(x)).length / w.length >= 0.7;
+  private began(): void {
+    if (this.finals.length || this.partial) return;
+    this.echo.saying(this.d.saying());
+    this.from = Date.now();
   }
 
   private schedule(ms: number): void {
@@ -225,7 +221,9 @@ export class CallEar {
 
   private flush(): void {
     this.clear();
-    const text = [...this.finals, this.partial].join(' ').replace(/\s+/g, ' ').trim();
+    const heard = [...this.finals, this.partial].join(' ').replace(/\s+/g, ' ').trim();
+    this.echo.saying(this.d.saying());
+    const text = this.echo.clean(heard, this.from);
     this.finals = [];
     this.partial = '';
     const cut = this.cutIn;
@@ -233,11 +231,8 @@ export class CallEar {
     this.cutIn = false;
     this.cutWhile = null;
     this.d.hearing('');
+    if (text !== heard) this.d.log.info('call.echo_ignored', { words: words(heard).length - words(text).length });
     if (!text) return;
-    if (this.isEcho(text)) {
-      this.d.log.info('call.echo_ignored', { words: words(text).length });
-      return;
-    }
     const b = bare(text);
     // "Stop" said over Keo only stops it talking; a bare "mm" is not a turn.
     if ((cut && HUSH.test(b)) || FILLER.test(b) && this.d.busy()) return;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EndOfSpeech, spokenText, VoiceApi } from '../mobile/src/lib/voice';
+import { EndOfSpeech, spokenText, VoiceApi, wavLevels } from '../mobile/src/lib/voice';
 import { ChatEngine, systemPrompt, type StreamPost } from '../mobile/src/lib/chatEngine';
 import { ChatController } from '../mobile/src/lib/chatController';
 import { MemoryChatStore } from '../mobile/src/lib/chatStore';
@@ -23,7 +23,19 @@ describe('Voice on the phone', () => {
     expect(await api.transcribe('QUFD', 'aac', 'Keo Studio')).toBe('How is the website going?');
     expect(calls[0]).toEqual({ url: `${GATEWAY}/transcribe`, body: { audio: 'QUFD', format: 'aac', language: 'en', hint: 'Keo Studio' } });
     expect([...(await api.speak('Your site is ready.'))]).toEqual([82, 73, 70, 70]);
-    expect(calls[1]!.body).toEqual({ text: 'Your site is ready.', voice: 'female' });
+    expect(calls[1]!.body).toEqual({ text: 'Your site is ready.', voice: 'willow' });
+    await api.speak('Hi.', 'atlas');
+    expect(calls[2]!.body.voice).toBe('atlas');
+  });
+
+  it('knows how loud each moment of a voice is, for the wave', () => {
+    const wav = new Uint8Array(44 + 48000);
+    const v = new DataView(wav.buffer);
+    v.setUint32(24, 24000, true);
+    for (let i = 0; i < 12000; i++) v.setInt16(44 + i * 2, 8000, true); // half a second loud, half silent
+    const l = wavLevels(wav);
+    expect(l).toHaveLength(20);
+    expect([l[3], l[15]]).toEqual([1, 0]);
   });
 
   it('says Keo Cloud’s own reason when the voice allowance is used up', async () => {

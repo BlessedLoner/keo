@@ -65,6 +65,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     [],
   );
   const voiceSettings = settings.data?.voice;
+  const talking = !!presence?.voiceMode?.active;
+  useEffect(() => voice.newConversation(), [talking]);
   // Voice mode: this (main) window records and speaks for the main process, even while hidden.
   useEffect(
     () =>
