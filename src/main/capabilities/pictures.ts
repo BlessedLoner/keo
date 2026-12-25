@@ -9,7 +9,7 @@ import { CapabilityError, defineCapability, type AnyCapability } from './types';
 /**
  * Editing, animating and (optionally) making pictures. Edits and animations run on the user's PC
  * with ffmpeg and are free; making a picture, changing one with AI or removing a background goes to
- * the user's OpenAI account, costs money, and always asks first. Every result is a new file; the
+ * the AI service the user's settings choose (their Keo account or their own OpenAI key) and always asks first, saying which. Every result is a new file; the
  * source picture is never changed.
  */
 export interface PictureDeps {
@@ -18,6 +18,8 @@ export interface PictureDeps {
   allowed(p: string): boolean;
   openPath(p: string): Promise<boolean>;
   aiModel(): string;
+  /** Who makes the picture now: the Keo account, or the user's own OpenAI key (`orKeo`: the Keo account carries on when that key is out of credit). */
+  aiSource(): { by: 'keo' } | { by: 'openai'; orKeo: boolean } | null;
   aiQuality(): 'low' | 'medium' | 'high';
 }
 
@@ -127,30 +129,41 @@ export function pictureCapabilities(d: PictureDeps): AnyCapability[] {
   });
 
   const Size = z.enum(['1024x1024', '1536x1024', '1024x1536', 'auto']).default('1024x1024');
-  const cost = (q: string) => `Costs money on the user’s OpenAI account (${q} quality; more for high quality).`;
-  const aiOff = () => (d.studio.aiAvailable() ? null : 'Making or changing pictures with AI needs an OpenAI API key (Settings → Providers → OpenAI). Local edits (picture__edit, picture__animate) work without it.');
+  const cost = (q: string) => {
+    const s = d.aiSource();
+    return s?.by === 'openai' ? `Costs money on your own OpenAI account (${q} quality; more for high quality).${s.orKeo ? ' If that key is out of credit, it uses one of your Keo plan’s pictures instead.' : ''}` : 'Uses one of your Keo plan’s pictures for today.';
+  };
+  const why = (what: string) => {
+    const s = d.aiSource();
+    return s?.by === 'openai' ? `${what} costs money on your own OpenAI account.` : `${what} uses one of your Keo plan’s pictures.`;
+  };
+  const goesTo = () => {
+    const s = d.aiSource();
+    return s?.by === 'openai' ? `OpenAI (${d.aiModel()})${s.orKeo ? ', or through Keo Cloud to its picture AI if your key is out of credit' : ''}` : 'Keo Cloud and its picture AI';
+  };
+  const aiOff = () => (d.studio.aiAvailable() ? null : 'Making or changing pictures with AI needs your Keo account (Settings → Account) or an OpenAI API key (Settings → Providers → OpenAI). Local edits (picture__edit, picture__animate) work without it.');
 
   const generate = defineCapability({
     id: 'picture.generate',
     version: '1.0.0',
     title: 'Make a new picture with AI',
     description:
-      'Create a brand-new picture from a description with the user’s OpenAI image model (a logo, an illustration, a product shot…). It costs money on their OpenAI account and always asks first. Write a vivid, specific prompt (subject, style, colours, composition, text to include). For changes to an existing picture use picture__edit (free) or picture__ai_edit.',
+      'Create a brand-new picture from a description with AI (a logo, an illustration, a product shot…). It uses one of the pictures in their Keo plan, or their own OpenAI account, and always asks first (the question says which). Write a vivid, specific prompt (subject, style, colours, composition, text to include). For changes to an existing picture use picture__edit (free) or picture__ai_edit.',
     input: z.object({ prompt: z.string().trim().min(5).max(4000), size: Size, background: z.enum(['auto', 'transparent', 'opaque']).default('auto'), name: Name, folder: Folder, open: z.boolean().default(false).describe('Also open it in its usual app (it is shown in the chat either way)') }).strict(),
     output: z.object({ path: z.string(), opened: z.boolean() }),
     risk: 'medium',
     approval: 'always',
-    autonomy: () => ({ tier: 'always_ask', reason: 'Making a picture costs money on your OpenAI account.' }),
+    autonomy: () => ({ tier: 'always_ask', reason: why('Making a picture') }),
     permissions: [],
     consequential: true,
     idempotent: false,
     timeoutMs: 300_000,
     maxAttempts: 1,
     modelVisible: true,
-    verificationPolicy: 'OpenAI returned the picture and Keo saved it.',
+    verificationPolicy: 'The picture service returned the picture and Keo saved it.',
     unavailableReason: () => aiOff(),
     precheck: (i) => (i.folder && (!path.isAbsolute(i.folder) || !d.allowed(i.folder)) ? 'That folder is outside the folders Keo may use. Omit folder to save in Documents\\Keo.' : null),
-    preview: (i) => ({ summary: `Make a picture: “${i.prompt.slice(0, 160)}”`, target: null, consequences: [cost(d.aiQuality()), 'Saves it as a new PNG.'], dataExport: `The description goes to OpenAI (${d.aiModel()}).` }),
+    preview: (i) => ({ summary: `Make a picture: “${i.prompt.slice(0, 160)}”`, target: null, consequences: [cost(d.aiQuality()), 'Saves it as a new PNG.'], dataExport: `The description goes to ${goesTo()}.` }),
     auditView: (i) => ({ promptLength: i.prompt.length, size: i.size, model: d.aiModel() }),
     async execute(i, ctx) {
       try {
@@ -168,26 +181,26 @@ export function pictureCapabilities(d: PictureDeps): AnyCapability[] {
     version: '1.0.0',
     title: 'Change a picture with AI',
     description:
-      'Change an existing picture with the user’s OpenAI image model when local edits cannot do it: redesign or restyle it, change colours of objects, add or remove objects, remove the background (background: transparent, instruction “remove the background”), extend the scene. It can also use up to five more pictures (`others`): put an outfit, product, logo, object, pet or character from one picture into another, swap a background or a place, combine people from the user’s photos into one scene, or copy a style. In the instruction call `source` picture 1 and the others picture 2, 3… in order, say exactly what is taken from which, and what must stay as it is (face, pose, light, text). Never use it to put one real person’s face on another person, to undress anyone, or to show a real person doing something they did not do. The pictures are sent to the picture model, it costs money, and it always asks first. The result is a new PNG; the originals are not changed.',
+      'Change an existing picture with AI when local edits cannot do it: redesign or restyle it, change colours of objects, add or remove objects, remove the background (background: transparent, instruction “remove the background”), extend the scene. It can also use up to five more pictures (`others`): put an outfit, product, logo, object, pet or character from one picture into another, swap a background or a place, combine people from the user’s photos into one scene, or copy a style. In the instruction call `source` picture 1 and the others picture 2, 3… in order, say exactly what is taken from which, and what must stay as it is (face, pose, light, text). Never use it to put one real person’s face on another person, to undress anyone, or to show a real person doing something they did not do. The pictures are sent to the picture AI; it uses one of the pictures in their Keo plan, or their own OpenAI account, and always asks first (the question says which). The result is a new PNG; the originals are not changed.',
     input: z.object({ source: Source, others: z.array(Source).max(5).optional().describe('More pictures the change uses, as picture 2, 3…'), instruction: z.string().trim().min(3).max(4000), size: Size.unwrap().default('auto').describe('auto keeps the picture’s own shape'), background: z.enum(['auto', 'transparent', 'opaque']).default('auto'), name: Name, folder: Folder, open: z.boolean().default(false).describe('Also open it in its usual app (it is shown in the chat either way)') }).strict(),
     output: z.object({ path: z.string(), opened: z.boolean() }),
     risk: 'medium',
     approval: 'always',
-    autonomy: () => ({ tier: 'always_ask', reason: 'The picture goes to OpenAI and it costs money on your account.' }),
+    autonomy: () => ({ tier: 'always_ask', reason: why('Changing a picture with AI') }),
     permissions: [],
     consequential: true,
     idempotent: false,
     timeoutMs: 300_000,
     maxAttempts: 1,
     modelVisible: true,
-    verificationPolicy: 'OpenAI returned the changed picture and Keo saved it as a new file.',
+    verificationPolicy: 'The picture service returned the changed picture and Keo saved it as a new file.',
     unavailableReason: () => aiOff(),
     precheck: (i) => where(i.source, i.folder) ?? i.others?.map((f) => where(f)).find((x) => x) ?? null,
     preview: (i) => ({
       summary: `Change ${path.basename(i.source)}${i.others?.length ? ` with ${i.others.map((f) => path.basename(f)).join(', ')}` : ''} with AI: “${i.instruction.slice(0, 140)}”`,
       target: i.source,
       consequences: [cost(d.aiQuality()), 'Saves a new PNG; the original is not changed.'],
-      dataExport: `The ${i.others?.length ? `${i.others.length + 1} pictures` : 'picture'} and the instruction go to OpenAI (${d.aiModel()}).`,
+      dataExport: `The ${i.others?.length ? `${i.others.length + 1} pictures` : 'picture'} and the instruction go to ${goesTo()}.`,
     }),
     auditView: (i) => ({ instructionLength: i.instruction.length, background: i.background, model: d.aiModel() }),
     async execute(i, ctx) {

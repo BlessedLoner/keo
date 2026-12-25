@@ -166,6 +166,21 @@ describe('Keo account', () => {
     const sent = cloud.sent('/v1/images') as unknown as { prompt: string; image: { data: string; type: string } };
     expect(sent.prompt).toBe('make the sky purple');
     expect(sent.image).toEqual({ data: Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64'), type: 'image/jpeg' });
+    // The question names who really makes it: the Keo plan here, never an OpenAI account the user does not have.
+    const ask = async () => {
+      const cap = h.services.registry.get('picture.generate')!;
+      const input = cap.input.parse({ prompt: 'a red bicycle' }) as never;
+      return JSON.stringify([await cap.preview!(input, {} as never), await cap.autonomy!(input)]);
+    };
+    expect(await ask()).toMatch(/Uses one of your Keo plan’s pictures.*goes to Keo Cloud/);
+    expect(await ask()).not.toMatch(/OpenAI/);
+    h.services.secrets.set('openai', 'sk-test-not-real');
+    // Signing in chose the Keo account; 'auto' puts the user's own key first.
+    expect(await ask()).not.toMatch(/OpenAI/);
+    h.services.settings.update({ pictures: { aiSource: 'auto' } });
+    expect(await ask()).toMatch(/your own OpenAI account.*out of credit, it uses one of your Keo plan’s pictures/);
+    h.services.settings.update({ pictures: { aiSource: 'keo' } });
+    h.services.secrets.delete('openai');
     // Several pictures: all of them go; an answer that did not use them all is refused.
     const two = h.services.pictures.aiEdit(src, 'the hat of picture 2 on picture 1', { others: [made.path], name: 'hat', size: 'auto', quality: 'medium', background: 'auto', folder }, signal());
     await expect(two).rejects.toThrow(/did not use all of the pictures/);

@@ -1037,6 +1037,7 @@ export class Services {
         if (d.pictureAi !== undefined) return d.pictureAi;
         // As the user chose; 'auto': their own OpenAI key first, otherwise Keo Cloud with their Keo account.
         const source = getSettings().pictures.aiSource;
+        const by = this.pictureSource();
         const keo: PictureAi | null =
           source !== 'openai' && this.account.signedIn()
             ? {
@@ -1047,7 +1048,7 @@ export class Services {
                 },
               }
             : null;
-        if (source !== 'keo' && this.secrets.has('openai') && (source === 'openai' || !keo || Date.now() >= this.openaiPicturesDownUntil)) {
+        if (by?.by === 'openai') {
           // 'auto': when the user's own key is out of credit or refused, the Keo account carries on
           // (and the key is left alone for an hour) instead of every picture failing.
           const viaKey = <T>(f: () => Promise<T>, fallback: (() => Promise<T>) | null): Promise<T> =>
@@ -1444,6 +1445,7 @@ export class Services {
         allowed: (p) => this.fileSearch.allowed(p) || isInside(p, this.keoOutputRoot(d)) || isInside(p, this.attachments.dir()),
         openPath: d.openPath ?? (async () => false),
         aiModel: () => getSettings().pictures.aiModel,
+        aiSource: () => this.pictureSource(),
         aiQuality: () => getSettings().pictures.aiQuality,
       }),
       ...workflowCapabilities({ ...capDeps, workflows: this.workflows }),
@@ -4296,7 +4298,7 @@ export class Services {
     const narrators = voices.map((v) => this.studioNarrator(v));
     const narrator = narrators.every(Boolean) ? narrators[0]! : null;
     const aiPictures = board.scenes.filter((s, i) => !pictureFiles.has(i) && !references.has(i) && (!s.picture || 'prompt' in s.picture)).length;
-    const pictures = aiPictures ? (this.pictures.aiAvailable() ? (this.settings.get().pictures.aiSource !== 'keo' && this.secrets.has('openai') ? 'OpenAI' : 'Keo Cloud') : null) : null;
+    const pictures = aiPictures ? (this.pictures.aiAvailable() ? (this.pictureSource()?.by === 'openai' ? 'OpenAI' : 'Keo Cloud') : null) : null;
     // Pictures and voice already made for this script (an earlier try) are used again and cost nothing.
     const newPictures = board.scenes.filter((s, i) => !pictureFiles.has(i) && !references.has(i) && (!s.picture || 'prompt' in s.picture) && !this.facelessCachedPicture(board, s)).length;
     const newVoiceSeconds = board.scenes.filter((s, i) => !this.facelessCachedVoice(voiceOf(i), s.narration)).reduce((t, s) => t + s.narration.split(/\s+/).length / 2.6, 0);
@@ -5269,6 +5271,15 @@ export class Services {
   private openaiSpeechDownUntil = 0;
   /** The same for AI pictures. */
   private openaiPicturesDownUntil = 0;
+
+  /** Who makes pictures now, by the user's choice: 'auto' is their own OpenAI key first (unless it was just refused), otherwise their Keo account. */
+  private pictureSource(): { by: 'keo' } | { by: 'openai'; orKeo: boolean } | null {
+    const source = this.settings.get().pictures.aiSource;
+    const keo = source !== 'openai' && this.account.signedIn();
+    if (source !== 'keo' && this.secrets.has('openai') && (source === 'openai' || !keo || Date.now() >= this.openaiPicturesDownUntil)) return { by: 'openai', orKeo: keo };
+    return keo ? { by: 'keo' } : null;
+  }
+
   /** Its preview and sandbox windows (set by the app; none in tests). */
   buildHost: BuildDeps['host'] = null;
   /** AI shots: pictures made into video clips by AI video models through fal.ai (the user's key). */

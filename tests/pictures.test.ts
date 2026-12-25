@@ -190,10 +190,11 @@ describe('picture capabilities', () => {
       edit: async (o) => (calls.push(`edit:${o.name}:${o.background}`), others.push(...(o.others ?? []).map((x) => [x.name, x.image.toString()])), Buffer.from('png-edit')),
     };
     const { pic, docs } = setup({ ai });
+    h.services.secrets.set('openai', 'sk-test-not-real');
     h.services.settings.update({ autonomy: { level: 'hands_free' } });
     const r = await run('picture.generate', { prompt: 'a futuristic robot logo' }, false);
     expect('needed' in r && r.needed).toBe(true);
-    expect('preview' in r && JSON.stringify(r.preview)).toMatch(/Costs money/);
+    expect('preview' in r && JSON.stringify(r.preview)).toMatch(/Costs money on your own OpenAI account.*goes to OpenAI/);
     const g = ok<{ path: string }>(await run('picture.generate', { prompt: 'a futuristic robot logo' }));
     expect(fs.readFileSync(g.path, 'utf8')).toBe('png-gen');
     const e = ok<{ path: string }>(await run('picture.ai_edit', { source: pic, instruction: 'remove the background', background: 'transparent' }));

@@ -733,11 +733,18 @@ export function drawPictureCapabilities(
     const soft = blend ? blendPlan(first.label, cw, ch, paints, { maxMids: MIDS, minLength: 8 }) : { mids: [] as Rgb[], lines: [] as Array<Array<Array<[number, number]>>> };
     const colours: Rgb[] = [...paints, ...soft.mids, [0, 0, 0]];
     const file = d.lineArt.paletteFile(paletteImage(colours, SW, GAP, perRow));
+    const dropPalette = () => fs.rmSync(file, { force: true });
     // Once more after a moment if the clipboard was busy or slow the first time.
-    await b.setClipboardFiles(file, true).catch(async () => {
-      await sleep(1500);
-      await b.setClipboardFiles!(file, true);
-    });
+    await b
+      .setClipboardFiles(file, true)
+      .catch(async () => {
+        await sleep(1500);
+        await b.setClipboardFiles!(file, true);
+      })
+      .catch((e: unknown) => {
+        dropPalette();
+        throw e;
+      });
     const swatches = swatchBoxes(colours.length, SW, GAP, [0, 0], perRow);
     // Whether the palette is really on the canvas: its last swatch (black) is dark.
     const paletteSeen = async (): Promise<boolean> => {
@@ -757,15 +764,20 @@ export function drawPictureCapabilities(
       await sleep(900);
       await click(await inCorner(...paper), 400, 'the canvas to place the palette');
     };
-    await paste();
-    // The keys may have gone to another window (something else came to the front): once more,
-    // with the drawing app in front. Never paint on without it: every colour would be paper white.
-    if (!(await paletteSeen())) {
-      await refocus();
-      await sleep(500);
-      await b.setClipboardFiles(file, true).catch(() => undefined);
+    try {
       await paste();
-      if (!(await paletteSeen())) throw new Error('the colour palette did not appear on the canvas (another window may have been in front)');
+      // The keys may have gone to another window (something else came to the front): once more,
+      // with the drawing app in front. Never paint on without it: every colour would be paper white.
+      if (!(await paletteSeen())) {
+        await refocus();
+        await sleep(500);
+        await b.setClipboardFiles(file, true).catch(() => undefined);
+        await paste();
+        if (!(await paletteSeen())) throw new Error('the colour palette did not appear on the canvas (another window may have been in front)');
+      }
+    } finally {
+      // It is on the canvas now (or never will be): the picture file is not needed any more.
+      dropPalette();
     }
     const pick = async (k: number) => {
       const s = swatches[k]!;

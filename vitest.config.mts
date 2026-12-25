@@ -6,6 +6,8 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    // One temp folder for the run, deleted at the end.
+    globalSetup: ['tests/tempRoot.ts'],
     pool: 'forks',
     // At most two test files at once: with more, slower PCs and build machines starve the
     // heavier tests (PDF, mail, briefing) and they time out although nothing is wrong.
