@@ -1133,6 +1133,8 @@ export class Services {
         return plan && /free/i.test(plan.id) ? { cap: 10, note: 'Free plan: up to 10 outreach emails a day.' } : { cap: 100, note: null };
       },
       startResearch: (title, brief) => this.jobs.start({ title, brief, kind: 'research', parentConversationId: this.namedConversation('Outreach') }),
+      job: (id) => this.jobs.get(id),
+      stopJob: (id) => void this.jobs.cancel(id),
       notify: (title, body) => this.ui.notify(title, body),
       changed: () => this.push('outreach:changed', {}),
       audit: (kind, detail) => this.audit.record({ kind, decision: 'recorded', detail }),

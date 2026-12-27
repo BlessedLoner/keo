@@ -522,7 +522,8 @@ export const invokeSchemas = {
   'details:pickFile': z.object({ which: z.enum(['cv', 'coverLetter']) }).strict(),
   'details:suggest': empty,
   'outreach:get': empty,
-  'outreach:create': z.object({ name: z.string().max(80), audience: z.string().max(500), offer: z.string().max(1500) }).strict(),
+  'outreach:plan': z.object({ sentence: z.string().min(3).max(1500) }).strict(),
+  'outreach:create': z.object({ name: z.string().max(80), audience: z.string().max(500), offer: z.string().max(1500), tone: z.string().max(120).optional() }).strict(),
   'outreach:update': z
     .object({
       id: z.string().min(4).max(60),
@@ -546,7 +547,13 @@ export const invokeSchemas = {
   'outreach:pickList': z.object({ id: z.string().min(4).max(60) }).strict(),
   'outreach:research': z.object({ id: z.string().min(4).max(60), count: z.number().int().min(3).max(50) }).strict(),
   'outreach:removeContact': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60) }).strict(),
+  'outreach:stopFinding': z.object({ id: z.string().min(4).max(60) }).strict(),
   'outreach:draft': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:rewrite': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), how: z.string().min(2).max(500) }).strict(),
+  'outreach:testToMe': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60) }).strict(),
+  'outreach:suggestAnswer': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), how: z.string().max(500).optional() }).strict(),
+  'outreach:sendAnswer': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), text: z.string().min(1).max(8000) }).strict(),
+  'outreach:mark': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), unread: z.boolean().optional(), won: z.boolean().optional() }).strict(),
   'outreach:editDraft': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), subject: z.string().max(200).optional(), body: z.string().max(4000).optional(), followBody: z.string().max(2000).optional() }).strict(),
   'outreach:approve': z.object({ id: z.string().min(4).max(60), contacts: z.array(z.string().min(4).max(60)).max(500) }).strict(),
   'outreach:unapprove': z.object({ id: z.string().min(4).max(60), contacts: z.array(z.string().min(4).max(60)).max(500) }).strict(),
@@ -993,6 +1000,7 @@ export interface InvokeOutputs {
   'details:set': import('./myDetails').MyDetails;
   'details:pickFile': { path: string | null };
   'outreach:get': import('./outreach').OutreachOverview;
+  'outreach:plan': import('./outreach').OutreachPlan;
   'outreach:create': import('./outreach').OutreachCampaign;
   'outreach:update': import('./outreach').OutreachCampaign;
   'outreach:remove': { ok: true };
@@ -1000,7 +1008,13 @@ export interface InvokeOutputs {
   'outreach:pickList': { added: number; skipped: Array<{ email: string; why: string }> } | null;
   'outreach:research': { jobId: string };
   'outreach:removeContact': { ok: true };
-  'outreach:draft': { written: number; failed: number };
+  'outreach:stopFinding': { ok: true };
+  'outreach:draft': { written: number; failed: number; error: string | null };
+  'outreach:rewrite': import('./outreach').OutreachContact;
+  'outreach:testToMe': { to: string };
+  'outreach:suggestAnswer': import('./outreach').OutreachContact;
+  'outreach:sendAnswer': import('./outreach').OutreachContact;
+  'outreach:mark': { ok: true };
   'outreach:editDraft': import('./outreach').OutreachContact;
   'outreach:approve': { approved: number };
   'outreach:unapprove': { ok: true };

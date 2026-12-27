@@ -40,8 +40,48 @@ export interface OutreachContact {
   sentAt: string | null;
   messageId: string | null;
   followedUpAt: string | null;
-  reply: { at: string; kind: 'replied' | 'auto_reply' | 'opted_out' | 'bounced'; from: string; snippet: string } | null;
+  reply: { at: string; kind: 'replied' | 'auto_reply' | 'opted_out' | 'bounced'; from: string; snippet: string; ref?: string } | null;
   error: string | null;
+  /** What the business does, in a few words (from its own site). */
+  does?: string;
+  /** Why what the user offers suits them. */
+  fit?: string;
+  /** Keo read their site before writing (so `fact` is their own words). */
+  siteRead?: boolean;
+  /** The conversation since they answered, oldest first (each person's own words, without quotes). */
+  thread?: OutreachMail[];
+  /** What their latest answer means (null = not sorted yet). */
+  interest?: Interest | null;
+  /** An answer Keo wrote for the user to read, change and send. */
+  answer?: string;
+  /** They answered and the user has not opened it yet. */
+  unread?: boolean;
+  /** The user marked it: this one became a customer (or a yes). */
+  won?: boolean;
+}
+
+export type Interest = 'interested' | 'question' | 'later' | 'no';
+
+export interface OutreachMail {
+  who: 'you' | 'them';
+  at: string;
+  text: string;
+}
+
+/** What Keo made of the user's one sentence, for them to check before anything starts. */
+export interface OutreachPlan {
+  name: string;
+  audience: string;
+  offer: string;
+  tone: string;
+  /** One question when something important is missing ("What do you offer them?"). */
+  question: string | null;
+}
+
+/** What is going on in a campaign right now. */
+export interface OutreachActivity {
+  finding: { state: 'working' | 'waiting' | 'done' | 'failed'; note: string | null; target: number } | null;
+  writing: { done: number; total: number } | null;
 }
 
 export type CampaignState = 'setup' | 'sending' | 'paused' | 'stopped' | 'done';
@@ -66,6 +106,8 @@ export interface OutreachCampaign {
   createdAt: string;
   updatedAt: string;
   researchJobId: string | null;
+  /** How many businesses the last search was asked for. */
+  findTarget?: number;
   nextSendAt: string | null;
   /** Errors in a row from the mail account; three pause the campaign. */
   failStreak: number;
@@ -87,6 +129,8 @@ export interface OutreachOverview {
   /** What the footer will say (name, address, opt-out line), or why it cannot yet. */
   footer: string | null;
   footerMissing: string | null;
+  /** By campaign id. */
+  activity: Record<string, OutreachActivity>;
 }
 
 export const CAMPAIGN_DEFAULTS = { dailyLimit: 40, days: [1, 2, 3, 4, 5], startHour: 9, endHour: 17, followUpDays: 4, tone: 'friendly and short' };

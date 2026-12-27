@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { MyDetails } from '../src/shared/myDetails';
 import { emptyDetails } from '../src/main/agents/myDetails';
 import type { Outgoing } from '../src/main/email/compose';
-import type { MailSummary } from '../src/main/email/emailService';
-import { addWorkingDays, classifyAnswer, footerFor, inHours, Outreach, parseList } from '../src/main/outreach/outreach';
+import type { MailFull, MailSummary } from '../src/main/email/emailService';
+import { addWorkingDays, classifyAnswer, footerFor, inHours, Outreach, parseList, theirWords } from '../src/main/outreach/outreach';
 import { outreachCapabilities } from '../src/main/capabilities/outreachTools';
 import { tempDir } from './helpers';
 
@@ -14,10 +14,12 @@ import { tempDir } from './helpers';
  */
 const WED_10 = new Date(2025, 11, 17, 10, 0, 0).getTime();
 
-function world(o: { details?: Partial<MyDetails>; connected?: boolean; failSend?: boolean; plan?: number; pages?: Record<string, string>; inbox?: MailSummary[]; draftAnswer?: string } = {}) {
+function world(o: { details?: Partial<MyDetails>; connected?: boolean; failSend?: boolean; plan?: number; pages?: Record<string, string>; inbox?: MailSummary[]; draftAnswer?: string; bodies?: Record<string, string>; answer?: string; askFails?: string } = {}) {
   let now = WED_10;
   const sent: Outgoing[] = [];
   const notes: string[] = [];
+  const asked: string[] = [];
+  const jobs = new Map<string, { state: string; error: string | null }>();
   const inbox: MailSummary[] = o.inbox ?? [];
   let n = 0;
   const details: MyDetails = { ...emptyDetails(), fullName: 'Ada Okafor', headline: 'Social media for food businesses', address: { ...emptyDetails().address, line1: '12 Allen Avenue', city: 'Ikeja', country: 'Nigeria' }, ...o.details };
@@ -33,21 +35,37 @@ function world(o: { details?: Partial<MyDetails>; connected?: boolean; failSend?
         return { messageId: `<m${++n}@example.test>`, accepted: m.to, rejected: [] };
       },
       search: async (q) => inbox.filter((m) => !q.text || `${m.from} ${m.subject} ${m.snippet}`.toLowerCase().includes(q.text.toLowerCase())),
+      readThread: async (ref) => {
+        const m = inbox.find((x) => x.ref === ref);
+        if (!m) throw new Error('gone');
+        return { messages: [{ ...m, body: o.bodies?.[ref] ?? m.snippet, truncated: false, attachments: [] } satisfies MailFull] };
+      },
+      replyPlan: (ref) => ({ subject: `Re: ${inbox.find((x) => x.ref === ref)?.subject.replace(/^re:\s*/i, '')}`, inReplyTo: `<${ref}>`, references: ['<m1@example.test>'] }),
     },
     details: () => details,
-    ask: async () =>
-      o.draftAnswer ??
-      JSON.stringify([
+    ask: async (system, user) => {
+      asked.push(user);
+      if (o.askFails) throw new Error(o.askFails);
+      if (/answer a business that replied/.test(system)) return o.answer ?? JSON.stringify({ kind: 'interested', answer: 'Great, Friday at 10 works. Shall I call you?' });
+      if (/plan for reaching out/.test(system)) return JSON.stringify({ name: 'Lagos bakeries', audience: 'Bakeries in Lagos', offer: '', tone: 'friendly', question: 'What do you offer them?' });
+      if (/edit one short business email/.test(system)) return '```json\n{"subject":"Shorter","body":"Hi, three post ideas for you?","follow":"Still keen?"}\n```';
+      return o.draftAnswer ?? JSON.stringify([
         { n: 1, subject: 'Your cakes on Instagram', body: 'Hi Sweet Crumbs, I loved your wedding cakes. I run social media for food shops — could I show you 3 post ideas?', follow: 'Just checking you saw my note.' },
         { n: 2, subject: 'Posts for Bread Co', body: 'Hello Bread Co, your new Lekki shop looks great. I help bakeries post 3 times a week.', follow: 'One more idea: a weekly “fresh today” post.' },
-      ]),
+      ]);
+    },
     fetchPage: async (url) => {
       const t = o.pages?.[url];
       if (t === undefined) throw new Error('404');
       return { text: t, finalUrl: url };
     },
     planCap: () => ({ cap: o.plan ?? 100, note: o.plan ? 'Free plan' : null }),
-    startResearch: () => ({ id: 'job_1' }),
+    startResearch: () => {
+      jobs.set('job_1', { state: 'running', error: null });
+      return { id: 'job_1' };
+    },
+    job: (id) => jobs.get(id) ?? null,
+    stopJob: (id) => void jobs.set(id, { state: 'cancelled', error: null }),
     notify: (t, b) => void notes.push(`${t}: ${b}`),
     changed: () => undefined,
     audit: () => undefined,
@@ -58,6 +76,8 @@ function world(o: { details?: Partial<MyDetails>; connected?: boolean; failSend?
     out,
     sent,
     notes,
+    asked,
+    jobs,
     inbox,
     details,
     at: (t: number) => (now = t),
@@ -117,9 +137,19 @@ describe('Outreach basics', () => {
     expect(() => w.out.start(c.id)).toThrow(/Connect your email/);
   });
 
-  it('the AI can only add contacts — never approve or send', () => {
+  it('the AI can start a search, add contacts and look — never approve or send', async () => {
     const w = world();
-    expect(outreachCapabilities({ outreach: () => w.out }).map((c) => c.id)).toEqual(['outreach.add_contacts']);
+    const caps = outreachCapabilities({ outreach: () => w.out });
+    expect(caps.map((c) => c.id)).toEqual(['outreach.add_contacts', 'outreach.start_campaign', 'outreach.status']);
+    const begin = caps[1]!;
+    await begin.execute(begin.input.parse({ name: 'Bakeries', audience: 'Bakeries in Lagos', offer: 'Photos of their cakes', count: 5 }) as never, { signal: new AbortController().signal } as never);
+    const o = w.out.overview();
+    expect(o.campaigns[0]).toMatchObject({ name: 'Bakeries', state: 'setup', findTarget: 5 });
+    expect(o.activity[o.campaigns[0]!.id]!.finding).toEqual({ state: 'working', note: null, target: 5 });
+    expect(() => w.out.research(o.campaigns[0]!.id, 5)).toThrow(/already looking/);
+    w.out.stopFinding(o.campaigns[0]!.id);
+    expect(w.out.overview().activity[o.campaigns[0]!.id]!.finding).toMatchObject({ state: 'failed', note: 'You stopped the search.' });
+    expect(w.sent).toHaveLength(0);
   });
 });
 
@@ -300,5 +330,150 @@ describe('Contacts the AI found must be on their source page', () => {
     expect(r.added).toEqual(['hello@sweetcrumbs.test']);
     expect(r.rejected.map((x) => x.why)).toEqual([expect.stringMatching(/not on https:\/\/breadco.test/), expect.stringMatching(/could not open/), expect.stringMatching(/source must be/)]);
     expect(camp(w, c.id).contacts[0]).toMatchObject({ addedBy: 'research', source: 'https://sweetcrumbs.test/contact', fact: 'Open daily' });
+  });
+});
+
+describe('Finding and writing', () => {
+  it('one sentence becomes a plan to check; what is missing is asked, and nothing is saved', async () => {
+    const w = world();
+    expect(await w.out.plan('I want to reach bakeries in Lagos')).toEqual({ name: 'Lagos bakeries', audience: 'Bakeries in Lagos', offer: '', tone: 'friendly', question: 'What do you offer them?' });
+    expect(w.out.overview().campaigns).toHaveLength(0);
+  });
+
+  it('reads their site first, and keeps only words that are really on it', async () => {
+    const site = 'Sweet Crumbs bakes wedding cakes by hand in Surulere since 2014. Order three days before your event. We deliver across Lagos every day.';
+    const w = world({
+      pages: { 'https://sweetcrumbs.test': site },
+      draftAnswer: JSON.stringify([
+        { n: 1, subject: 'Your wedding cakes', body: 'Hi Sweet Crumbs', follow: 'x', does: 'Wedding cakes', fit: 'Their cakes photograph well', proof: 'Wedding cakes by hand in Surulere' },
+        { n: 2, subject: 'Bread', body: 'Hi Bread Co', follow: 'x', proof: 'winner of the 2020 bread prize' },
+      ]),
+    });
+    const c = await ready(w);
+    expect(w.asked[0]).toContain(site);
+    expect(c.contacts[0]).toMatchObject({ siteRead: true, fact: 'Wedding cakes by hand in Surulere', does: 'Wedding cakes', state: 'drafted' });
+    // Bread Co's site could not be read: the made-up "proof" is not kept.
+    expect(c.contacts[1]).toMatchObject({ siteRead: false, fact: '', state: 'drafted' });
+  });
+
+  it('never takes a personal mailbox’s domain for the business’s website', async () => {
+    const w = world({ pages: { 'https://gmail.com': 'Gmail is email that is intuitive, efficient and useful for everyone in the world.' } });
+    const c = w.out.create({ name: 'x', audience: 'x', offer: 'x' });
+    w.out.addList(c.id, 'Mama Put, mamaput@gmail.com');
+    await w.out.draft(c.id);
+    expect(camp(w, c.id).contacts[0]).toMatchObject({ siteRead: false, website: '' });
+  });
+
+  it('when the AI refuses, the reason reaches the user and the rest wait', async () => {
+    const w = world({ askFails: 'You have used all your AI credits.' });
+    const c = w.out.create({ name: 'x', audience: 'x', offer: 'x' });
+    w.out.addList(c.id, LIST);
+    expect(await w.out.draft(c.id)).toEqual({ written: 0, failed: 2, error: 'You have used all your AI credits.' });
+    expect(w.out.overview().activity[c.id]!.writing).toBeNull();
+    expect(camp(w, c.id).contacts.map((k) => k.state)).toEqual(['new', 'new']);
+  });
+
+  it('a rewrite needs approving again; a test goes to the user only and is not a send', async () => {
+    const w = world();
+    const c = await ready(w);
+    const k = c.contacts[0]!;
+    w.out.approve(c.id, [k.id]);
+    expect(await w.out.rewrite(c.id, k.id, 'shorter')).toMatchObject({ subject: 'Shorter', state: 'drafted', approvedHash: null });
+    expect(await w.out.testToMe(c.id, k.id)).toEqual({ to: 'ada@example.test' });
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]).toMatchObject({ to: ['ada@example.test'], subject: '[Test] Shorter' });
+    expect(w.out.overview().sentToday).toBe(0);
+    expect(camp(w, c.id).contacts[0]!.sentAt).toBeNull();
+  });
+
+  it('more businesses can join while it is sending', async () => {
+    const w = world({ pages: { 'https://new.test/contact': 'Write to hi@new.test' } });
+    const c = await ready(w);
+    w.out.approve(c.id, c.contacts.map((k) => k.id));
+    w.out.start(c.id);
+    await w.out.tick();
+    const r = await w.out.addFound(c.id, [{ company: 'New', website: 'https://new.test', email: 'hi@new.test', source: 'https://new.test/contact' }], new AbortController().signal);
+    expect(r.added).toEqual(['hi@new.test']);
+    w.out.stop(c.id);
+    await expect(w.out.addFound(c.id, [], new AbortController().signal)).rejects.toThrow(/stopped/);
+  });
+});
+
+describe('Conversations', () => {
+  const FOOT = 'If you’d rather not hear from me, just reply “no thanks” and I won’t email you again.';
+  const from = (w: ReturnType<typeof world>, ref: string, snippet: string, email = 'hello@sweetcrumbs.test'): MailSummary => ({ ref, from: email, fromName: '', to: [], cc: [], subject: 'Re: Your cakes on Instagram', date: new Date(w.now).toISOString(), unread: true, snippet });
+
+  async function talking(o: Parameters<typeof world>[0] = {}, words = 'Yes please, call me Friday') {
+    const w = world(o);
+    const c = await ready(w);
+    w.out.approve(c.id, [c.contacts[0]!.id]);
+    w.out.start(c.id);
+    await w.out.tick();
+    w.later(60 * 60_000);
+    w.inbox.push(from(w, 'inbox:1', words));
+    await w.out.checkReplies();
+    return { w, c, k: () => camp(w, c.id).contacts[0]! };
+  }
+
+  it('our own footer quoted under a “yes” is never taken for a “no thanks”', async () => {
+    expect(theirWords(`Yes, call me!\n\nOn Wed, 17 Dec 2025 at 10:00, Ada <ada@example.test> wrote:\n> Hi Sweet Crumbs\n> ${FOOT}`)).toBe('Yes, call me!');
+    expect(theirWords(`Yes, call me! On Wed, 17 Dec 2025 at 10:00, Ada <ada@example.test> wrote: > Hi > ${FOOT}`)).toBe('Yes, call me!');
+    expect(theirWords(`On Wed, 17 Dec 2025, Ada wrote:\n> Hi Sweet Crumbs\n> ${FOOT}\n\nYes, below your email.`)).toBe('Yes, below your email.');
+    expect(theirWords(`Sounds good.\n\nFrom: Ada <ada@example.test>\nSent: Wednesday\nTo: us\n\nHi. ${FOOT}`)).toBe('Sounds good.');
+    const t = await talking({}, `Yes, call me! On Wed, 17 Dec 2025 at 10:00, Ada <ada@example.test> wrote: > ${FOOT}`);
+    expect(t.k()).toMatchObject({ state: 'replied', unread: true });
+    expect(t.k().reply!.snippet).toBe('Yes, call me!');
+    expect(t.w.out.overview().doNotEmail).toEqual([]);
+  });
+
+  it('the whole answer is read and sorted, and a reply is written but not sent', async () => {
+    const body = 'Yes please, call me Friday. We also need photos for our new shop in Yaba.';
+    const t = await talking({ bodies: { 'inbox:1': `${body}\n\n> Hi Sweet Crumbs` } });
+    expect(t.k()).toMatchObject({ state: 'replied', interest: 'interested', answer: 'Great, Friday at 10 works. Shall I call you?', unread: true });
+    expect(t.k().thread).toEqual([{ who: 'them', at: t.k().reply!.at, text: body }]);
+    expect(t.w.sent).toHaveLength(1);
+  });
+
+  it('sends the user’s answer in the thread, once they filled in the gaps; then sees the next message', async () => {
+    const t = await talking();
+    await expect(t.w.out.sendAnswer(t.c.id, t.k().id, 'It costs [your price].')).rejects.toThrow(/square brackets/);
+    await t.w.out.sendAnswer(t.c.id, t.k().id, 'It costs 60,000 a month.');
+    expect(t.w.sent[1]).toMatchObject({ to: ['hello@sweetcrumbs.test'], subject: 'Re: Your cakes on Instagram', body: 'It costs 60,000 a month.', inReplyTo: '<inbox:1>' });
+    expect(t.k().thread!.at(-1)).toMatchObject({ who: 'you', text: 'It costs 60,000 a month.' });
+    // The message already read is not new again; the next one is.
+    expect(await t.w.out.checkReplies()).toBe(0);
+    t.w.later(60 * 60_000);
+    t.w.inbox.push(from(t.w, 'inbox:2', 'Deal, start Monday'));
+    expect(await t.w.out.checkReplies()).toBe(1);
+    expect(t.k()).toMatchObject({ unread: true, reply: { snippet: 'Deal, start Monday' } });
+    t.w.out.mark(t.c.id, t.k().id, { won: true, unread: false });
+    expect(t.k()).toMatchObject({ won: true, unread: false });
+  });
+
+  it('a “no thanks” further down a short answer still counts', async () => {
+    const t = await talking({ bodies: { 'inbox:1': 'Hello Ada,\n\nWe looked at it. No thanks, please remove me.' } }, 'Hello Ada, We looked at it.');
+    expect(t.k().state).toBe('opted_out');
+    expect(t.w.out.overview().doNotEmail).toContain('hello@sweetcrumbs.test');
+    await expect(t.w.out.sendAnswer(t.c.id, t.k().id, 'But wait')).rejects.toThrow(/no open conversation/);
+  });
+
+  it('with more than 40 people written to, everyone’s answer is found', async () => {
+    const many = 45;
+    const w = world({ draftAnswer: JSON.stringify([1, 2, 3].map((n) => ({ n, subject: 's', body: 'b', follow: '' }))) });
+    const c = w.out.create({ name: 'x', audience: 'x', offer: 'x' });
+    w.out.update(c.id, { dailyLimit: 100 });
+    w.out.addList(c.id, Array.from({ length: many }, (_, i) => `B${i}, a${i}@b${i}.test`).join('\n'));
+    await w.out.draft(c.id);
+    w.out.approve(c.id, camp(w, c.id).contacts.map((k) => k.id));
+    w.out.start(c.id);
+    for (let i = 0; i < many; i++) {
+      await w.out.tick();
+      w.later(4 * 60_000);
+    }
+    expect(w.sent).toHaveLength(many);
+    w.inbox.push(from(w, 'inbox:44', 'Yes!', 'a44@b44.test'));
+    await w.out.checkReplies();
+    await w.out.checkReplies();
+    expect(camp(w, c.id).contacts[44]!.state).toBe('replied');
   });
 });
