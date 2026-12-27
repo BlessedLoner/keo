@@ -402,6 +402,7 @@ export const INVOKE_CHANNELS = [
   'jobs:list',
   'board:list',
   'jobs:cancel',
+  'jobs:resume',
   'schedule:list',
   'schedule:pause',
   'schedule:delete',

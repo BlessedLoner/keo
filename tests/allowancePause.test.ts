@@ -89,6 +89,57 @@ describe('a used-up AI allowance pauses the task (never a failure, never a silen
     expect(h.services.conversations.messages(c.id).some((m) => m.meta.jobId && m.content.includes('Report: all three sources agree.'))).toBe(true);
   });
 
+  it('a paused background job carries on as soon as the allowance is back, or when the user says continue', async () => {
+    let room = false;
+    let jobCalls = 0;
+    h = makeHarness({
+      script: (req: ChatRequest) => {
+        if (req.system.includes('# Background job\n')) {
+          jobCalls++;
+          if (!room) throw paused();
+          return reply('Report: found them.');
+        }
+        if (hasToolResult(req)) return reply('On it.');
+        if (/^continue/.test(lastText(req))) return reply('', { toolCalls: [{ id: `r${jobCalls}`, name: 'jobs__resume', input: {} }], stopReason: 'tool_use' });
+        return reply('', { toolCalls: [{ id: `j${jobCalls}`, name: 'jobs__start_background', input: { title: 'Find contacts', brief: 'Find contacts.', kind: 'research' } }], stopReason: 'tool_use' });
+      },
+    });
+    const jobs = h.services.jobs;
+    const d = (jobs as unknown as { d: { setTimer: unknown; clearTimer: unknown; allowanceBack: (since: number) => boolean; checkAllowance: () => void } }).d;
+    const timers: Array<{ fn: () => void; ms: number }> = [];
+    d.setTimer = (fn: () => void, ms: number) => timers.push({ fn, ms });
+    d.clearTimer = () => undefined;
+    let looks = false;
+    d.allowanceBack = () => looks;
+    d.checkAllowance = () => jobs.allowanceChanged();
+    const c = h.services.conversations.create();
+    const notes = () => h.services.conversations.messages(c.id).filter((m) => m.meta.jobId && m.content.includes('job paused')).length;
+    await h.services.agent.send(c.id, 'find contacts').done;
+    await waitFor(() => jobs.list()[0]?.state === 'paused');
+    // A month away: asked every few minutes meanwhile, and nothing starts while there is no room.
+    jobs.list()[0]!.resumeAt = null;
+    const waiting = (jobs as unknown as { jobs: Array<{ resumeAt: string | null; wokenAt?: string | null }> }).jobs[0]!;
+    waiting.resumeAt = new Date(Date.now() + 5 * 86_400_000).toISOString();
+    jobs.recover();
+    expect(timers.at(-1)!.ms).toBe(10 * 60_000);
+    timers.at(-1)!.fn();
+    expect(jobs.list()[0]!.state).toBe('paused');
+    // It looks back but is not yet: tried once, said once, and not again within the hour.
+    looks = true;
+    timers.at(-1)!.fn();
+    await waitFor(() => jobCalls === 2 && jobs.list()[0]?.state === 'paused');
+    jobs.allowanceChanged();
+    expect(jobs.list()[0]!.state).toBe('paused');
+    expect(notes()).toBe(1);
+    // The user says continue, and now there is room: the same job finishes.
+    room = true;
+    const m = await h.services.agent.send(c.id, 'continue').done;
+    expect(m.meta.tools?.[0]).toMatchObject({ capabilityId: 'jobs.resume', outcome: 'executed' });
+    await waitFor(() => jobs.list()[0]?.state === 'completed');
+    expect(jobs.list()).toHaveLength(1);
+    expect(jobCalls).toBe(3);
+  });
+
   it('a paused background job can be stopped', async () => {
     h = makeHarness({
       script: (req: ChatRequest) => {

@@ -264,6 +264,9 @@ export interface BackgroundJob {
   state: 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   /** A paused job carries on by itself at this time (when the AI allowance resets). */
   resumeAt?: ISODate | null;
+  /** When it paused, and when Keo last woke it early because the allowance looked to be back. */
+  pausedAt?: ISODate | null;
+  wokenAt?: ISODate | null;
   /** True while the job waits for another job to finish using the mouse and keyboard. */
   waitingForDesktop: boolean;
   createdAt: ISODate;

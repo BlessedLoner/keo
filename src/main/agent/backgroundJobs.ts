@@ -75,6 +75,10 @@ export interface BackgroundJobDeps {
   resumeDelayMs?: number;
   /** The most jobs the user's plan allows at once (Keo plans); undefined when there is no such limit. */
   planJobs?: () => number | undefined;
+  /** Whether the AI allowance is back, by what the service said after that time (ms). */
+  allowanceBack?: (since: number) => boolean;
+  /** Asks the service how the allowance is now (the answer comes through allowanceChanged). */
+  checkAllowance?: () => void;
   /** Timers (tests replace them). */
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (t: unknown) => void;
@@ -101,6 +105,9 @@ export interface StartJob {
  */
 /** Work interrupted by a restart is picked up again only when it started this recently. */
 export const RESUME_WITHIN_MS = 2 * 60 * 60_000;
+/** While a job waits for its allowance: how often Keo asks whether it is back, and how soon an early try that found no room is made again. */
+const CHECK_EVERY_MS = 10 * 60_000;
+const EARLY_AGAIN_MS = 60 * 60_000;
 
 export class BackgroundJobs {
   readonly lease = new DesktopLease();
@@ -258,7 +265,16 @@ export class BackgroundJobs {
         job.result = m.content.trim().slice(0, 20_000) || null;
         job.ending = m.meta.ending ?? null;
         job.finishedAt = null;
+        const quiet = !!job.wokenAt && Date.now() - Date.parse(job.wokenAt) < 5 * 60_000; // said already: an early try that found no room yet
+        job.pausedAt = nowIso();
         this.wakeAt(job);
+        if (quiet) {
+          this.settled.delete(job.id);
+          this.d.log.info('jobs.finished', { jobId: job.id, state: 'paused', ending: job.ending?.kind ?? null, again: true });
+          this.save();
+          this.pump();
+          return;
+        }
       } else if (m?.status === 'complete' && m.meta.ending?.kind !== 'failed') {
         job.state = 'completed';
         job.result = m.content.trim().slice(0, 20_000) || 'Done.';
@@ -285,7 +301,7 @@ export class BackgroundJobs {
     const heading = !job.ending || job.ending.kind === 'done_checked' ? 'done' : job.ending.kind === 'done_unchecked' ? 'done (not checked)' : job.ending.kind === 'partly_done' ? 'partly done' : 'waiting on you';
     const content =
       job.state === 'paused'
-        ? `**Background job paused — ${job.title}.** Your Keo AI allowance is used up for now, so Keo paused it and kept its work.${job.resumeAt ? ` It carries on by itself around ${new Date(job.resumeAt).toLocaleString()}.` : ''} You can stop it from the jobs list.`
+        ? `**Background job paused — ${job.title}.** Your Keo AI allowance is used up for now, so Keo paused it and kept its work.${job.resumeAt ? ` It carries on by itself when the allowance is back, at the latest around ${new Date(job.resumeAt).toLocaleString([], { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}.` : ''} Say “continue” to try it now, or stop it from the jobs list.`
         : job.state === 'completed'
         ? `**Background job ${heading} — ${job.title}**\n\n${job.result ?? ''}`
         : job.state === 'cancelled'
@@ -302,23 +318,49 @@ export class BackgroundJobs {
 
   private readonly wakers = new Map<string, unknown>();
 
-  /** A paused job is queued again (carrying on where it stopped) when its allowance resets. */
+  /** A paused job carries on now, where it stopped. False when it is not paused. */
+  carryOn(id: string, early = false): boolean {
+    this.load();
+    const job = this.jobs.find((j) => j.id === id);
+    if (!job || job.state !== 'paused' || this.closing) return false;
+    const waker = this.wakers.get(id);
+    if (waker !== undefined) (this.d.clearTimer ?? ((t) => clearTimeout(t as NodeJS.Timeout)))(waker);
+    this.wakers.delete(id);
+    job.state = 'queued';
+    job.resume = true;
+    job.resumeAt = null;
+    job.wokenAt = early ? nowIso() : null;
+    this.d.log.info('jobs.resuming_after_pause', { jobId: job.id, early });
+    this.save();
+    this.pump();
+    return true;
+  }
+
+  /** The allowance was read again: paused jobs carry on if there is room (an upgrade, a top-up, a reset). */
+  allowanceChanged(now = Date.now()): void {
+    if (!this.loaded || this.closing) return;
+    for (const j of [...this.jobs]) {
+      if (j.state !== 'paused' || (j.wokenAt && now - Date.parse(j.wokenAt) < EARLY_AGAIN_MS)) continue;
+      if (this.d.allowanceBack?.(j.pausedAt ? Date.parse(j.pausedAt) : 0)) this.carryOn(j.id, true);
+    }
+  }
+
+  /** A paused job is queued again (carrying on where it stopped) when its allowance resets, or is back sooner. */
   private wakeAt(job: BackgroundJob, now = Date.now()): void {
     const prev = this.wakers.get(job.id);
     if (prev !== undefined) (this.d.clearTimer ?? ((t) => clearTimeout(t as NodeJS.Timeout)))(prev);
     const at = job.resumeAt ? Date.parse(job.resumeAt) : NaN;
     // A minute after the reset; unknown times are tried again in an hour. Timers cannot wait longer than ~24 days.
-    const wait = Math.min(Number.isFinite(at) ? Math.max(0, at - now) + 60_000 : 60 * 60_000, 2 ** 31 - 1);
+    const due = Number.isFinite(at) ? Math.max(0, at - now) + 60_000 : 60 * 60_000;
+    // It may come back sooner (an upgrade, a top-up): asked every few minutes meanwhile.
+    const wait = this.d.checkAllowance ? Math.min(due, CHECK_EVERY_MS) : Math.min(due, 2 ** 31 - 1);
     const wake = () => {
       this.wakers.delete(job.id);
       if (job.state !== 'paused' || this.closing) return;
-      job.state = 'queued';
-      job.resume = true;
-      job.resumeAt = null;
-      this.d.log.info('jobs.resuming_after_pause', { jobId: job.id });
-      this.save();
-      this.d.changed?.();
-      this.pump();
+      if (wait < due) {
+        this.wakeAt(job);
+        this.d.checkAllowance?.();
+      } else this.carryOn(job.id);
     };
     const t = (this.d.setTimer ?? ((fn, ms) => setTimeout(fn, ms).unref?.()))(wake, wait);
     this.wakers.set(job.id, t);
@@ -421,6 +463,7 @@ export class BackgroundJobs {
     }
     // Paused jobs keep waiting for their allowance (or carry on now, if it has reset).
     for (const j of this.jobs) if (j.state === 'paused') this.wakeAt(j, now);
+    this.allowanceChanged(now);
     const stale = this.jobs.filter((j) => !TERMINAL.has(j.state) && !j.resume && j.state !== 'paused');
     if (resumed) {
       this.save();
@@ -459,7 +502,7 @@ export class BackgroundJobs {
       .slice(0, 3);
     if (!active.length && !recent.length) return '';
     const line = (j: BackgroundJob) => `- ${j.id} “${j.title}” (${j.kind}): ${j.state}${j.waitingForDesktop ? ', waiting for the desktop' : ''}`;
-    return `\n\n# Background jobs\n${[...active, ...recent].map(line).join('\n')}\nUse jobs__cancel to stop one the user names. Their reports appear in the conversation when they finish; do not repeat or invent their results.`;
+    return `\n\n# Background jobs\n${[...active, ...recent].map(line).join('\n')}\nUse jobs__cancel to stop one the user names. A paused one waits for the AI allowance: when the user says “continue” or asks for it, call jobs__resume (never start the same work again). Their reports appear in the conversation when they finish; do not repeat or invent their results.`;
   }
 }
 
@@ -536,6 +579,35 @@ export function backgroundJobCapabilities(jobs: () => BackgroundJobs): AnyCapabi
     },
   });
 
+  const resume = defineCapability({
+    id: 'jobs.resume',
+    version: '1.0.0',
+    title: 'Carry on a paused background job',
+    description: 'Carries on a background job that paused when the AI allowance ran out, from where it stopped. Use it when the user says “continue”, “resume” or “carry on” about paused work, instead of starting it again. Give its jobId, or words from its title as query; with neither, every paused job carries on.',
+    input: z.object({ jobId: z.string().trim().min(3).max(80).optional(), query: z.string().trim().min(2).max(200).optional() }).strict(),
+    output: z.object({ carriedOn: z.array(jobView) }),
+    risk: 'low',
+    approval: 'never',
+    permissions: [],
+    consequential: false,
+    idempotent: true,
+    timeoutMs: 5_000,
+    maxAttempts: 1,
+    modelVisible: true,
+    verificationPolicy: 'The job is queued or running again; what it does still asks for approval as usual.',
+    autonomy: () => ({ tier: 'routine' }),
+    preview: () => ({ summary: 'Carry on the paused background job', target: null, consequences: [], dataExport: null }),
+    auditView: () => ({}),
+    async execute(i, ctx) {
+      const m = jobs();
+      if (m.isJobConversation(ctx.conversationId)) throw new CapabilityError('nested_job', 'A background job cannot carry on other jobs.');
+      const paused = m.active().filter((j) => j.state === 'paused');
+      const hits = i.jobId ? paused.filter((j) => j.id === i.jobId) : i.query ? m.find(i.query).filter((j) => j.state === 'paused') : paused;
+      if (!hits.length) throw new CapabilityError('not_found', `No paused background job matches. Paused: ${paused.map((j) => `“${j.title}” (${j.id})`).join(', ') || 'none'}.`);
+      return { carriedOn: hits.filter((j) => m.carryOn(j.id)).map((j) => view(m.get(j.id)!)) };
+    },
+  });
+
   const cancel = defineCapability({
     id: 'jobs.cancel',
     version: '1.0.0',
@@ -571,5 +643,5 @@ export function backgroundJobCapabilities(jobs: () => BackgroundJobs): AnyCapabi
     },
   });
 
-  return [start, list, cancel];
+  return [start, list, resume, cancel];
 }

@@ -654,6 +654,7 @@ export const invokeSchemas = {
   'jobs:list': empty,
   'board:list': empty,
   'jobs:cancel': z.object({ id: z.string().regex(/^job_[A-Za-z0-9]{6,64}$/) }).strict(),
+  'jobs:resume': z.object({ id: z.string().regex(/^job_[A-Za-z0-9]{6,64}$/) }).strict(),
   'schedule:list': empty,
   'schedule:pause': z.object({ id: z.string().regex(/^sch_[A-Za-z0-9]{6,64}$/), paused: z.boolean() }).strict(),
   'schedule:delete': z.object({ id: z.string().regex(/^sch_[A-Za-z0-9]{6,64}$/) }).strict(),
@@ -1100,6 +1101,7 @@ export interface InvokeOutputs {
   'jobs:list': BackgroundJob[];
   'board:list': Array<{ id: string; at: string; from: string; text: string }>;
   'jobs:cancel': { cancelled: boolean };
+  'jobs:resume': { resumed: boolean };
   'schedule:list': ScheduledItem[];
   'schedule:pause': ScheduledItem | null;
   'schedule:delete': { deleted: boolean };

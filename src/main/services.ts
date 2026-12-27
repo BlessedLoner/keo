@@ -574,7 +574,10 @@ export class Services {
       ...(d.cloudFetch ? { fetch: d.cloudFetch } : {}),
       ...(d.confirmPollMs ? { confirmPollMs: d.confirmPollMs } : {}),
       ...(d.openBrowser ? { openBrowser: d.openBrowser } : {}),
-      changed: () => this.push('account:changed', this.account.status()),
+      changed: () => {
+        this.push('account:changed', this.account.status());
+        this.jobs?.allowanceChanged();
+      },
       accountChanged: (userId) => {
         if (userId) this.useKeoIfNothingElse();
         this.remote?.accountChanged();
@@ -844,6 +847,9 @@ export class Services {
         const n = Number(this.account.status().plan?.features?.background_jobs);
         return n > 0 ? n : undefined;
       },
+      // A job paused for the allowance carries on as soon as there is some again.
+      allowanceBack: (since) => this.account.allowanceBack(since),
+      checkAllowance: () => void this.account.refreshMe().catch(() => undefined),
     });
     this.schedule = new Scheduler({
       db: this.db,

@@ -515,6 +515,18 @@ export class KeoAccount {
     }
   }
 
+  /**
+   * There is AI to work with again, by what Keo Cloud said after `since`: every window has room (not
+   * just a sliver, or work would stop at once), or a top-up has some left.
+   */
+  allowanceBack(since: number): boolean {
+    if (!this.me || this.me.at <= since) return false;
+    const u = this.me.usage;
+    if (!u) return false;
+    if ((u.topup?.tasksLeft ?? 0) > 0) return true;
+    return !!u.windows?.length && u.windows.every((w) => w.used < 90);
+  }
+
   private lastRefresh = 0;
   /** Reads plan and usage again, at most every 30 s (after model calls). */
   refreshSoon(): void {

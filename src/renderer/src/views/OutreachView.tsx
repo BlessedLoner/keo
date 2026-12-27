@@ -355,7 +355,12 @@ function Next({ c, o, go }: { c: OutreachCampaign; o: OutreachOverview; go: (t: 
     text = n('approved') ? `Sending: ${n('approved')} to go.` : 'All approved emails are out. Keo is watching for answers.';
   } else if (c.state === 'done') text = 'Every approved email was sent. Keo is still watching for answers.';
   else if (c.state === 'stopped') text = 'This campaign is stopped. Answers still show up here.';
-  else text = a?.finding?.state === 'failed' ? (a.finding.note ?? 'The search stopped before it finished.') : a?.finding?.state === 'waiting' ? (a.finding.note ?? 'The search is waiting and carries on by itself.') : 'Find businesses, or add your own list.';
+  else text = a?.finding?.state === 'failed' ? (a.finding.note ?? 'The search stopped before it finished.') : a?.finding?.state === 'waiting' ? 'The search is paused: the AI allowance ran out. It carries on by itself when there is some again.' : 'Find businesses, or add your own list.';
+  // A paused search gets its button when the campaign has nothing else waiting.
+  if (!button && !n('approved') && !['sending', 'done', 'stopped'].includes(c.state) && a?.finding?.state === 'waiting' && c.researchJobId) {
+    const id = c.researchJobId;
+    button = <button className="btn primary" disabled={!!busy} onClick={() => void act('carryon', () => invoke('jobs:resume', { id }))}>Carry on now</button>;
+  }
   if (c.state === 'sending' && c.nextSendAt && n('approved')) {
     const at = new Date(Math.max(Date.parse(c.nextSendAt), Date.now()));
     text = (

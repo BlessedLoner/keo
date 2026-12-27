@@ -236,16 +236,23 @@ function BackgroundJobs() {
             <strong className="grow">{j.title}</strong>
             <span className={`chip ${JOB_CHIP[j.state]}`}>{j.waitingForDesktop ? 'Waiting for the desktop' : JOB_LABEL[j.state]}</span>
             {(j.state === 'running' || j.state === 'queued' || j.state === 'paused') && (
+              <>
+              {j.state === 'paused' && (
+                <button className="btn sm" onClick={() => void invoke('jobs:resume', { id: j.id })}>
+                  Carry on now
+                </button>
+              )}
               <button className="btn sm danger" onClick={() => void invoke('jobs:cancel', { id: j.id })}>
                 Stop
               </button>
+              </>
             )}
           </div>
           <div className="muted small" style={{ marginTop: 4 }}>
             {j.kind} · started {new Date(j.startedAt ?? j.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             {j.finishedAt ? ` · ended ${new Date(j.finishedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
             {j.error ? ` · ${j.error}` : ''}
-            {j.state === 'paused' && j.resumeAt ? ` · carries on around ${new Date(j.resumeAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
+            {j.state === 'paused' && j.resumeAt ? ` · carries on when the AI allowance is back, at the latest ${new Date(j.resumeAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : ''}
           </div>
         </div>
       ))}
