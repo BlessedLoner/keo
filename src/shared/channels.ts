@@ -203,6 +203,8 @@ export const INVOKE_CHANNELS = [
   'studio:conversation',
   'studio:facelessPlan',
   'studio:import',
+  'studio:missing',
+  'studio:locate',
   'studio:export',
   'studio:current',
   'studio:videoTrack',

@@ -278,6 +278,7 @@ function MediaItems({ project, time, kind, onImport, onAddAsset, onEdit }: { pro
   const visual = project.assets.filter((a) => a.kind !== 'audio' && (kind === 'all' || a.kind === kind));
   return (
     <>
+      <MissingFiles project={project} />
       {visual.length === 0 ? (
         <button className="lib-import" onClick={onImport}>
           <span className="lib-import-plus">
@@ -313,6 +314,51 @@ function MediaItems({ project, time, kind, onImport, onAddAsset, onEdit }: { pro
         </button>
       </div>
     </>
+  );
+}
+
+/** Files the project uses that were moved, renamed or deleted: found again by the user, one by one. */
+function MissingFiles({ project }: { project: Project }) {
+  const ui = useUi();
+  const [missing, setMissing] = useState<string[]>([]);
+  const check = useCallback(() => void invoke('studio:missing', { id: project.id }).then((r) => setMissing(r.missing)).catch(() => undefined), [project.id]);
+  const files = project.assets.map((a) => a.path).join('|');
+  useEffect(() => {
+    check();
+    // Moved while Keo was in the background: seen when the user comes back.
+    window.addEventListener('focus', check);
+    return () => window.removeEventListener('focus', check);
+  }, [check, files]);
+  const gone = project.assets.filter((a) => missing.includes(a.id));
+  if (!gone.length) return null;
+  const find = async (a: Asset) => {
+    try {
+      const r = await invoke('studio:locate', { id: project.id, assetId: a.id });
+      if (r.found) ui.toast(r.found > 1 ? `Found ${r.found} files.` : `Found “${a.name}”.`, 'success');
+      check();
+    } catch (e) {
+      ui.error(errText(e));
+    }
+  };
+  return (
+    <div className="studio-card bad" role="status">
+      <strong className="small">{gone.length === 1 ? 'A file is missing' : `${gone.length} files are missing`}</strong>
+      <p className="small muted">Moved, renamed or deleted since. Show Keo where {gone.length === 1 ? 'it is' : 'they are'} now, and the edit stays as it was.</p>
+      <div className="bin-list">
+        {gone.slice(0, 20).map((a) => (
+          <div key={a.id} className="bin-item">
+            <div className="bin-info">
+              <span className="bin-name" title={a.path}>
+                {a.name}
+              </span>
+            </div>
+            <button className="btn sm" onClick={() => void find(a)}>
+              <Icon name="folder" size={12} /> Find file
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 

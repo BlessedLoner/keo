@@ -9,7 +9,7 @@ import os from 'node:os';
 import type { RenderJob } from './studio/studioService';
 import { Readable } from 'node:stream';
 import { accountProfile, folderFor, openFolder, readState, sessionDir, setAsideLegacy, userIdOfToken, writeState, type AccountState } from './env/accounts';
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Notification, screen, ipcMain, nativeImage, nativeTheme, type OpenDialogOptions, protocol, safeStorage, session, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, Notification, screen, ipcMain, nativeImage, nativeTheme, type OpenDialogOptions, powerMonitor, protocol, safeStorage, session, shell, utilityProcess } from 'electron';
 import { CrashGuard } from './crashGuard';
 import { UpdateService } from './updates/updateService';
 import { AutoUpdate } from './updates/autoUpdate';
@@ -155,7 +155,7 @@ function registerAppProtocol(): void {
 async function serveFile(file: string, range: string | null): Promise<Response> {
   const size = (await fs.promises.stat(file)).size;
   const type = MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
-  const headers: Record<string, string> = { 'content-type': type, 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' };
+  const headers: Record<string, string> = { 'content-type': type, 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'content-range', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' };
   const m = range ? /^bytes=(\d*)-(\d*)$/.exec(range.trim()) : null;
   if (m && (m[1] || m[2])) {
     let start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
@@ -1107,6 +1107,8 @@ app.on('window-all-closed', () => {
 });
 
 let shuttingDown = false;
+void app.whenReady().then(() => powerMonitor.on('suspend', () => services?.pcSleeps()));
+
 app.on('before-quit', (e) => {
   if (shuttingDown || !services) return;
   e.preventDefault();

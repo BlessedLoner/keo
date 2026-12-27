@@ -1,3 +1,4 @@
+import { MIC_PROBLEM } from '../voice/micProblem';
 import { describeActivity } from '../agent/activity';
 import { isCreativeChannel } from '../cloud/creativeTrial';
 import { issueKey, StudioError } from '../studio/studioService';
@@ -626,13 +627,19 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       const files = paths ?? (host.pickMedia ? await host.pickMedia() : []);
       return s.studio.importFiles(id, files);
     },
+    'studio:missing': ({ id }) => ({ missing: s.studio.list().some((p) => p.id === id) ? s.studio.missingMedia(id) : [] }),
+    'studio:locate': async ({ id, assetId }) => {
+      const file = (host.pickMedia ? await host.pickMedia() : [])[0];
+      if (!file) return { found: 0 };
+      return { found: (await s.studio.relink(id, assetId, file).catch(studioErr)).found };
+    },
     'studio:exportCancel': ({ id }) => ({ cancelled: s.studio.cancelExport(id) }),
     'studio:exportResumable': ({ id }) => ({ resumable: s.studio.resumable(id) }),
     'studio:exportResume': ({ id }) => {
       // Runs in the background like an export; progress and the result come as studio:progress.
       void s.studio
         .resumeExport(id)
-        .then((r) => s.emit('studio:progress', { projectId: id, stage: 'done', file: r.file }))
+        .then((r) => s.emit('studio:progress', { projectId: id, stage: 'done', file: r.file, ...(r.note ? { note: r.note } : {}) }))
         .catch((e: unknown) => s.emit('studio:progress', { projectId: id, stage: 'failed', error: e instanceof Error ? e.message : 'The export failed.' }));
       return { started: true as const };
     },
@@ -911,7 +918,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       // Runs in the background; progress and the result come as studio:progress.
       void s.studio
         .exportVideo(id, options ?? {})
-        .then((r) => s.emit('studio:progress', { projectId: id, stage: 'done', file: r.file }))
+        .then((r) => s.emit('studio:progress', { projectId: id, stage: 'done', file: r.file, ...(r.note ? { note: r.note } : {}) }))
         .catch((e: unknown) => s.emit('studio:progress', { projectId: id, stage: 'failed', error: e instanceof Error ? e.message : 'The export failed.' }));
       return { started: true as const };
     },
@@ -1328,8 +1335,8 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       await s.liveMode.start(language);
       return s.liveMode.view();
     },
-    'live:stop': () => {
-      s.liveMode.stop();
+    'live:stop': ({ problem }) => {
+      s.liveMode.stop(problem ? MIC_PROBLEM[problem] : undefined);
       return s.liveMode.view();
     },
     'live:get': () => s.liveMode.view(),
@@ -1477,8 +1484,10 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       s.startVoiceMode();
       return { ok: true as const };
     },
-    'voice:modeStop': () => {
-      s.voiceMode.stop('stopped_by_user');
+    'voice:modeStop': ({ problem }) => {
+      // A call that cannot hear says why, then ends.
+      if (problem && s.voiceMode.isActive()) s.callEar.fail(MIC_PROBLEM[problem]);
+      else s.voiceMode.stop('stopped_by_user');
       return { ok: true as const };
     },
     'wake:learnSample': async ({ phrase }) => {

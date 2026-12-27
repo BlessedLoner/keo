@@ -16,6 +16,11 @@ files:
   - build/icon.png
   - package.json
   - '!**/*.map'
+  # electron-builder leaves out every package's "examples" folder; three.js keeps its controls, loaders
+  # and effects there, and Keo copies them into the 3D pages and games it builds.
+  - from: node_modules/three/examples/jsm
+    to: node_modules/three/examples/jsm
+    filter: ['**/*']
 asar: true
 # Porcupine (trained wake word) loads its native .node files and model files from disk.
 asarUnpack:

@@ -34,10 +34,20 @@ export function readReel(file: string): ReelProject {
 /** The files of an edit that are not (completely) in `dir` yet. */
 export const missingFiles = (r: ReelProject, dir: string): string[] => r.files.filter((f) => fs.statSync(path.join(dir, f.name), { throwIfNoEntry: false })?.size !== f.bytes).map((f) => f.name);
 
-type Studio = Pick<StudioService, 'create' | 'importFiles' | 'edit' | 'get'>;
+type Studio = Pick<StudioService, 'create' | 'delete' | 'importFiles' | 'edit' | 'get'>;
 
 export async function openReel(studio: Studio, r: ReelProject, dir: string): Promise<Project> {
   const project = studio.create(r.name || 'Phone edit', FORMAT[r.shape]);
+  try {
+    return await fill(studio, r, dir, project);
+  } catch (e) {
+    // Never half an edit left behind.
+    studio.delete(project.id);
+    throw e;
+  }
+}
+
+async function fill(studio: Studio, r: ReelProject, dir: string, project: Project): Promise<Project> {
   const { width, height } = project;
   const { project: ready, skipped } = await studio.importFiles(project.id, r.files.map((f) => path.join(dir, f.name)));
   const asset = (name: string) => ready.assets.find((a) => path.basename(a.path) === name);
@@ -45,16 +55,34 @@ export async function openReel(studio: Studio, r: ReelProject, dir: string): Pro
 
   // Clips first, on one track: what is set on them next needs their ids.
   const placed = r.clips.filter((c) => asset(c.file) && c.seconds >= 0.04);
+  // What a clip shows of its file, never past the file's end: the phone and the PC measure a file a
+  // hair differently, and thousandths are rounded. The clip keeps its length on the timeline (so no
+  // black frame before the next one); its speed takes up the difference.
+  const shows = placed.map((c) => {
+    const a = asset(c.file)!;
+    const from = c.photo ? 0 : Math.min(r3(c.from), Math.max(0, r3(a.duration - 0.05)));
+    const want = c.seconds * c.speed;
+    const left = c.photo || !(a.duration > 0) ? Infinity : a.duration - from;
+    const source = Math.max(0.04, Math.min(r3(want), Math.floor(left * 1000) / 1000));
+    const speed = c.photo ? 1 : Math.min(c.speed, Math.floor((left / r3(c.seconds)) * 1e5) / 1e5);
+    return { from, source, speed: Math.max(0.1, speed) };
+  });
+  // At normal speed a fast clip is longer than its place: put apart now, set right below.
+  let park = 0;
+  const parked = placed.map((c, i) => {
+    const at = park;
+    park += Math.ceil(Math.max(c.seconds, shows[i]!.source)) + 1;
+    return at;
+  });
   const added = studio.edit(
     project.id,
-    // At normal speed a fast clip is longer than its place: put far apart now, set right below.
-    placed.map((c, i) => ({ op: 'add_media' as const, assetId: asset(c.file)!.id, trackName: 'Phone clips', start: i * 4000, ...(c.photo ? {} : { in: r3(c.from) }), duration: r3(c.seconds * c.speed), fit: c.fill ? ('cover' as const) : ('contain' as const), volume: c.volume })),
+    placed.map((c, i) => ({ op: 'add_media' as const, assetId: asset(c.file)!.id, trackName: 'Phone clips', start: parked[i]!, ...(c.photo ? {} : { in: shows[i]!.from }), duration: shows[i]!.source, fit: c.fill ? ('cover' as const) : ('contain' as const), volume: c.volume })),
   ).project;
   const track = added.tracks.find((t) => t.name === 'Phone clips')!;
   const ids = [...track.clips].sort((a, b) => a.start - b.start).map((c) => c.id);
   const ops: EditOp[] = [];
   placed.forEach((c, i) => {
-    if (c.speed !== 1 && !c.photo) ops.push({ op: 'set', clip: ids[i]!, speed: c.speed });
+    if (shows[i]!.speed !== 1 && !c.photo) ops.push({ op: 'set', clip: ids[i]!, speed: shows[i]!.speed });
     ops.push({ op: 'trim', clip: ids[i]!, duration: r3(c.seconds) });
   });
   placed.forEach((c, i) => ops.push({ op: 'move', clip: ids[i]!, start: r3(c.start) }));

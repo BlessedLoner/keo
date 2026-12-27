@@ -1,5 +1,6 @@
 import { EchoGuard } from '../../shared/echo';
-import type { LiveHandlers, LiveSession } from './liveSpeech';
+import type { LiveSession } from './liveSpeech';
+import type { SteadyHandlers } from './steadySpeech';
 import { turnGraceMs } from './turnEnd';
 
 /**
@@ -9,7 +10,7 @@ import { turnGraceMs } from './turnEnd';
  * and neither does Keo's own voice coming back through the microphone).
  */
 export interface CallEarDeps {
-  speech: { start(o: { language?: string; hints?: string[] } & LiveHandlers): Promise<LiveSession> };
+  speech: { start(o: { language?: string; hints?: string[] } & SteadyHandlers): Promise<LiveSession> };
   /** Names to listen for (the user's name, apps, names just said): read each time the line opens. */
   hints?: () => string[];
   /** What Keo is doing now: talking over it interrupts it. */
@@ -20,6 +21,8 @@ export interface CallEarDeps {
   interrupt(): void;
   /** Their words so far, while they talk (a live caption). */
   hearing(text: string): void;
+  /** The line to Keo Cloud dropped and is being opened again (true), or is back (false). */
+  reconnecting?(on: boolean): void;
   log: { info(e: string, d?: Record<string, unknown>): void; warn(e: string, d?: Record<string, unknown>): void };
   /** Wait after the speech service reports a pause before the sentence counts as finished. */
   graceMs?: number;
@@ -27,12 +30,18 @@ export interface CallEarDeps {
   flushMs?: number;
   /** A silent call ends after this long. */
   idleMs?: number;
+  /** No sound at all from the microphone for this long: it is gone (default 12 s). */
+  micMs?: number;
 }
 
 export type Heard = { text: string | null; reason: string };
 
 /** Sounds that mean "I am listening", not "stop". */
 const FILLER = /^(mm+|hmm+|uh+|um+|ah+|oh|ok(ay)?|yeah|yes|yep|right|sure|alright|uh[- ]?huh|mhm|i see|got it|cool|nice|great)$/i;
+/** Said when a call can no longer hear the user. */
+export const LINE_LOST = 'I lost the connection and could not get it back, so I will end the call. Check the internet, then call me again.';
+export const MIC_LOST = 'I am not getting any sound from your microphone, so I will end the call. Check that it is plugged in and allowed, then call me again.';
+
 /** Said over Keo: stop talking, nothing more. */
 const HUSH = /^(stop|wait|hold on|hang on|pause|shush|quiet|enough|ok(ay)? stop|stop (it|talking)|be quiet|keo stop|keo wait)$/i;
 
@@ -54,11 +63,18 @@ export class CallEar {
   private cutWhile: 'speaking' | 'thinking' | null = null;
   /** The last sentence handed over, and when (more words right after it while Keo thinks belong to it). */
   private lastTurn: { text: string; at: number } | null = null;
+  /** Why nothing can be heard any more (the call ends with it). */
+  private gone: string | null = null;
   /** When the words being heard now began (what Keo said since then may be mixed into them). */
   private from = 0;
   /** Everything Keo says is told to this, as it starts and stops. */
   readonly echo = new EchoGuard();
   private restarting: Promise<boolean> | null = null;
+  /** Which line's words count (a late word from an ended call never reaches the next one). */
+  private lineNo = 0;
+  /** When the microphone last sent anything, and how often in a row it had not. */
+  private soundAt = 0;
+  private micWatch: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly d: CallEarDeps) {}
 
@@ -72,6 +88,7 @@ export class CallEar {
 
   async start(language = 'en'): Promise<void> {
     if (this.session) return;
+    this.gone = null;
     this.language = language;
     this.finals = [];
     this.partial = '';
@@ -79,6 +96,30 @@ export class CallEar {
     this.muted = false;
     this.cutIn = false;
     this.session = await this.open();
+    this.soundAt = Date.now();
+    const limit = this.d.micMs ?? 12_000;
+    let misses = 0;
+    if (this.micWatch) clearInterval(this.micWatch);
+    this.micWatch = setInterval(() => {
+      // Twice in a row: right after the PC wakes from sleep the first look is always late.
+      misses = Date.now() - this.soundAt > limit ? misses + 1 : 0;
+      if (misses >= 2) this.fail(MIC_LOST);
+    }, Math.max(20, limit / 4));
+    (this.micWatch as { unref?: () => void }).unref?.();
+  }
+
+  /** Nothing more can be heard: whoever waits for the user is told why (the call says it and ends). */
+  fail(reason: string): void {
+    this.d.log.warn('call.cannot_hear', { why: reason === MIC_LOST ? 'microphone' : 'line' });
+    if (this.micWatch) clearInterval(this.micWatch);
+    this.micWatch = null;
+    const s = this.session;
+    this.session = null;
+    this.gone = reason;
+    void s?.stop().catch(() => 0);
+    const w = this.waiter;
+    this.waiter = null;
+    w?.({ text: null, reason });
   }
 
   private open(): Promise<LiveSession> {
@@ -88,17 +129,27 @@ export class CallEar {
     } catch {
       hints = [];
     }
+    const no = ++this.lineNo;
+    const mine = () => no === this.lineNo;
     return this.d.speech.start({
       language: this.language,
       ...(hints.length ? { hints } : {}),
-      onPartial: (t) => this.onPartial(t),
-      onFinal: (t) => this.onFinal(t),
+      onPartial: (t) => mine() && this.onPartial(t),
+      onFinal: (t) => mine() && this.onFinal(t),
       // A sentence that sounds finished is answered at once; one that stops on "and…" waits longer.
-      onEnd: () => this.schedule(turnGraceMs([...this.finals, this.partial].join(' '), this.d.graceMs ?? 700)),
+      onEnd: () => mine() && this.schedule(turnGraceMs([...this.finals, this.partial].join(' '), this.d.graceMs ?? 700)),
       onError: (m) => this.d.log.warn('call.ear_error', { message: m.slice(0, 120) }),
+      onReconnecting: (on) => {
+        if (!mine()) return;
+        this.d.log.info('call.line', { reconnecting: on });
+        this.d.reconnecting?.(on);
+        // What was heard before the line dropped still counts: no more of that sentence is coming.
+        if (on && (this.finals.length || this.partial)) this.schedule(this.d.graceMs ?? 700);
+      },
+      onLost: () => mine() && this.fail(LINE_LOST),
       onClosed: () => {
-        // The speech service closed mid-call: open it again at the next listen.
-        if (this.session) this.session = null;
+        if (!mine()) return;
+        this.session = null;
         this.restarting = null;
       },
     });
@@ -107,6 +158,9 @@ export class CallEar {
   async stop(): Promise<void> {
     const s = this.session;
     this.session = null;
+    this.lineNo++;
+    if (this.micWatch) clearInterval(this.micWatch);
+    this.micWatch = null;
     this.clear();
     if (this.idle) clearTimeout(this.idle);
     this.idle = null;
@@ -120,6 +174,7 @@ export class CallEar {
 
   /** 16 kHz, 16-bit mono PCM from the window that holds the microphone. */
   audio(pcm: Uint8Array): void {
+    this.soundAt = Date.now();
     if (this.muted) return;
     this.session?.send(pcm);
   }
@@ -147,6 +202,7 @@ export class CallEar {
   async listen(): Promise<Heard> {
     const next = this.ready.shift();
     if (next) return next;
+    if (this.gone) return { text: null, reason: this.gone };
     if (!this.session) {
       const ok = await (this.restarting ??= this.open().then(
         (s) => ((this.session = s), true),

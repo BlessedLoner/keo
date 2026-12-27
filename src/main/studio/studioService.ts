@@ -965,17 +965,21 @@ export class StudioService {
       const asset: Asset = { id: `as_${crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10)}`, kind: info.kind, path: file, name: path.basename(file).slice(0, 260), duration: Math.round(info.duration * 1000) / 1000, width: info.width, height: info.height, hasAudio: info.hasAudio, ...(info.kind === 'video' && info.rotation !== undefined ? { rotation: info.rotation } : {}) };
       added.push(asset);
     }
-    if (!added.length) return { project: p, added, skipped };
+    // Measuring takes a while: the project as it is NOW gets the files, so nothing edited meanwhile is lost.
+    const now = this.get(id);
+    const there = new Set(now.assets.map((a) => path.resolve(a.path).toLowerCase()));
+    const fresh = added.filter((a) => !there.has(path.resolve(a.path).toLowerCase()));
+    if (!fresh.length) return { project: now, added: fresh, skipped };
     const stack = this.undo.get(id) ?? [];
-    stack.push(p);
+    stack.push(now);
     this.undo.set(id, stack);
     this.label(id, 'Added media');
-    const next = Project.parse({ ...p, assets: [...p.assets, ...added], updatedAt: (this.d.now?.() ?? new Date()).toISOString() });
+    const next = Project.parse({ ...now, assets: [...now.assets, ...fresh], updatedAt: (this.d.now?.() ?? new Date()).toISOString() });
     this.save(next);
-    this.d.log.info('studio.imported', { files: added.length, skipped: skipped.length });
+    this.d.log.info('studio.imported', { files: fresh.length, skipped: skipped.length });
     // Heavy phone videos get a light copy for the preview, in the background.
     this.queuePreviewCopies(id);
-    return { project: next, added, skipped };
+    return { project: next, added: fresh, skipped };
   }
 
   private async probeFile(file: string, kind: AssetKind): Promise<ProbeResult | null> {
@@ -1435,9 +1439,20 @@ export class StudioService {
     file: string,
     o: AiClipPlace,
   ): Promise<{ project: Project; asset: Asset; clip: string }> {
-    const next = this.aiClipQueue.then(() => this.addAiClipFull(id, file, o));
+    const next = this.aiClipQueue.then(() => {
+      // Arrived later: placed meanwhile already (the user asked for it again)? Then not a second time.
+      const have = o.once ? this.placedAlready(id, file) : null;
+      return have ?? this.addAiClipFull(id, file, o);
+    });
     this.aiClipQueue = next.catch(() => undefined);
     return next;
+  }
+  /** The clip of the timeline that shows this file, if there is one. */
+  private placedAlready(id: string, file: string): { project: Project; asset: Asset; clip: string } | null {
+    const p = this.get(id);
+    const asset = p.assets.find((a) => path.resolve(a.path).toLowerCase() === path.resolve(file).toLowerCase());
+    const clip = asset && p.tracks.flatMap((t) => t.clips).find((c) => (c.type === 'media' || c.type === 'audio') && c.assetId === asset.id);
+    return asset && clip ? { project: p, asset, clip: clip.id } : null;
   }
   private async addAiClipFull(id: string, file: string, o: AiClipPlace): Promise<{ project: Project; asset: Asset; clip: string }> {
     if (o.removeFirst && findClip(this.get(id), o.removeFirst)) this.edit(id, [{ op: 'delete', clip: o.removeFirst }]);
@@ -2735,9 +2750,10 @@ export class StudioService {
   // ---------------------------------------------------------------- exporting
 
   /** Renders the project into a new MP4 in Videos\Keo. */
-  async exportVideo(id: string, opts: Partial<ExportOptions> = {}): Promise<{ file: string; durationSec: number; frames: number; bytes: number }> {
+  async exportVideo(id: string, opts: Partial<ExportOptions> = {}): Promise<ExportResult> {
     const p = this.get(id);
     if (projectDuration(p) < 0.1) throw new StudioError('The timeline is empty: add clips, pictures or text first.');
+    this.needMedia(p);
     const o = ExportOptions.parse(opts);
     const exportId = `ex_${crypto.randomBytes(6).toString('hex')}`;
     if (o.name) this.exportNames.set(exportId, o.name);
@@ -2757,6 +2773,74 @@ export class StudioService {
     return await this.tellExport(id, exportId, () => this.runExportJob(id, exportId, size));
   }
 
+  /** Files of a project that are not where they were (moved, renamed, deleted, on a drive that is not in). */
+  missingMedia(id: string): string[] {
+    return this.get(id)
+      .assets.filter((a) => !fs.existsSync(a.path))
+      .map((a) => a.id);
+  }
+
+  /** A video is only made when every file it shows is there: said by name, before the work starts. */
+  private needMedia(p: Project): void {
+    const used = new Set(p.tracks.flatMap((t) => t.clips).flatMap((c) => (c.type === 'media' || c.type === 'audio' ? [c.assetId] : [])));
+    const gone = p.assets.filter((a) => used.has(a.id) && !fs.existsSync(a.path)).map((a) => `“${a.name}”`);
+    if (!gone.length) return;
+    throw new StudioError(`Keo cannot find ${gone.slice(0, 4).join(', ')}${gone.length > 4 ? ` and ${gone.length - 4} more` : ''}: moved, renamed or deleted since. Open Media in Studio and press Find file on it, or put it back where it was. Then export again.`);
+  }
+
+  /**
+   * A moved file found again: the project uses it from where it is now. It must be the same kind and
+   * long enough for the clips made from it. Other missing files lying beside it are found as well.
+   */
+  async relink(id: string, assetId: string, file: string): Promise<{ project: Project; found: number }> {
+    const want = this.get(id).assets.find((a) => a.id === assetId);
+    if (!want) throw new StudioError('That media is not in this project any more.');
+    const info = await this.measure(want, file);
+    if (typeof info === 'string') throw new StudioError(info);
+    const next = new Map<string, { path: string; info: ProbeResult }>([[assetId, { path: path.resolve(file), info }]]);
+    for (const a of this.get(id).assets) {
+      if (a.id === assetId || fs.existsSync(a.path)) continue;
+      const beside = path.join(path.dirname(path.resolve(file)), path.basename(a.path));
+      const r = fs.existsSync(beside) ? await this.measure(a, beside) : 'none';
+      if (typeof r !== 'string') next.set(a.id, { path: beside, info: r });
+    }
+    // The project as it is now (measuring took a moment). Not an undo step: nothing about the edit changed.
+    const now = this.get(id);
+    const project = Project.parse({ ...now, assets: now.assets.map((a) => { const n = next.get(a.id); return n ? { ...a, path: n.path, width: n.info.width, height: n.info.height, ...(n.info.rotation !== undefined ? { rotation: n.info.rotation } : {}) } : a; }), updatedAt: (this.d.now?.() ?? new Date()).toISOString() });
+    for (const key of next.keys()) {
+      this.readers.get(`${id}/${key}`)?.close();
+      this.readers.delete(`${id}/${key}`);
+      // Undo and redo go back to the edit as it was, with the file where it is now.
+      const moved = (list: Project[] | undefined) => list?.map((v) => ({ ...v, assets: v.assets.map((a) => (a.id === key ? { ...a, path: next.get(key)!.path } : a)) }));
+      const [u, r] = [moved(this.undo.get(id)), moved(this.redo.get(id))];
+      if (u) this.undo.set(id, u);
+      if (r) this.redo.set(id, r);
+    }
+    this.save(project);
+    this.d.log.info('studio.relinked', { files: next.size });
+    return { project, found: next.size };
+  }
+
+  /** A file measured as the replacement of a missing one, or why it cannot be. */
+  private async measure(want: Asset, file: string): Promise<ProbeResult | string> {
+    const kind = kindOfFile(file);
+    if (kind !== want.kind) return `“${path.basename(file)}” is not a ${want.kind === 'image' ? 'picture' : want.kind === 'audio' ? 'sound file' : 'video'} like “${want.name}”.`;
+    const info = await this.probeFile(path.resolve(file), kind).catch(() => null);
+    if (!info || info.kind !== want.kind) return `Keo could not read “${path.basename(file)}”.`;
+    if (want.kind !== 'image' && info.duration < want.duration - 0.1) return `“${path.basename(file)}” is ${info.duration.toFixed(1)} s long and “${want.name}” was ${want.duration.toFixed(1)} s, so it is not the same file.`;
+    return info;
+  }
+
+  /** The size each running export is really made at. */
+  private readonly madeAt = new Map<string, { width: number; height: number }>();
+
+  /** What to tell when the PC could not make the size asked for (null: it did). */
+  private smallerNote(exportId: string, size: { width: number; height: number }): string | null {
+    const made = this.madeAt.get(exportId);
+    if (!made || Math.max(made.width, made.height) >= Math.max(size.width, size.height) - 16) return null;
+    return `This PC could not make ${size.width}×${size.height}, so the video was saved at ${made.width}×${made.height}.`;
+  }
+
   /** Says when a user's export starts and how it ends. */
   private async tellExport<T extends { file: string }>(id: string, exportId: string, run: () => Promise<T>): Promise<T> {
     const about = { exportId, projectId: id, name: this.get(id).name };
@@ -2774,12 +2858,14 @@ export class StudioService {
   }
 
   /** Runs an export in the render window; if it stops part way (not by the user), what is made is kept to resume. */
-  private async runExportJob(id: string, exportId: string, size: NonNullable<Extract<RenderJob, { kind: 'export' }>['size']>): Promise<{ file: string; durationSec: number; frames: number; bytes: number }> {
+  private async runExportJob(id: string, exportId: string, size: NonNullable<Extract<RenderJob, { kind: 'export' }>['size']>): Promise<ExportResult> {
     try {
       const r = await this.runJob<{ file: string; durationSec: number; frames: number; bytes: number }>({ kind: 'export', projectId: id, exportId, size }, 6 * 60 * 60 * 1000);
       this.d.log.info('studio.exported', { seconds: r.durationSec, frames: r.frames, resumed: Boolean(size.from) });
       this.rememberExport(id, r.file);
-      return r;
+      const note = this.smallerNote(exportId, size);
+      if (note) this.d.log.warn('studio.export_smaller', { ...this.madeAt.get(exportId), wanted: `${size.width}x${size.height}` });
+      return note ? { ...r, note } : r;
     } catch (e) {
       // The renderer stopped answering or closed: the writer is still open here.
       if (this.exports.has(exportId)) this.abortExport(exportId);
@@ -2788,6 +2874,7 @@ export class StudioService {
       if (kept && !this.cancelled.has(exportId)) throw new StudioError(`${e instanceof Error ? e.message : 'The export stopped.'} What was made so far (${Math.round((kept.done / Math.max(1, kept.total)) * 100)}%) is kept: Resume (or asking for the same export again) carries on from there.`);
       throw e;
     } finally {
+      this.madeAt.delete(exportId);
       this.exportNames.delete(exportId);
       this.exportContainer.delete(exportId);
       this.resumablePlans.delete(exportId);
@@ -2858,10 +2945,11 @@ export class StudioService {
   }
 
   /** Carries on a stopped export from its last key frame (the frames before it are not made again). */
-  async resumeExport(id: string): Promise<{ file: string; durationSec: number; frames: number; bytes: number }> {
+  async resumeExport(id: string): Promise<ExportResult> {
     const r = this.readResume(id);
     const p = this.get(id);
     if (!r || this.running.get(id)) throw new StudioError('There is no stopped export of this video to carry on.');
+    this.needMedia(p);
     if (projectFingerprint(p) !== r.fingerprint) throw new StudioError('The video was changed after the export stopped, so the part made would not match: export it again.');
     const w = fs.existsSync(r.part) ? Mp4Writer.resume(r.part, r.journal) : null;
     if (!w) {
@@ -2966,6 +3054,7 @@ export class StudioService {
 
   /** The render window starts writing the export (its encoder told it the video's avcC). */
   beginExport(exportId: string, projectId: string, video: Omit<WriterVideo, 'codec'> & { codec?: 'h264' | 'h265' | 'vp9' }, audio: WriterAudio | null): void {
+    this.madeAt.set(exportId, { width: video.width, height: video.height });
     const resumed = this.exports.get(exportId);
     if (resumed) {
       // Carrying on a stopped export: the file is open already; only the encoder's stream description may differ.
@@ -3074,6 +3163,8 @@ export { issueKey } from '../../shared/studioReview';
  */
 /** Where an AI clip goes, and what follows once it is placed. */
 export interface AiClipPlace {
+  /** Not when this file is on the timeline already (it arrived later, and was placed meanwhile). */
+  once?: boolean;
   at: number;
   seconds: number;
   about: string;
@@ -3117,10 +3208,23 @@ interface ResumeRecord {
   stoppedAt: string | null;
 }
 
+/** A finished export; note: something about it the user should know. */
+export interface ExportResult {
+  file: string;
+  durationSec: number;
+  frames: number;
+  bytes: number;
+  note?: string;
+}
+
 /** What a project's picture and sound depend on (not its name, save time or chat). */
-function projectFingerprint(p: Project): string {
-  const { updatedAt: _u, panelConversationId: _c, name: _n, ...rest } = p as Project & { panelConversationId?: string };
-  return crypto.createHash('sha1').update(JSON.stringify(rest)).digest('hex');
+export function projectFingerprint(p: Project): string {
+  const { updatedAt: _u, panelConversationId: _c, name: _n, assets, ...rest } = p as Project & { panelConversationId?: string };
+  // Of each file only what is shown: Keo may note its words, beat or a light preview copy meanwhile.
+  // Media nothing on the timeline uses does not count either.
+  const used = new Set(p.tracks.flatMap((t) => t.clips).flatMap((c) => ('assetId' in c && typeof c.assetId === 'string' ? [c.assetId] : [])));
+  const files = assets.filter((a) => used.has(a.id)).map((a) => [a.id, a.path, a.duration, a.width, a.height, a.rotation ?? 0]);
+  return crypto.createHash('sha1').update(JSON.stringify([rest, files])).digest('hex');
 }
 
 /** Video frames kept up to a journal's last key frame (where an export carries on). */

@@ -154,6 +154,7 @@ import { ChatSync } from './sync/chatSync';
 import { KEO_CLOUD } from '../shared/cloud';
 import { LiveSpeech, type LiveSocket } from './voice/liveSpeech';
 import { CallEar } from './voice/callEar';
+import { SteadySpeech } from './voice/steadySpeech';
 import { CHECK_PROMPT, checkTimes, footageToCheck, readCheck, type CaptionCheck } from './studio/burnedCaptions';
 import { BRAIN_SYSTEM, brainPrompt, describeAction, lineReader, type BrainAction, type BrainScene } from './voice/liveBrain';
 import { phoneSteps } from './voice/phoneSteps';
@@ -1651,7 +1652,7 @@ export class Services {
       // "Go live" / "stop live" (typed or spoken, "Hey Keo, go live" too) switch Live mode.
       if (LIVE_ON.test(text)) {
         if (this.voiceMode.isActive()) this.voiceMode.stop('live');
-        void this.liveMode.start();
+        void this.startLive();
         return 'Live is on — tell me what to do and I’ll do it as you speak. Say “stop live” to end it.';
       }
       if (LIVE_OFF.test(text) && this.liveMode.isActive()) {
@@ -1817,7 +1818,8 @@ export class Services {
       },
     });
     this.callEar = new CallEar({
-      speech: this.liveSpeech,
+      speech: this.steadySpeech,
+      reconnecting: (on) => this.voiceMode.setCall({ hearing: on ? 'The connection dropped. Reconnecting…' : '' }),
       busy: () => {
         const st = this.voiceMode.get().state;
         return st === 'speaking' || st === 'thinking' ? st : null;
@@ -2114,9 +2116,12 @@ export class Services {
     WebSocket: globalThis.WebSocket as unknown as new (url: string, protocols: string[]) => LiveSocket,
   });
 
+  /** The same listening, opened again by itself when the line drops (Live and calls). */
+  readonly steadySpeech = new SteadySpeech(this.liveSpeech);
+
   /** Live mode: Keo works while the user talks (fast steps, a queue, talk over Keo to stop it). */
   readonly liveMode = new LiveMode({
-    speech: this.liveSpeech,
+    speech: this.steadySpeech,
     hints: () => this.liveHints(),
     run: (id, input, o) => this.runLiveAction(id, input, o.approved),
     interpret: (text, hints) => this.interpretLive(text, hints),
@@ -4152,7 +4157,7 @@ export class Services {
                 return;
               }
             }
-            await this.studio.addAiClip(ctx.projectId, file, { ...ctx, seconds: job.seconds });
+            await this.studio.addAiClip(ctx.projectId, file, { ...ctx, seconds: job.seconds, once: true });
             this.aiSettle.get(ctx.projectId)?.();
             this.emit('studio:aiShot', { projectId: ctx.projectId, state: 'ready', message: ctx.trackName === 'Character swap' ? 'Your clone is ready: Keo put it over the original.' : ctx.trackName === 'Music' ? 'Your AI music is ready: Keo put it on the Music track.' : ctx.trackName === 'Effects' ? 'Your sound effect is ready: Keo put it on the Effects track.' : 'An AI shot is ready: Keo put it on the timeline.' });
           } catch (e) {
@@ -5057,7 +5062,19 @@ export class Services {
   /** Live mode on or off (Ctrl+Shift+L). */
   toggleLive(): void {
     if (this.liveMode.isActive()) this.liveMode.stop();
-    else void this.liveMode.start();
+    else void this.startLive();
+  }
+
+  /** Live's microphone is in the main window: opened (hidden) first when the user closed it. */
+  private async startLive(): Promise<void> {
+    await this.ui.ensureVoiceWindow?.();
+    await this.liveMode.start(Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2) || 'en');
+  }
+
+  /** The PC is going to sleep: nothing keeps listening, and no key stays held. */
+  pcSleeps(): void {
+    this.liveMode.stop('Live turned off when the PC went to sleep.');
+    if (this.voiceMode.isActive()) this.voiceMode.stop('sleep');
   }
 
   /** Starts or stops voice mode from the UI (companion / title bar). */

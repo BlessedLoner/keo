@@ -1492,7 +1492,7 @@ function LiveButton() {
       className={`btn live-toggle ${v.active ? 'on' : ''}`}
       aria-pressed={v.active}
       aria-label={v.active ? 'Turn Live mode off' : 'Turn Live mode on'}
-      title={v.active ? 'Live is on — talk and Keo works as you speak. Click, press Esc or say “stop live” to end it.' : 'Live: talk and Keo works while you speak (Ctrl+Shift+L)'}
+      title={v.active ? 'Live is on — talk and Keo works as you speak. Click or say “stop live” to end it. Esc or “stop” stops what Keo is doing.' : 'Live: talk and Keo works while you speak (Ctrl+Shift+L)'}
       disabled={busy || v.state === 'starting'}
       onClick={() => {
         setBusy(true);
@@ -1505,7 +1505,7 @@ function LiveButton() {
   );
 }
 
-const LIVE_WORDS: Record<LiveView['state'], string> = { off: 'Off', starting: 'Starting…', listening: 'Listening', working: 'Working', waiting_yes: 'Say yes to do it', paused: 'Paused — say “carry on”' };
+const LIVE_WORDS: Record<LiveView['state'], string> = { off: 'Off', starting: 'Starting…', listening: 'Listening', working: 'Working', waiting_yes: 'Say yes to do it', paused: 'Stopped — tell me what to do next' };
 
 /** While Live is on: what Keo hears, what it is doing, and what waits its turn. */
 function LiveBanner() {

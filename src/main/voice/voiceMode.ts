@@ -1,3 +1,4 @@
+import { answerOf, isGoodbye } from '../../shared/spokenAnswer';
 import type { Message, Task } from '../../shared/domain';
 import type { Logger } from '../logging/logger';
 import type { AuditRepo } from '../repos/audit';
@@ -46,10 +47,6 @@ export interface VoiceModeDeps {
   /** Stops the reply Keo is still working on (the person said something new). */
   cancelTurn?(): void;
 }
-
-const STOP = /^\s*(ok(ay)?[,.\s]+)?(stop|that'?s all|that is all|that'?ll be all|goodbye|bye|good ?night|thanks?,? keo|thank you,? keo|never ?mind|cancel|go to sleep|we'?re done|i'?m done)\b/i;
-const YES = /\b(yes|yeah|yep|yup|sure|ok(ay)?|go ahead|do it|approve|approved|please do|confirm|correct|send it)\b/i;
-const NO = /\b(no|nope|don'?t|do not|cancel|stop|deny|wait|not now)\b/i;
 
 const TRANSIENT = new Set(['error', 'timeout', 'helper_exited', 'busy']);
 
@@ -272,7 +269,7 @@ export class VoiceMode {
       }
       quiet = 0;
       hiccups = 0;
-      if (STOP.test(text)) {
+      if (isGoodbye(text)) {
         this.set({ heard: text });
         await this.say(session, 'Okay.');
         return this.stop('user_stop');
@@ -410,13 +407,14 @@ export class VoiceMode {
       const a = r.text?.trim() ?? '';
       const current = this.d.tasks.get(task.id)?.steps.find((s) => s.id === step.id);
       if (!current || current.state !== 'awaiting_authorization') return current?.state === 'ready' || current?.state === 'running' || current?.state === 'succeeded'; // decided elsewhere meanwhile
-      if (a && NO.test(a) && !/\bno problem\b/i.test(a)) {
+      const answer = answerOf(a);
+      if (answer === 'no') {
         this.d.tasks.denyStep(step.id);
         this.d.audit.record({ kind: 'voice.mode', decision: 'denied_by_voice', capabilityId: step.capabilityId, taskId: task.id });
         await this.say(session, 'Okay, I won’t.');
         return false;
       }
-      if (a && YES.test(a)) {
+      if (answer === 'yes') {
         this.d.tasks.approveStep(step.id, step.inputHash);
         this.d.audit.record({ kind: 'permission.decision', decision: 'approved_by_voice', capabilityId: step.capabilityId, taskId: task.id });
         this.set({ state: 'thinking' });

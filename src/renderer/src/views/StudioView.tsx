@@ -37,7 +37,7 @@ import '../styles/studio.css';
  * with its Studio tools, and both see every change (each one can be undone).
  */
 
-type Progress = { stage: 'sound' | 'video' | 'saving' | 'done' | 'failed'; done?: number; total?: number; file?: string; error?: string };
+type Progress = { stage: 'sound' | 'video' | 'saving' | 'done' | 'failed'; done?: number; total?: number; file?: string; error?: string; note?: string };
 type Step = { label: string; status: 'pending' | 'running' | 'done' | 'skipped' | 'failed'; note?: string };
 
 const fmtTime = (s: number, fps = 30) => {
@@ -436,7 +436,7 @@ export function StudioView() {
       subscribe('studio:progress', (m) => {
         if (m.projectId !== projectRef.current?.id) return;
         if (m.stage === 'checklist') setSteps(m.steps ?? null);
-        else setProgress({ stage: m.stage, done: m.done, total: m.total, file: m.file, error: m.error });
+        else setProgress({ stage: m.stage, done: m.done, total: m.total, file: m.file, error: m.error, note: m.note });
       }),
     [],
   );
@@ -1350,6 +1350,7 @@ function ExportCard({ progress, projectId, onClose, onStop, onPost, onResume }: 
       {progress.stage === 'done' && (
         <>
           <p className="small">Saved{progress.file ? `: ${progress.file.split(/[\\/]/).pop()}` : ''}</p>
+          {progress.note && <p className="small">{progress.note}</p>}
           <button className="btn sm" onClick={() => void invoke('video:openFolder', {})}>
             <Icon name="folder" size={13} /> Open the folder
           </button>

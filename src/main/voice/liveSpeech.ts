@@ -5,6 +5,8 @@
  */
 export interface LiveSocket {
   readonly readyState: number;
+  /** Bytes waiting to leave this PC (they pile up when the internet is gone). */
+  readonly bufferedAmount?: number;
   binaryType?: string;
   send(data: string | ArrayBufferLike | ArrayBufferView): void;
   close(code?: number, reason?: string): void;
@@ -97,12 +99,15 @@ export class LiveSpeech {
         }
       };
     });
-    ws.onclose = () => {
-      if (closedWith === null) {
-        closedWith = 0;
-        onClosed?.(0);
-      }
+    // The line went without a goodbye (the internet dropped, the PC slept): whoever listens is told.
+    const dropped = () => {
+      if (closedWith !== null) return;
+      closedWith = 0;
+      o.onClosed?.(0);
+      onClosed?.(0);
     };
+    ws.onclose = dropped;
+    ws.onerror = dropped;
 
     // The speech service hangs up after about 10 s without sound. When no audio has come for a while
     // (the microphone paused, or the computer was busy), a tenth of a second of silence keeps it open.
@@ -123,6 +128,17 @@ export class LiveSpeech {
       send(pcm: Uint8Array) {
         if (closedWith !== null) return;
         lastAudio = Date.now();
+        // Sound piling up here (over 4 seconds of it) means nothing reaches Keo Cloud any more, even
+        // when Windows still calls the line open.
+        if (ready && (ws.readyState > 1 || (ws.bufferedAmount ?? 0) > 128_000)) {
+          dropped();
+          try {
+            ws.close(1000, 'stalled');
+          } catch {
+            /* gone */
+          }
+          return;
+        }
         if (ready && ws.readyState === 1) ws.send(pcm);
         else pending.push(pcm);
       },

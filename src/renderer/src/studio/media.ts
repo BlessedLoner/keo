@@ -251,7 +251,8 @@ export class PreviewSources implements SourceProvider {
         el.muted = tr.muted || !a.hasAudio || outside;
         const duck = (c.type === 'audio' && c.duck !== null ? duckGain(speech, t, c.duck) : 1) * (c.gate ? gateGain(clipSpeech(p, c), t, c.gate) : 1);
         const level = Math.max(0, volumeAt(c, t - c.start) * fade * duck);
-        if (c.voice || c.voiceFx || c.eq || this.routes.has(el)) {
+        // Louder than 100% needs the sound chain too: a player alone stops at 100% (the export does not).
+        if (c.voice || c.voiceFx || c.eq || level > 1.001 || this.routes.has(el)) {
           el.volume = 1;
           this.route(el, c.voice, c.voiceFx ?? null, c.eq ?? null).gain.value = Math.min(4, level);
           if (playing && this.audioCtx?.state === 'suspended') void this.audioCtx.resume();
@@ -463,6 +464,9 @@ export class ClipDecoder {
     this.lastAsked = time;
     for (let guard = 0; guard < 4000; guard++) {
       if (this.failed) throw this.failed;
+      // Frames before the one before the wanted time are let go as they come: a decoder has only a few,
+      // and a clip that starts far from a key frame would otherwise keep hundreds.
+      while (this.queue.length > 1 && this.queue[1]!.timestamp <= us + 500) this.queue.shift()!.close();
       // A frame later than the wanted time is decoded: the one before it is the right one.
       const later = this.queue.findIndex((f) => f.timestamp > us + 500);
       if (later >= 0 || (this.ended && this.decoder!.decodeQueueSize === 0)) {

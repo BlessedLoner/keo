@@ -332,6 +332,7 @@ describe('Carried on in Keo Studio on the PC', () => {
 
   it('only a PC new enough is offered an edit', () => {
     expect(takesReels({ kind: 'desktop', appVersion: '1.30.0' })).toBe(false);
+    expect(takesReels({ kind: 'desktop', appVersion: '1.31.0-beta.1' })).toBe(true);
     expect(takesReels({ kind: 'desktop', appVersion: '1.31.0' })).toBe(true);
   });
 

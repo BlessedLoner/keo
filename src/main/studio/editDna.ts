@@ -683,15 +683,11 @@ export class EditDnaService {
     if (mode !== 'montage' || !b.audio.music || b.fingerprint.onBeat < 0.4) return { ops, note: null };
     const st = this.d.studio;
     const p = st.get(projectId);
-    const music = p.tracks.flatMap((t) => t.clips).find((c) => c.type === 'media' && p.assets.find((a) => a.id === c.assetId)?.kind === 'audio');
-    if (!music || music.type !== 'media') return { ops, note: 'The reference cuts on its music’s beat: add your music to the timeline first and apply again to cut on its beat.' };
+    const music = st.musicClip(p);
+    if (!music) return { ops, note: 'The reference cuts on its music’s beat: add your music to the timeline first and apply again to cut on its beat.' };
     try {
-      const s = await st.assetSound(projectId, music.assetId);
-      if (!s) return { ops, note: null };
-      const speed = music.speed || 1;
-      const beats = detectBeats(s.samples, s.rate)
-        .beats.map((t) => music.start + (t - music.in) / speed)
-        .filter((t) => t >= music.start && t <= music.start + music.duration);
+      const beats = (await st.analyzeBeats(projectId, music.assetId)).beats.map((t) => music.start + (t - music.in)).filter((t) => t >= music.start && t <= music.start + music.duration);
+      if (beats.length < 2) return { ops, note: 'No clear beat was found in your music, so the cuts are timed as in the reference.' };
       const room = new Map(p.assets.map((a) => [a.id, a.kind === 'image' ? Infinity : a.duration]));
       const snapped = snapCutsToBeats(ops, trackName, beats, room);
       return { ops: snapped.ops, note: snapped.moved ? `${snapped.moved} cut${snapped.moved > 1 ? 's were' : ' was'} moved onto the beat of your music, as the reference cuts on its beat.` : null };

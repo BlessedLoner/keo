@@ -1,9 +1,25 @@
+import type { MicProblem } from '@shared/ipc';
+
+/** Why the microphone did not open, in Keo's terms. */
+export function micProblem(e: unknown): MicProblem {
+  const name = (e as { name?: string } | null)?.name ?? '';
+  return name === 'NotAllowedError' || name === 'SecurityError' ? 'blocked' : name === 'NotFoundError' || name === 'OverconstrainedError' ? 'missing' : 'failed';
+}
+
 /**
  * The microphone as a stream of 100 ms frames (16 kHz, 16-bit mono PCM), with echo cancellation on
  * so Keo does not hear its own voice. Used by Live mode and by real-time calls.
  */
-export async function openPcmMic(onFrame: (pcm: Uint8Array<ArrayBuffer>) => void, onLevel?: (level: number) => void): Promise<() => void> {
+export async function openPcmMic(onFrame: (pcm: Uint8Array<ArrayBuffer>) => void, onLevel?: (level: number) => void, onGone?: () => void): Promise<() => void> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, video: false });
+  // Unplugged, switched off or taken away by Windows: whoever listens is told, once.
+  let closed = false;
+  for (const t of stream.getTracks())
+    t.addEventListener('ended', () => {
+      if (closed) return;
+      closed = true;
+      onGone?.();
+    });
   const ctx = new AudioContext({ sampleRate: 16000 });
   const src = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(1024, 1, 1);
@@ -40,6 +56,7 @@ export async function openPcmMic(onFrame: (pcm: Uint8Array<ArrayBuffer>) => void
   mute.gain.value = 0;
   node.connect(mute).connect(ctx.destination);
   return () => {
+    closed = true;
     node.onaudioprocess = null;
     node.disconnect();
     void ctx.close().catch(() => undefined);

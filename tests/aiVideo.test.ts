@@ -216,7 +216,7 @@ describe('fal.ai failures are explained and written down; network drops are retr
 
   it('when the network stays down, says so (nothing paid) and logs why', async () => {
     const warned: Array<[string, Record<string, unknown> | undefined]> = [];
-    const fal = new FalVideo({ key: () => 'k-123456789', dir: tempDir('keo-ai-'), fetch: async () => { throw new TypeError('fetch failed'); }, log: { ...log, warn: (e, d) => warned.push([e, d]) }, sleep: async () => undefined });
+    const fal = new FalVideo({ key: () => 'k-123456789', dir: tempDir('keo-ai-'), fetch: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }); }, log: { ...log, warn: (e, d) => warned.push([e, d]) }, sleep: async () => undefined });
     await expect(fal.generate(req, new AbortController().signal)).rejects.toThrow(/could not reach fal.ai.*nothing was paid/);
     expect(warned[0]?.[0]).toBe('studio.ai_shot_not_sent');
   });

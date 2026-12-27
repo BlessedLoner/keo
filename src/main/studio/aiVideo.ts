@@ -630,6 +630,18 @@ export class FalVideo {
     if (fs.existsSync(file)) return { file, cached: true, seconds };
     const route = await this.route();
     if (!route) throw new AiVideoError(NO_ROUTE);
+    // Waited for here: the background check leaves it alone, so it is never placed twice.
+    this.waitedFor.add(hash);
+    try {
+      return await this.runWaited(spec, signal, o, file, route);
+    } finally {
+      this.waitedFor.delete(hash);
+    }
+  }
+  private readonly waitedFor = new Set<string>();
+
+  private async runWaited(spec: Parameters<FalVideo['run']>[0], signal: AbortSignal, o: RunOptions, file: string, route: Route): Promise<{ file: string; cached: boolean; seconds: number }> {
+    const { hash, seconds } = spec;
     let job = this.pending().find((p) => p.hash === hash);
     if (job) this.d.log.info('studio.ai_shot_resumed', { model: spec.model });
     else {
@@ -652,7 +664,7 @@ export class FalVideo {
           }
         }
         // Through Keo Cloud the gateway prices the request, takes the credits and runs it with Keo's key.
-        submitted = await this.retried(signal, () =>
+        submitted = await this.sentOnce(signal, () =>
           route.kind === 'own'
             ? this.call(`https://queue.fal.run/${spec.endpoint}`, 'POST', signal, spec.input(urls))
             : this.call(`${route.base}/studio/run`, 'POST', signal, { endpoint: spec.endpoint, input: spec.input(urls), ...(spec.meter ?? {}), ...(spec.cloud ?? {}) }),
@@ -698,6 +710,47 @@ export class FalVideo {
    * if fal.ai is still making it, AiVideoError if it failed (then it is forgotten).
    */
   async finish(job: PendingShot, signal: AbortSignal, o: { waitMs: number; progress?: (stage: 'queued' | 'making' | 'saving', queuePosition?: number) => void }): Promise<string> {
+    const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
+    const started = Date.now();
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.finishOnce(job, signal, { ...o, waitMs: Math.max(0, o.waitMs - (Date.now() - started)) });
+      } catch (e) {
+        if (!(e instanceof AiVideoTemporary) || signal.aborted) throw e;
+        // The service is busy or broken for a moment: the clip is paid for, so it is not given up.
+        const since = this.trouble(job);
+        this.d.log.warn('studio.ai_shot_wait', { model: job.model, reason: e.message.slice(0, 200) });
+        if (Date.now() - since > GIVE_UP_MS) {
+          this.forget(job.hash);
+          this.d.log.warn('studio.ai_shot_failed', { model: job.model, seconds: job.seconds, reason: e.message.slice(0, 300) });
+          throw new AiVideoError(e.message);
+        }
+        if (tries >= 4 || Date.now() - started >= o.waitMs) throw new AiVideoPending(job);
+        await sleep(5000 * tries);
+      }
+    }
+  }
+
+  /** Since when this request has had trouble (written down, so it holds across restarts). */
+  private trouble(job: PendingShot): number {
+    const list = this.pending();
+    const kept = list.find((p) => p.hash === job.hash);
+    if (kept?.troubleAt) return Date.parse(kept.troubleAt);
+    if (kept) {
+      kept.troubleAt = new Date().toISOString();
+      this.savePending(list);
+    }
+    return Date.now();
+  }
+  private noTrouble(job: PendingShot): void {
+    const list = this.pending();
+    const kept = list.find((p) => p.hash === job.hash);
+    if (!kept?.troubleAt) return;
+    delete kept.troubleAt;
+    this.savePending(list);
+  }
+
+  private async finishOnce(job: PendingShot, signal: AbortSignal, o: { waitMs: number; progress?: (stage: 'queued' | 'making' | 'saving', queuePosition?: number) => void }): Promise<string> {
     const file = path.join(this.d.dir, `ai-shot-${job.hash}.${job.ext ?? 'mp4'}`);
     const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
     const started = Date.now();
@@ -709,6 +762,7 @@ export class FalVideo {
           if (st.error) throw new AiVideoError(`fal.ai could not make the clip: ${String(st.error).slice(0, 200)}`);
           break;
         }
+        this.noTrouble(job);
         o.progress?.(st.status === 'IN_QUEUE' ? 'queued' : 'making', typeof st.queue_position === 'number' ? st.queue_position : undefined);
         if (Date.now() - started >= o.waitMs) throw new AiVideoPending(job);
         await sleep(4000);
@@ -725,10 +779,11 @@ export class FalVideo {
         (result.image as { url?: unknown } | undefined)?.url;
       if (typeof url !== 'string' || !/^https:\/\//.test(url)) throw new AiVideoError('fal.ai finished but sent nothing to download.');
       o.progress?.('saving');
+      // The clip is made and paid for: a failed download is tried again, now and later.
       const video = await this.d.fetch(url, { signal });
-      if (!video.ok) throw new AiVideoError(`The finished clip could not be downloaded (${video.status}).`);
+      if (!video.ok) throw new AiVideoTemporary(`The finished clip could not be downloaded (${video.status}).`);
       const bytes = Buffer.from(await video.arrayBuffer());
-      if (bytes.length < 1000) throw new AiVideoError('fal.ai sent an empty file.');
+      if (bytes.length < 1000) throw new AiVideoTemporary('fal.ai sent an empty file.');
       fs.mkdirSync(this.d.dir, { recursive: true });
       fs.writeFileSync(`${file}.tmp`, bytes);
       fs.renameSync(`${file}.tmp`, file);
@@ -761,6 +816,7 @@ export class FalVideo {
     this.checking = true;
     try {
       for (const job of this.pending()) {
+        if (this.waitedFor.has(job.hash)) continue;
         try {
           onReady(job, await this.finish(job, new AbortController().signal, { waitMs: 0 }));
         } catch (e) {
@@ -783,6 +839,25 @@ export class FalVideo {
         return await f();
       } catch (e) {
         if (e instanceof AiVideoError || signal.aborted || attempt >= 3) throw e;
+        this.d.log.info('studio.ai_shot_retry', { attempt, reason: String((e as Error)?.message ?? e).slice(0, 120) });
+        await sleep(3000 * attempt);
+      }
+    }
+  }
+
+  /**
+   * A request that costs money, sent again only when it surely never left (no internet, no address): once
+   * it may have arrived, sending it a second time could pay twice.
+   */
+  private async sentOnce<T>(signal: AbortSignal, f: () => Promise<T>): Promise<T> {
+    const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await f();
+      } catch (e) {
+        if (e instanceof AiVideoError || signal.aborted) throw e;
+        if (!neverSent(e)) throw new AiVideoError('The connection dropped while the shot was being sent, so it may have started. Look at your Studio credits before you ask for it again.');
+        if (attempt >= 3) throw e;
         this.d.log.info('studio.ai_shot_retry', { attempt, reason: String((e as Error)?.message ?? e).slice(0, 120) });
         await sleep(3000 * attempt);
       }
@@ -820,7 +895,13 @@ export class FalVideo {
     const auth = await this.authFor(url);
     const res = await this.d.fetch(url, { method, headers: { Authorization: auth.header, 'Content-Type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal });
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) throw new AiVideoError(auth.keo ? falReason(json) || `Keo Cloud answered with an error (${res.status}).` : falError(res.status, json));
+    if (!res.ok) {
+      const why = auth.keo ? falReason(json) || `Keo Cloud answered with an error (${res.status}).` : falError(res.status, json);
+      // Asking how a paid request is doing: a busy or broken moment (or a sign-in that just ran out) says
+      // nothing about the clip.
+      if (method === 'GET' && (res.status >= 500 || [401, 408, 425, 429].includes(res.status))) throw new AiVideoTemporary(why);
+      throw new AiVideoError(why);
+    }
     return json;
   }
 
@@ -851,6 +932,18 @@ export type Route = { kind: 'own'; key: string } | { kind: 'keo'; base: string; 
 const NO_ROUTE = 'Keo Studio’s AI needs your Keo account: sign in (Settings → Providers → Keo account). Or add your own fal.ai key under Settings → Advanced.';
 
 /** No way to reach the request right now (signed out, key removed): it is kept and tried again later. */
+/** The service could not answer just now; what was asked for (and paid) is still there. */
+class AiVideoTemporary extends Error {}
+
+/** A request that has had nothing but trouble for this long is given up. */
+const GIVE_UP_MS = 45 * 60_000;
+
+/** A network failure from before anything was sent (no internet, no such address, nobody answering). */
+function neverSent(e: unknown): boolean {
+  const code = String((e as { cause?: { code?: unknown } } | null)?.cause?.code ?? (e as { code?: unknown } | null)?.code ?? '');
+  return /^(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ENETDOWN|UND_ERR_CONNECT_TIMEOUT)$/.test(code);
+}
+
 class NoRoute extends Error {
   constructor() {
     super(NO_ROUTE);
@@ -923,6 +1016,8 @@ export interface PendingShot {
   resultUrl: string;
   cancelUrl: string | null;
   submittedAt: string;
+  /** Since when the service answers with a problem of its own (busy, broken): given up only after a good while. */
+  troubleAt?: string;
   /** Where the clip goes when it is ready. */
   context?: { projectId: string; at: number; about: string; in?: number; duration?: number; trackName?: string; muted?: boolean; volume?: number; duck?: number | null; recipe?: AiRecipe; replace?: string; finish?: boolean; frameAsset?: string; filmed?: 'test' | 'final'; removeFirst?: string; retry?: boolean; fromDraft?: boolean };
 }

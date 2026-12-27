@@ -2434,7 +2434,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
         startOver: z.boolean().default(false).describe('true: throw away a stopped export of this video and make it from the beginning (only when the user asks)'),
       })
       .strict(),
-    output: z.object({ file: z.string(), durationSec: z.number(), frames: z.number(), bytes: z.number(), carriedOn: z.boolean().optional() }),
+    output: z.object({ file: z.string(), durationSec: z.number(), frames: z.number(), bytes: z.number(), carriedOn: z.boolean().optional(), note: z.string().optional() }),
     risk: 'low',
     approval: 'always',
     permissions: [],

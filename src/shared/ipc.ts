@@ -81,6 +81,10 @@ import { LINK_IDS } from './release';
  * refuses channels that are not listed here.
  */
 const id = z.string().regex(/^[A-Za-z0-9_-]{6,64}$/, 'invalid id');
+/** Why the microphone cannot be used: refused, none there, gone while in use, or anything else. */
+export const MicProblem = z.enum(['blocked', 'missing', 'lost', 'failed']);
+export type MicProblem = z.infer<typeof MicProblem>;
+
 const empty = z.object({}).strict();
 const studioProjectId = z.string().regex(/^pr_[A-Za-z0-9]{4,24}$/);
 const studioAssetId = z.string().regex(/^as_[A-Za-z0-9]{4,24}$/);
@@ -266,6 +270,8 @@ export const invokeSchemas = {
   /** No paths: Keo opens a file picker. */
   'studio:import': z.object({ id: studioProjectId, paths: z.array(z.string().trim().min(3).max(1000)).max(200).optional() }).strict(),
   'studio:export': z.object({ id: studioProjectId, options: ExportOptions.partial().optional() }).strict(),
+  'studio:missing': z.object({ id: studioProjectId }).strict(),
+  'studio:locate': z.object({ id: studioProjectId, assetId: z.string().min(1).max(60) }).strict(),
   'studio:exportCancel': z.object({ id: studioProjectId }).strict(),
   'studio:exportResumable': z.object({ id: studioProjectId }).strict(),
   'studio:exportResume': z.object({ id: studioProjectId }).strict(),
@@ -514,7 +520,8 @@ export const invokeSchemas = {
   'voice:sample': z.object({ voice: z.enum(KEO_VOICE_IDS) }).strict(),
   /** Live mode: Keo works while the user talks. */
   'live:start': z.object({ language: z.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/).default('en') }).strict(),
-  'live:stop': empty,
+  // problem: the window could not open or keep the microphone (said to the user).
+  'live:stop': z.object({ problem: MicProblem.optional() }).strict(),
   'live:get': empty,
   'details:get': empty,
   /** The whole of My details (the Settings page sends it all). */
@@ -616,7 +623,7 @@ export const invokeSchemas = {
   'wake:learnSample': z.object({ phrase: z.string().trim().min(2).max(40) }).strict(),
   'voice:done': z.object({ id: z.string().regex(/^[vs][a-z0-9]{4,40}$/), text: z.string().max(4000).nullable(), reason: z.string().max(200) }).strict(),
   'voice:modeStart': empty,
-  'voice:modeStop': empty,
+  'voice:modeStop': z.object({ problem: MicProblem.optional() }).strict(),
   'wake:forgetLearned': empty,
   'wake:listenNow': empty,
   'wake:cancelListen': empty,
@@ -840,6 +847,9 @@ export interface InvokeOutputs {
   'studio:assetIssue': { ok: true };
   'studio:facelessPlan': { voice: string | null; pictures: string | null; aiPictures: number; narrations: number; reason: string | null; characterPictures: number; characterCostUsd: number };
   'studio:import': { project: StudioProject; added: StudioAsset[]; skipped: string[] };
+  /** Media whose file is not where it was. */
+  'studio:missing': { missing: string[] };
+  'studio:locate': { found: number };
   'studio:export': { started: true };
   'studio:exportCancel': { cancelled: boolean };
   'studio:exportResumable': { resumable: { done: number; total: number; name: string; changed: boolean } | null };

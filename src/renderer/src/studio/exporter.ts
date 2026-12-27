@@ -3,8 +3,9 @@ import { prepareLuts } from './grade';
 import { prepareScenes } from './scene3d';
 import type { MotionClip } from '@shared/studio';
 import { CODEC_NAMES, encoderConfig, EXPORT_ORDER } from './codecs';
-import { bridged, clipEnd, findClip, clipSpeech, curveArea, curveAt, duckGain, gateGain, isAV, type Span, type SpeedPoint, projectDuration, QUALITY_BPP, CODEC_BITS, type ExportVideoCodec, timelineSpeech, volumeAt, type ExportQuality, type Key, type MediaClip, type Project, type VoiceFx, type Eq } from '@shared/studio';
+import { bridged, clipEnd, findClip, clipSpeech, curveArea, duckGain, gateGain, isAV, type Span, type SpeedPoint, projectDuration, QUALITY_BPP, CODEC_BITS, type ExportVideoCodec, timelineSpeech, volumeAt, type ExportQuality, type Key, type MediaClip, type Project, type VoiceFx, type Eq } from '@shared/studio';
 import { denoise } from '@shared/denoise';
+import { stretch } from '@shared/stretch';
 import { decodeSound } from './soundFile';
 import { boxTracker, frameShift, type Gray } from '@shared/studioTrack';
 import { buildPalette, GIF_END, gifFrame, gifHead, join, paletteMapper, wavStereo } from '@shared/gif';
@@ -56,7 +57,11 @@ export async function mixAudio(p: Project, o: { loudness?: boolean } = {}): Prom
   const ctx = new OfflineAudioContext(2, Math.ceil(dur * SAMPLE_RATE), SAMPLE_RATE);
   const speech = bridged(timelineSpeech(p));
   const decoded = new Map<string, AudioBuffer | null>();
-  for (const part of parts) {
+  // File by file: each one's sound leaves memory after its last clip (an hour is over a gigabyte).
+  parts.sort((a, b) => (a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : 0));
+  for (const [n, part] of parts.entries()) {
+    const before = parts[n - 1]?.assetId;
+    if (before && before !== part.assetId) for (const key of [before, `${before}:reversed`]) decoded.delete(key);
     if (!decoded.has(part.assetId)) {
       decoded.set(part.assetId, await decodeSound(ctx, p.id, part.assetId));
     }
@@ -77,16 +82,25 @@ export async function mixAudio(p: Project, o: { loudness?: boolean } = {}): Prom
       }
       buf = decoded.get(key)!;
     }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = part.speed;
-    if (part.curve) {
-      // A speed curve: the sound speeds up and slows down with the picture (20 steps a second).
-      const n = Math.max(2, Math.ceil(part.duration * 20) + 1);
-      const rates = new Float32Array(n);
-      for (let i = 0; i < n; i++) rates[i] = curveAt(part.curve, i / (n - 1));
-      src.playbackRate.setValueCurveAtTime(rates, part.start, part.duration);
+    // Only the stretch this clip plays (a short clip of a long video does not keep all of it in memory).
+    const span = part.curve ? part.duration * curveArea(part.curve, 0, 1) : part.duration * part.speed;
+    const first = part.reversed ? Math.max(0, buf.duration - part.in - span) : part.in;
+    const rate = buf.sampleRate;
+    const lo = Math.min(buf.length - 1, Math.max(0, Math.floor(first * rate)));
+    const hi = Math.min(buf.length, Math.max(lo + 1, Math.ceil((first + span) * rate) + Math.ceil(rate * 0.05)));
+    let channels = Array.from({ length: buf.numberOfChannels }, (_, ch) => buf.getChannelData(ch).subarray(lo, hi));
+    // (A hair off normal speed on a short clip is not heard and stays in time as it is.)
+    const stretched = !!part.curve || Math.abs(part.speed - 1) * part.duration > 0.02;
+    if (stretched) {
+      // Faster or slower with the picture, at the same pitch, as the preview plays it.
+      const curve = part.curve;
+      const lead = first - lo / rate;
+      channels = stretch(channels, { rate, seconds: part.duration, at: (t) => lead + (curve ? part.duration * curveArea(curve, 0, Math.min(1, t / part.duration)) : t * part.speed) });
     }
+    const piece = ctx.createBuffer(channels.length, channels[0]!.length, rate);
+    channels.forEach((data, ch) => piece.copyToChannel(new Float32Array(data), ch));
+    const src = ctx.createBufferSource();
+    src.buffer = piece;
     const gain = ctx.createGain();
     const end = part.start + part.duration;
     if (part.volumeKeys) {
@@ -132,9 +146,9 @@ export async function mixAudio(p: Project, o: { loudness?: boolean } = {}): Prom
       out = out.connect(g);
     }
     out.connect(gain).connect(ctx.destination);
-    const span = part.curve ? part.duration * curveArea(part.curve, 0, 1) : part.duration * part.speed;
-    src.start(part.start, part.reversed ? Math.max(0, buf.duration - part.in - span) : part.in, span);
+    src.start(part.start, stretched ? 0 : first - lo / rate, part.duration);
   }
+  decoded.clear();
   const mixed = await ctx.startRendering();
   if (o.loudness && p.loudness === 'social') normalize(mixed, -14);
   return mixed;
@@ -302,13 +316,22 @@ export async function runExport(
   try {
     picked = await videoEncoderConfig(W, H, fps, bpp, family);
   } catch (e) {
-    // A PC that cannot encode this size (an older laptop at full HD) still gets its video: at 720p.
-    const scale = 1280 / Math.max(W, H);
-    if (family !== 'h264' || scale >= 1) throw e;
-    W = even(W * scale);
-    H = even(H * scale);
-    console.info(`export: ${(e as Error).message} Trying ${W}x${H}.`);
-    picked = await videoEncoderConfig(W, H, fps, bpp, family);
+    // A PC that cannot encode this size still gets its video, a size down: full HD for 4K, else 720p
+    // (Keo's main process sees the size and tells the user).
+    if (family !== 'h264' || Math.max(W, H) <= 1280) throw e;
+    let last = e as Error;
+    let found: typeof picked | null = null;
+    const [w, h] = [W, H];
+    for (const long of [1920, 1280]) {
+      const scale = long / Math.max(w, h);
+      if (scale >= 1 || found) continue;
+      W = even(w * scale);
+      H = even(h * scale);
+      console.info(`export: ${last.message} Trying ${W}x${H}.`);
+      found = await videoEncoderConfig(W, H, fps, bpp, family).catch((x: unknown) => ((last = x as Error), null));
+    }
+    if (!found) throw last;
+    picked = found;
   }
   const { config, cpu } = picked;
   if (cpu) console.info('export: drawing frames in memory (the graphics-card path does not answer on this PC)');

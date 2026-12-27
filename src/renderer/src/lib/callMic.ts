@@ -5,7 +5,7 @@
  */
 import { invoke } from './api';
 import { levelBus } from './levelBus';
-import { openPcmMic } from './pcmMic';
+import { micProblem, openPcmMic } from './pcmMic';
 import { voice } from './voice';
 
 let close: (() => void) | null = null;
@@ -14,7 +14,7 @@ let wanted = false;
 /** Whether a real-time call's microphone is open in this window. */
 export const callMicOpen = (): boolean => close !== null;
 
-export async function callMic(on: boolean): Promise<void> {
+export async function callMic(on: boolean, again = false): Promise<void> {
   wanted = on;
   if (!on) {
     close?.();
@@ -30,11 +30,17 @@ export async function callMic(on: boolean): Promise<void> {
       (level) => {
         if (!voice.get().speaking) levelBus.set(level, 'mic');
       },
+      () => {
+        // The microphone went away mid-call: the one Windows uses now is tried before giving up.
+        close?.();
+        close = null;
+        if (wanted) void callMic(true, true);
+      },
     );
     if (!wanted) return c();
     close = c;
-  } catch {
+  } catch (e) {
     // No microphone: the call cannot hear the user, so it ends with a clear reason on screen.
-    void invoke('voice:modeStop', {}).catch(() => undefined);
+    void invoke('voice:modeStop', { problem: again ? 'lost' : micProblem(e) }).catch(() => undefined);
   }
 }

@@ -6,7 +6,7 @@
  */
 import type { LiveView } from '@shared/ipc';
 import { invoke, subscribe } from './api';
-import { openPcmMic } from './pcmMic';
+import { micProblem, openPcmMic } from './pcmMic';
 import { voice } from './voice';
 
 type Listener = (v: LiveView) => void;
@@ -16,6 +16,8 @@ class LiveMic {
   private listeners = new Set<Listener>();
   private closeStream: (() => void) | null = null;
   private opening = false;
+  /** Replies being said now (one may start before the one before it has ended). */
+  private talking = 0;
   private started = false;
 
   /** Starts following Live mode (once, from the main window). */
@@ -48,16 +50,20 @@ class LiveMic {
     if (!v.active && this.closeStream) this.closeMic();
   }
 
-  private async openMic(): Promise<void> {
+  private async openMic(again = false): Promise<void> {
     if (this.closeStream) return;
     this.opening = true;
     try {
-      const close = await openPcmMic((pcm) => void invoke('live:audio', { pcm }).catch(() => undefined));
+      const close = await openPcmMic((pcm) => void invoke('live:audio', { pcm }).catch(() => undefined), undefined, () => {
+        // The microphone went away: the one Windows uses now is tried before giving up.
+        this.closeMic();
+        if (this.view.active) void this.openMic(true);
+      });
       // Live was turned off while the microphone was opening.
       if (!this.view.active) close();
       else this.closeStream = close;
-    } catch {
-      void invoke('live:stop', {}).catch(() => undefined);
+    } catch (e) {
+      void invoke('live:stop', { problem: again ? 'lost' : micProblem(e) }).catch(() => undefined);
     } finally {
       this.opening = false;
     }
@@ -71,11 +77,12 @@ class LiveMic {
   private async say(text: string): Promise<void> {
     const s = await invoke('settings:get', {}).catch(() => null);
     const engine = s?.voice.ttsEngine ?? 'system';
+    this.talking++;
     void invoke('live:speaking', { on: true }).catch(() => undefined);
     try {
       await voice.speak(text, engine, s?.voice.systemVoice ?? '');
     } finally {
-      void invoke('live:speaking', { on: false }).catch(() => undefined);
+      if (--this.talking === 0) void invoke('live:speaking', { on: false }).catch(() => undefined);
     }
   }
 }

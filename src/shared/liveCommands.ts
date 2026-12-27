@@ -12,7 +12,7 @@ export type LiveCommand =
   | { kind: 'scroll'; direction: 'up' | 'down'; amount: number }
   /** Search inside the app in front ("search for GTA" in the Store, Edge, YouTube…). */
   | { kind: 'search'; query: string }
-  | { kind: 'control'; what: 'stop_live' | 'pause' | 'resume' | 'yes' | 'no' | 'undo_last' };
+  | { kind: 'control'; what: 'stop_live' | 'stop' | 'pause' | 'resume' | 'yes' | 'no' | 'undo_last' };
 
 /** Words that are a key or a shortcut rather than something on the screen ("press enter", "save"). */
 const KEYS: Array<[RegExp, string, string]> = [
@@ -48,6 +48,11 @@ const clean = (s: string) =>
     .replace(/^(type|write|open|click|double[- ]click|right[- ]click|press|scroll|add|put|enter)[.,]\s+/i, '$1 ')
     .trim();
 
+const STOPS = /^(stop|stop stop( stop)?|no stop|stop (it|that|now|there|everything|moving|driving|accelerating|braking|steering|turning|running|walking|shooting|firing|jumping|scrolling|typing|writing|clicking|what you'?re doing|(the |this |my )?(car|truck|bike|bus|van|vehicle|plane|horse|player|character))( now)?|freeze|enough|that'?s enough)$/;
+
+/** "Start the race", "run faster", "run to the door": said to a game or a page, not the name of an app. */
+const NOT_AN_APP = /^(it|again|over|now|this|that|a|an|my|your|faster|slower|fast|quickly|forward|forwards|back|backwards|left|right|away|ahead|straight|to|towards?|from|for|with|in|into|on|at|through|around|up|down|(new )?(game|race|match|round|level|mission|lap|engine|car|recording|timer|stopwatch|driving|playing|running|walking|moving|shooting|typing|writing))( |$)/;
+
 /** One spoken sentence as a step, or null when it needs Keo's full agent. */
 export function parseLive(spoken: string): LiveCommand | null {
   let s = clean(spoken);
@@ -56,7 +61,9 @@ export function parseLive(spoken: string): LiveCommand | null {
   if (!t) return null;
 
   if (/^(stop|end|exit|leave|turn off|close) (the )?live( mode)?$|^(stop|that'?s all|we'?re done) listening$/.test(t)) return { kind: 'control', what: 'stop_live' };
-  if (/^(wait|hold on|pause|stop|hang on|one (second|moment))$/.test(t)) return { kind: 'control', what: 'pause' };
+  // "Stop" ends what Keo is doing; "wait" only holds it, for "carry on".
+  if (STOPS.test(t)) return { kind: 'control', what: 'stop' };
+  if (/^(wait|hold on|pause|hang on|(just )?(wait )?(a|one) (second|moment|minute)|wait wait)$/.test(t)) return { kind: 'control', what: 'pause' };
   if (/^(continue|carry on|go on|keep going|resume)$/.test(t)) return { kind: 'control', what: 'resume' };
   if (/^(yes|yeah|yep|yes please|do it|go ahead|confirm|send it|yes,? (send|post|delete|submit|pay)( it)?)$/.test(t)) return { kind: 'control', what: 'yes' };
   if (/^(no|nope|don'?t|cancel( that)?|never ?mind)$/.test(t)) return { kind: 'control', what: 'no' };
@@ -74,7 +81,8 @@ export function parseLive(spoken: string): LiveCommand | null {
   if (search && !/^(the |this |a )?(file|folder|files)\b/i.test(search[3]!) && search[3]!.split(/\s+/).length <= 8 && !/\b(and|then)\b/i.test(search[3]!)) return { kind: 'search', query: search[3]!.replace(/^["“']|["”']$/g, '').trim() };
 
   const open = /^(open|launch|start|run)( up)? (the )?(.+?)( app)?$/.exec(t);
-  if (open && !/\b(the|a) (file|folder|link|tab)\b/.test(open[4]!) && open[4]!.split(' ').length <= 4) return { kind: 'open', app: s.slice(s.toLowerCase().indexOf(open[4]!), s.toLowerCase().indexOf(open[4]!) + open[4]!.length) };
+  const loose = open && /^(start|run)$/.test(open[1]!) && (!!open[3] || NOT_AN_APP.test(open[4]!));
+  if (open && !loose && !/\b(the|a) (file|folder|link|tab)\b/.test(open[4]!) && open[4]!.split(' ').length <= 4) return { kind: 'open', app: s.slice(s.toLowerCase().indexOf(open[4]!), s.toLowerCase().indexOf(open[4]!) + open[4]!.length) };
 
   // "type hello world in the box under the green section", "write my name in the second paragraph"
   const typeIn = /^(type|write|enter|put|add|append)( in)? (.+?) (in|into|inside|on|to) (the )?(.+)$/i.exec(s);

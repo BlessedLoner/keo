@@ -555,8 +555,8 @@ export async function handleStudio(
     }
     if (!m[2] && req.method === 'GET') {
       const r = await fal(job.response_url);
-      // fal.ai failed it (not "still working"): the credits come back.
-      if (!r.ok && r.status !== 202) await refund();
+      // fal.ai failed it (not "still working", not "busy, ask again"): the credits come back.
+      if (!r.ok && ![202, 401, 408, 425, 429].includes(r.status)) await refund();
       else if (r.ok && job.status === 'running') deps.waitUntil(db.rest(`studio_jobs?request_id=eq.${encodeURIComponent(job.request_id)}`, { method: 'PATCH', headers: { prefer: 'return=minimal' }, body: JSON.stringify({ status: 'done' }) }).catch(() => undefined));
       return pass(r);
     }
