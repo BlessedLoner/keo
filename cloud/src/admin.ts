@@ -294,7 +294,7 @@ export async function handleAdmin(req: Request, route: string, env: Env, deps: A
         const until = b.until === null || b.until === '' || b.until === undefined ? null : new Date(String(b.until));
         if (until && (Number.isNaN(until.getTime()) || until.getTime() < now)) return fail(400, 'The end date must be in the future.', 'bad_request', 'invalid_request_error');
         if (plan !== 'free' && !until) return fail(400, 'A paid plan needs an end date (when it stops).', 'bad_request', 'invalid_request_error');
-        await rest(`profiles?id=eq.${id}`, { method: 'PATCH', headers: { prefer: 'return=minimal' }, body: JSON.stringify({ plan, plan_until: until ? until.toISOString() : null, period_start: plan === 'free' ? null : new Date(now).toISOString() }) });
+        await rest(`profiles?id=eq.${id}`, { method: 'PATCH', headers: { prefer: 'return=minimal' }, body: JSON.stringify({ plan, plan_until: until ? until.toISOString() : null, period_start: new Date(now).toISOString() }) });
         await log('plan.set', id, { from: profile.plan, to: plan, until: until?.toISOString() ?? null, note: String(b.note ?? '').slice(0, 300) });
         return json(200, { ok: true });
       }

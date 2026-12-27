@@ -1,109 +1,158 @@
-import { Fragment, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
+import { draftSpans, draftText, parseRich, type Block, type Inline } from '@shared/rich';
+import { invoke } from '../lib/api';
+import { Icon } from './Icon';
 
 /**
- * Small, safe Markdown renderer. Produces React elements only (never raw
- * HTML), so model output cannot inject markup or scripts. Supports fenced
- * code, headings, lists, blockquotes, paragraphs, inline code, bold, italic
- * and https links (opened externally by the main process).
+ * Keo's replies, laid out to be read: headings, lists, tables, quotes, code, links, and messages to
+ * send in their own card. React elements only (never raw HTML), so a reply cannot bring markup or
+ * scripts; links open outside Keo, in the browser or mail app.
  */
-export function Markdown({ text }: { text: string }) {
-  return <div className="md">{blocks(text)}</div>;
-}
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const blocks = useMemo(() => parseRich(text), [text]);
+  return (
+    <div className="md">
+      {blocks.map((b, i) => (
+        <BlockView key={i} b={b} />
+      ))}
+    </div>
+  );
+});
 
-function blocks(src: string): ReactNode[] {
-  const lines = src.replace(/\r\n/g, '\n').split('\n');
-  const out: ReactNode[] = [];
-  let i = 0;
-  let key = 0;
-  while (i < lines.length) {
-    const line = lines[i] as string;
-    const fence = /^```(\w*)\s*$/.exec(line);
-    if (fence) {
-      const body: string[] = [];
-      i++;
-      while (i < lines.length && !/^```\s*$/.test(lines[i] as string)) body.push(lines[i++] as string);
-      i++;
-      out.push(
-        <pre key={key++}>
-          <code>{body.join('\n')}</code>
-        </pre>,
+function BlockView({ b }: { b: Block }) {
+  switch (b.kind) {
+    case 'heading':
+      return (
+        <h3>
+          <Spans spans={b.spans} />
+        </h3>
       );
-      continue;
+    case 'para':
+      return (
+        <p>
+          <Spans spans={b.spans} />
+        </p>
+      );
+    case 'quote':
+      return (
+        <blockquote>
+          <Spans spans={b.spans} />
+        </blockquote>
+      );
+    case 'list': {
+      const items = b.items.map((it, i) => (
+        <li key={i}>
+          <Spans spans={it} />
+        </li>
+      ));
+      const style = b.depth ? { marginLeft: b.depth * 18 } : undefined;
+      return b.ordered ? (
+        <ol start={b.start ?? 1} style={style}>
+          {items}
+        </ol>
+      ) : (
+        <ul style={style}>{items}</ul>
+      );
     }
-    const h = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (h) {
-      const level = Math.min(4, (h[1] as string).length);
-      const content = inline(h[2] as string);
-      out.push(level === 1 ? <h1 key={key++}>{content}</h1> : level === 2 ? <h2 key={key++}>{content}</h2> : level === 3 ? <h3 key={key++}>{content}</h3> : <h4 key={key++}>{content}</h4>);
-      i++;
-      continue;
-    }
-    if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const items: string[] = [];
-      while (i < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i] as string)) {
-        let item = (lines[i] as string).replace(/^\s*([-*+]|\d+[.)])\s+/, '');
-        i++;
-        while (i < lines.length && /^\s{2,}\S/.test(lines[i] as string) && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i] as string)) {
-          item += ` ${(lines[i] as string).trim()}`;
-          i++;
-        }
-        items.push(item);
-      }
-      const lis = items.map((it, n) => <li key={n}>{inline(it)}</li>);
-      out.push(ordered ? <ol key={key++}>{lis}</ol> : <ul key={key++}>{lis}</ul>);
-      continue;
-    }
-    if (/^>\s?/.test(line)) {
-      const q: string[] = [];
-      while (i < lines.length && /^>\s?/.test(lines[i] as string)) q.push((lines[i++] as string).replace(/^>\s?/, ''));
-      out.push(<blockquote key={key++}>{inline(q.join(' '))}</blockquote>);
-      continue;
-    }
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-    const para: string[] = [];
-    while (i < lines.length && (lines[i] as string).trim() && !/^(```|#{1,4}\s|>\s?|\s*([-*+]|\d+[.)])\s+)/.test(lines[i] as string)) para.push(lines[i++] as string);
-    out.push(
-      <p key={key++}>
-        {para.map((p, n) => (
-          <Fragment key={n}>
-            {n > 0 && <br />}
-            {inline(p)}
-          </Fragment>
-        ))}
-      </p>,
-    );
+    case 'table':
+      return <Table b={b} />;
+    case 'code':
+      return (
+        <Card title={b.lang || 'Code'} copy={b.text}>
+          <pre>
+            <code>{b.text}</code>
+          </pre>
+        </Card>
+      );
+    case 'draft':
+      return (
+        <Card title={b.subject ? 'Email' : 'Text to copy'} copy={draftText(b)}>
+          <div className="md-draft">
+            {b.subject && <strong className="md-subject">{b.subject}</strong>}
+            {b.text.split(/\n{2,}/).map((p, i) => (
+              <p key={i}>
+                <Spans spans={draftSpans(p)} />
+              </p>
+            ))}
+          </div>
+        </Card>
+      );
   }
-  return out;
 }
 
-const TOKEN = /(`[^`]+`)|(\*\*[^*]+\*\*)|(__[^_]+__)|(\*[^*\s][^*]*\*)|(_[^_\s][^_]*_)|(\[[^\]]+\]\(https:\/\/[^)\s]+\))/g;
+function Table({ b }: { b: Extract<Block, { kind: 'table' }> }) {
+  return (
+    <div className="md-table" tabIndex={0} role="region" aria-label="Table">
+      <table>
+        <thead>
+          <tr>
+            {b.head.map((c, i) => (
+              <th key={i} scope="col">
+                <Spans spans={c} />
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {b.rows.map((row, r) => (
+            <tr key={r}>
+              {b.head.map((_, i) => (
+                <td key={i}>
+                  <Spans spans={row[i] ?? []} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
-function inline(s: string): ReactNode[] {
-  const out: ReactNode[] = [];
-  let last = 0;
-  let k = 0;
-  for (const m of s.matchAll(TOKEN)) {
-    const idx = m.index ?? 0;
-    if (idx > last) out.push(s.slice(last, idx));
-    const t = m[0];
-    if (t.startsWith('`')) out.push(<code key={k++}>{t.slice(1, -1)}</code>);
-    else if (t.startsWith('**') || t.startsWith('__')) out.push(<strong key={k++}>{t.slice(2, -2)}</strong>);
-    else if (t.startsWith('[')) {
-      const lm = /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(t);
-      if (lm) {
-        out.push(
-          <a key={k++} href={lm[2]} target="_blank" rel="noreferrer noopener" title={lm[2]}>
-            {lm[1]}
-          </a>,
-        );
-      } else out.push(t);
-    } else out.push(<em key={k++}>{t.slice(1, -1)}</em>);
-    last = idx + t.length;
-  }
-  if (last < s.length) out.push(s.slice(last));
-  return out;
+/** Something to take away (code, a message): set apart, copied whole with one click. */
+function Card({ title, copy, children }: { title: string; copy: string; children: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="md-card">
+      <div className="md-card-head">
+        <span>{title}</span>
+        <button
+          type="button"
+          className="btn sm ghost"
+          onClick={() =>
+            void invoke('app:copyText', { text: copy })
+              .then((r) => {
+                if (!r.copied) return;
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1600);
+              })
+              .catch(() => undefined)
+          }
+        >
+          <Icon name={copied ? 'check' : 'copy'} size={13} /> {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Spans({ spans }: { spans: Inline[] }) {
+  return (
+    <>
+      {spans.map((s, i) => {
+        let el: ReactNode = s.text;
+        if (s.code) el = <code>{el}</code>;
+        if (s.bold) el = <strong>{el}</strong>;
+        if (s.italic) el = <em>{el}</em>;
+        if (s.link && /^(https:\/\/|mailto:)/i.test(s.link))
+          el = (
+            <a href={s.link} target="_blank" rel="noreferrer noopener" title={s.link}>
+              {el}
+            </a>
+          );
+        return <span key={i}>{el}</span>;
+      })}
+    </>
+  );
 }

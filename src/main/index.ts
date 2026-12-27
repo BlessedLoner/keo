@@ -244,7 +244,7 @@ app.on('web-contents-created', (_e, contents) => {
     }
   });
   contents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//i.test(url)) void shell.openExternal(url);
+    if (/^(https:\/\/|mailto:)/i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
 });

@@ -298,7 +298,8 @@ export function addMonths(t: number, n: number): number {
 /**
  * The windows for an account. A paid plan's month starts when it was paid (one payment is one
  * month's allowance, whatever the calendar says) and does not start again during the few days of
- * grace before the next payment. Free accounts use the calendar month. Weeks start on Monday (or
+ * grace before the next payment. Free accounts use the calendar month, or what is left of it after a
+ * paid plan ended: what the paid plan used was paid for, and never counts against Free. Weeks start on Monday (or
  * when the billing month started, if later); days at 00:00 UTC.
  */
 export function windowsFor(now: number, plan: Plan, profile: Pick<Profile, 'plan_until' | 'period_start'> | null): Windows {
@@ -319,6 +320,9 @@ export function windowsFor(now: number, plan: Plan, profile: Pick<Profile, 'plan
   } else {
     const d = new Date(now);
     monthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    // From the day after the paid plan ended (on that day itself only the day's share counts).
+    const ended = [until, anchor].filter((t) => Number.isFinite(t) && t <= now);
+    if (ended.length) monthStart = Math.max(monthStart, Date.parse(`${isoDay(Math.max(...ended))}T00:00:00Z`) + DAY_MS);
     monthReset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
     periodKey = new Date(now).toISOString().slice(0, 7);
   }

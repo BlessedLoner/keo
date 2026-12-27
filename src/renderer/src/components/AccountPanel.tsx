@@ -199,7 +199,9 @@ export function AccountPanel({ onSignedIn, activeProvider, onUseKeo }: { onSigne
     // The AI allowance's three windows (older servers send only the month's figure).
     const windows = u?.windows?.length ? u.windows : u ? [{ window: 'month' as const, used: u.monthUsed ?? u.allowanceUsed ?? 0, resetsAt: '' }] : [];
     const used = Math.max(0, ...windows.map((w) => w.used));
-    const full = windows.find((w) => w.used >= 100);
+    // The longest one that is used up is when it really carries on (a new day does not help a used-up month).
+    const full = [...windows].reverse().find((w) => w.used >= 100);
+    const topupLeft = !!u?.topup && (u.topup.tasksLeft > 0 || Object.values(u.topup.buildsLeft).some((v) => (v ?? 0) > 0));
     const strongLeft = u?.buildsLeft?.['keo-strong'] ?? u?.buildsLeft?.['keo-fast'];
     const n = (k: string) => (plan && typeof plan.features[k] === 'number' ? (plan.features[k] as number) : 0);
     const daily = u
@@ -251,7 +253,7 @@ export function AccountPanel({ onSignedIn, activeProvider, onUseKeo }: { onSigne
                 <Icon name="warn" size={15} />
                 <span>
                   {full.window === 'month' ? 'This month’s AI allowance is used up.' : full.window === 'week' ? 'This week’s share of your AI allowance is used up.' : 'Today’s share of your AI allowance is used up.'} Keo pauses tasks and keeps their work; they carry on when it {full.window === 'month' ? 'renews' : 'resets'}
-                  {full.resetsAt ? ` (${resetWords(full.resetsAt)})` : ''}.{u.topup ? ' Your AI top-up is being used now.' : ' An AI top-up lets you carry on now.'}
+                  {full.resetsAt ? ` (${resetWords(full.resetsAt)})` : ''}.{topupLeft ? ' Your AI top-up is being used now.' : u.topup ? ' Your AI top-up is used up too: a new one lets you carry on now.' : ' An AI top-up lets you carry on now.'}
                 </span>
               </div>
             )}
@@ -281,7 +283,7 @@ export function AccountPanel({ onSignedIn, activeProvider, onUseKeo }: { onSigne
                   <Icon name="sparkle" size={14} />
                   <span>AI top-up</span>
                 </div>
-                {u.topup ? (
+                {topupLeft && u.topup ? (
                   <>
                     <div className="acct-tile-num">
                       ~{(u.topup.buildsLeft['keo-strong'] ?? 0).toLocaleString()} <span>builds left</span>

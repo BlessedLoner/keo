@@ -575,6 +575,20 @@ describe('The AI allowance: billing months, day / week / month windows', () => {
     expect(f.periodKey).toBe('2026-10');
   });
 
+  it('after a paid plan ends, what it used does not count against Free', () => {
+    const free = { ...pro, id: 'free' };
+    // Paid 24 November to 24 December (and three days of grace); now the plan is over.
+    const p = { plan_until: '2026-12-27T12:40:25Z', period_start: '2026-11-24T12:40:25Z' };
+    const same = windowsFor(Date.parse('2026-12-27T17:00:00Z'), free, p);
+    expect([same.day, same.weekFrom, same.monthFrom]).toEqual(['2026-12-27', '2026-12-28', '2026-12-28']);
+    const later = windowsFor(Date.parse('2026-12-30T10:00:00Z'), free, p);
+    expect([later.day, later.weekFrom, later.monthFrom]).toEqual(['2026-12-30', '2026-12-28', '2026-12-28']);
+    expect(later.resets.month).toBe('2027-01-01T00:00:00.000Z');
+    // The next month is a normal one; so is a plan the admin ended (its end is period_start).
+    expect(windowsFor(Date.parse('2027-01-05T10:00:00Z'), free, p).monthFrom).toBe('2027-01-01');
+    expect(windowsFor(Date.parse('2026-12-20T10:00:00Z'), free, { plan_until: null, period_start: '2026-12-10T08:00:00Z' }).monthFrom).toBe('2026-12-11');
+  });
+
   it('month ends are handled: paid on 31 January renews on the last day of February', () => {
     expect(new Date(addMonths(Date.parse('2027-01-31T08:00:00Z'), 1)).toISOString()).toBe('2027-02-28T08:00:00.000Z');
   });

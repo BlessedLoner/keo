@@ -34,7 +34,7 @@ function BlockView({ b }: { b: Block }) {
   if (b.kind === 'table') return <Table b={b} />;
   if (b.kind === 'list')
     return (
-      <View style={{ gap: 6 }}>
+      <View style={{ gap: 6, marginLeft: (b.depth ?? 0) * 16 }}>
         {b.items.map((it, j) => (
           <View key={j} style={{ flexDirection: 'row', gap: space.sm }}>
             <Text style={[type.body, { color: color.text2, minWidth: 16 }]}>{b.ordered ? `${j + (b.start ?? 1)}.` : '•'}</Text>
