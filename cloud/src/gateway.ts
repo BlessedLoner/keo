@@ -431,10 +431,19 @@ export const breakerAnswer = () =>
  * a loop.
  */
 export const RUNAWAY_FACTOR = 4;
+/**
+ * No plan stops below this many steps or tokens in a day. Free's own numbers are small, and one long
+ * computer task (~1M tokens, mostly re-read from the cache) with some research reached them while the
+ * allowance still had room. What a day can cost is held by the money allowance either way.
+ */
+export const RUNAWAY_MIN = { requests: 1500, tokens: 12_000_000 };
 
 /** Today's step and token counts are far beyond any real day's work: a task is likely stuck in a loop. */
 export function overDailyCounts(a: { plan: Pick<Plan, 'daily_requests' | 'daily_tokens'>; usage: Pick<Usage, 'requests' | 'input_tokens' | 'output_tokens'> }): boolean {
-  return a.usage.requests >= a.plan.daily_requests * RUNAWAY_FACTOR || a.usage.input_tokens + a.usage.output_tokens >= a.plan.daily_tokens * RUNAWAY_FACTOR;
+  return (
+    a.usage.requests >= Math.max(a.plan.daily_requests * RUNAWAY_FACTOR, RUNAWAY_MIN.requests) ||
+    a.usage.input_tokens + a.usage.output_tokens >= Math.max(a.plan.daily_tokens * RUNAWAY_FACTOR, RUNAWAY_MIN.tokens)
+  );
 }
 
 /** The runaway guard stopped: said as it is (the allowance is not used up). */
