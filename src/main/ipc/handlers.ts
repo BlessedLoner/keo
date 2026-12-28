@@ -1361,15 +1361,29 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     'outreach:removeContact': ({ id, contact }) => (s.outreach.removeContact(id, contact), { ok: true as const }),
     'outreach:stopFinding': ({ id }) => (s.outreach.stopFinding(id), { ok: true as const }),
     'outreach:draft': ({ id }) => s.outreach.draft(id),
+    'outreach:redraft': ({ id }) => s.outreach.redraft(id),
+    'outreach:coach': ({ id }) => s.outreach.coach(id),
+    'outreach:setPitch': ({ id, removeFile, ...p }) => s.outreach.setPitch(id, { ...p, ...(removeFile ? { file: null } : {}) }),
+    'outreach:pickFile': async ({ id }) => {
+      const file = (await host.pickFiles?.())?.[0];
+      if (!file) return null;
+      if (!/\.(pdf|pptx?|docx?|png|jpe?g)$/i.test(file)) throw new Error('Choose a PDF, PowerPoint, Word or picture file.');
+      if (fs.statSync(file).size > 15 * 1024 * 1024) throw new Error('That file is too big for an email (over 15 MB). Put it online and add its link instead.');
+      s.outreach.setPitch(id, { file: { path: file, name: path.basename(file) } });
+      return s.outreach.checkFile(id);
+    },
+    'outreach:answersFromFile': ({ id }) => s.outreach.answersFromFile(id),
+    'outreach:useForm': ({ id, contact }) => s.outreach.useForm(id, contact),
     'outreach:rewrite': ({ id, contact, how }) => s.outreach.rewrite(id, contact, how),
     'outreach:testToMe': ({ id, contact }) => s.outreach.testToMe(id, contact),
     'outreach:suggestAnswer': ({ id, contact, how }) => s.outreach.suggestAnswer(id, contact, how),
-    'outreach:sendAnswer': ({ id, contact, text }) => s.outreach.sendAnswer(id, contact, text),
+    'outreach:sendAnswer': ({ id, contact, text, attach }) => s.outreach.sendAnswer(id, contact, text, attach),
     'outreach:mark': ({ id, contact, ...p }) => (s.outreach.mark(id, contact, p), { ok: true as const }),
     'outreach:editDraft': ({ id, contact, ...p }) => s.outreach.editDraft(id, contact, p),
     'outreach:approve': ({ id, contacts }) => s.outreach.approve(id, contacts),
+    'outreach:retry': ({ id, contact, email }) => s.outreach.retry(id, contact, email),
     'outreach:unapprove': ({ id, contacts }) => (s.outreach.unapprove(id, contacts), { ok: true as const }),
-    'outreach:start': ({ id }) => s.outreach.start(id),
+    'outreach:start': ({ id, at }) => s.outreach.start(id, at),
     'outreach:pause': ({ id }) => (s.outreach.pause(id), { ok: true as const }),
     'outreach:stop': ({ id }) => (s.outreach.stop(id), { ok: true as const }),
     'outreach:checkReplies': async () => ({ found: await s.outreach.checkReplies() }),

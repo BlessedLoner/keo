@@ -70,6 +70,7 @@ import { assetCapabilities } from './capabilities/assets';
 import { emailCapabilities } from './capabilities/email';
 import { calendarCapabilities } from './capabilities/calendar';
 import { EmailService } from './email/emailService';
+import { takesMail } from './email/takesMail';
 import type { MailConnector } from './email/mailbox';
 import type { MailSender } from './email/smtp';
 import { DRIVE_FILE_SCOPE, GoogleAuth, GOOGLE_ENDPOINTS, MAIL_SCOPE, YOUTUBE_UPLOAD_SCOPE, type FetchLike, type GoogleTokens } from './calendar/googleAuth';
@@ -1139,9 +1140,22 @@ export class Services {
         const plan = getSettings().activeProvider === 'keo' ? this.account.status().plan : null;
         return plan && /free/i.test(plan.id) ? { cap: 10, note: 'Free plan: up to 10 outreach emails a day.' } : { cap: 100, note: null };
       },
+      searchesLeft: () => {
+        const { plan, usage } = this.account.status();
+        const most = Number(plan?.features?.web_search);
+        if (this.web.sourceFor(getSettings().web.engine) !== 'Keo Search' || !usage || !(most >= 0)) return null;
+        // Yesterday's count says nothing about today.
+        return Math.max(0, most - (usage.day === new Date().toISOString().slice(0, 10) ? usage.webSearches : 0));
+      },
       startResearch: (title, brief) => this.jobs.start({ title, brief, kind: 'research', parentConversationId: this.namedConversation('Outreach') }),
       job: (id) => this.jobs.get(id),
       stopJob: (id) => void this.jobs.cancel(id),
+      startForm: (title, task) => {
+        if (!getSettings().webApps.enabled) throw new Error('Filling in forms needs Keo’s own browser, which is off. Turn it on in Settings → Web (“Let Keo work in websites”).');
+        return this.agents.start(task, title.slice(0, 80), this.namedConversation('Outreach'));
+      },
+      takesMail: (domain) => takesMail(domain),
+      readFile: async (file) => (await pdfText(file, 40, AbortSignal.timeout(60_000))).text,
       notify: (title, body) => this.ui.notify(title, body),
       changed: () => this.push('outreach:changed', {}),
       audit: (kind, detail) => this.audit.record({ kind, decision: 'recorded', detail }),
@@ -1920,7 +1934,10 @@ export class Services {
   }
 
   private jobFinished(job: BackgroundJob, report: Message | null): void {
-    if (job.kind === 'agent') this.agents.ended(job.id);
+    if (job.kind === 'agent') {
+      this.agents.ended(job.id);
+      this.outreach.settleForms();
+    }
     this.push('conversations:changed', { conversationId: job.parentConversationId });
     const prefs = this.settings.get().notifications;
     const ok = job.state === 'completed';

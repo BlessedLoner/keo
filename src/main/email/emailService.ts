@@ -125,7 +125,8 @@ export class EmailService {
     try {
       return await fn(c);
     } finally {
-      await c.close().catch(() => undefined);
+      // Saying goodbye to a line that is already dead can wait for ever; the work is done either way.
+      await Promise.race([c.close().catch(() => undefined), new Promise<void>((r) => setTimeout(r, 5000).unref?.())]);
     }
   }
 
@@ -229,7 +230,10 @@ export class EmailService {
 
   /** Sends exactly the composed message. Recipients for SMTP are To + Cc + Bcc. */
   async send(m: Outgoing): Promise<{ messageId: string; accepted: string[]; rejected: string[]; raw: Buffer }> {
-    const account = await this.account();
+    // Signing in to the mailbox comes first: if that fails, nothing was sent.
+    const account = await this.account().catch((e: unknown) => {
+      throw e instanceof Error ? Object.assign(e, { notSent: true }) : e;
+    });
     const { raw, messageId } = await composeMessage(m);
     const r = await this.sender.send(account, { from: account.address, to: uniq([...m.to, ...m.cc, ...m.bcc]) }, raw);
     this.d.log.info('email.sent', { recipients: m.to.length + m.cc.length + m.bcc.length, accepted: r.accepted.length, rejected: r.rejected.length, invite: !!m.ics });

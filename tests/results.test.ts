@@ -317,6 +317,15 @@ describe('search without a key', () => {
     expect(seen.filter((u) => u.includes('duckduckgo'))).toHaveLength(2);
   });
 
+  it('after DuckDuckGo refuses, the next search says so at once and asks nobody', async () => {
+    let asked = 0;
+    const w = new WebService(() => null, new Logger(null), (async () => (asked++, new Response('', { status: 202 }))) as unknown as typeof fetch);
+    const go = () => w.find('q', { count: 5, safesearch: 'moderate', engine: 'auto' }, new AbortController().signal);
+    await expect(go()).rejects.toMatchObject({ code: 'rate_limit' });
+    await expect(go()).rejects.toMatchObject({ code: 'rate_limit', message: expect.stringMatching(/Do not search again/) });
+    expect(asked).toBe(1);
+  });
+
   it('a DuckDuckGo human check stops the search instead of retrying', async () => {
     const fetchImpl = (async () => new Response('<html>Unfortunately, bots use DuckDuckGo too. anomaly-modal</html>', { status: 200, headers: { 'content-type': 'text/html' } })) as typeof fetch;
     const w = new WebService(() => null, new Logger(null), fetchImpl);

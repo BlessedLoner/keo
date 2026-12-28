@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { Interest, OutreachActivity, OutreachCampaign, OutreachContact, OutreachOverview, OutreachPlan } from '@shared/outreach';
+import { betterStart, outreachToday, type Interest, type Match, type OutreachActivity, type OutreachCampaign, type OutreachContact, type OutreachOverview, type OutreachPlan } from '@shared/outreach';
 import { Icon } from '../components/Icon';
 import { ErrorBanner, useUi } from '../components/ui';
 import { errText, invoke } from '../lib/api';
@@ -35,6 +35,8 @@ const PILL: Record<OutreachContact['state'], [string, string]> = {
 const MEANS: Record<Interest, [string, string]> = { interested: ['Interested', 'ok'], question: ['Has a question', 'info'], later: ['Maybe later', 'warn'], no: ['Not for them', ''] };
 const STATE_WORDS: Record<OutreachCampaign['state'], string> = { setup: 'Getting ready', sending: 'Sending', paused: 'Paused', stopped: 'Stopped', done: 'All sent' };
 
+const FIT: Record<Match, [string, string]> = { strong: ['Strong match', 'ok'], possible: ['Possible match', 'info'], weak: ['Weak match', 'warn'] };
+
 type Tab = 'businesses' | 'emails' | 'replies' | 'settings';
 type Act = <T>(name: string, fn: () => Promise<T>) => Promise<T | null>;
 
@@ -63,6 +65,7 @@ const when = (iso: string) => {
   const d = new Date(iso);
   return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 };
+const dayName = (d: Date) => d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
 const openUrl = (url: string) => void invoke('app:openUrl', { url }).catch(() => undefined);
 
 function counts(c: OutreachCampaign) {
@@ -70,7 +73,8 @@ function counts(c: OutreachCampaign) {
   return {
     found: all.length,
     written: all.filter((k) => k.subject && k.body).length,
-    sent: all.filter((k) => k.sentAt).length,
+    // One that came back undelivered did not reach anyone.
+    sent: all.filter((k) => k.sentAt && k.state !== 'bounced').length,
     replied: all.filter((k) => k.sentAt && (k.reply?.kind === 'replied' || k.reply?.kind === 'opted_out')).length,
     won: all.filter((k) => k.won).length,
     unread: all.filter((k) => k.unread).length,
@@ -89,6 +93,7 @@ function Mark({ name }: { name: string }) {
 }
 
 function Pill({ k }: { k: OutreachContact }) {
+  if (k.via === 'form' && k.state === 'sent') return <span className="chip ok">Sent by form</span>;
   if (k.won) return <span className="chip ok">Won</span>;
   if (k.state === 'replied' && k.interest) return <span className={`chip ${MEANS[k.interest][1]}`}>{MEANS[k.interest][0]}</span>;
   return <span className={`chip ${PILL[k.state][1]}`}>{PILL[k.state][0]}</span>;
@@ -134,6 +139,8 @@ function PlanCard({ plan, onBack, onMade }: { plan: OutreachPlan; onBack: () => 
   const make = (find: boolean) =>
     act(find ? 'find' : 'own', async () => {
       const c = await invoke('outreach:create', { name: p.name.trim() || p.audience.trim().slice(0, 40), audience: p.audience, offer: p.offer, tone: p.tone });
+      // Its questions are waiting on the page when they come.
+      void invoke('outreach:coach', { id: c.id }).catch(() => undefined);
       // The campaign is there either way; a search that cannot start says why on its page.
       if (find) await invoke('outreach:research', { id: c.id, count }).finally(() => onMade(c.id));
       else onMade(c.id);
@@ -208,7 +215,41 @@ function CampaignCard({ c, activity, onOpen }: { c: OutreachCampaign; activity: 
   );
 }
 
-function Home({ o, onOpen }: { o: OutreachOverview; onOpen: (id: string) => void }) {
+/** What is worth doing first today, over all campaigns. */
+function Today({ o, onOpen }: { o: OutreachOverview; onOpen: (id: string, tab?: Tab) => void }) {
+  const todo = outreachToday(o.campaigns).slice(0, 6);
+  if (!o.campaigns.length) return null;
+  const sent = o.campaigns.reduce((n, c) => n + counts(c).sent, 0);
+  const replied = o.campaigns.reduce((n, c) => n + counts(c).replied, 0);
+  return (
+    <section aria-label="Today">
+      <div className="row wrap or-todayhead">
+        <h3 className="or-h grow">Today</h3>
+        <span className="small muted">
+          {o.sentToday} sent today · {sent} sent in all · {replied} answered
+        </span>
+      </div>
+      {todo.length ? (
+        <ol className="or-today">
+          {todo.map((t) => (
+            <li key={`${t.campaignId}${t.kind}`}>
+              <button onClick={() => onOpen(t.campaignId, t.tab)}>
+                <Icon name={TODO_ICON[t.kind]} size={14} />
+                <span className="grow">{t.text}</span>
+                <span className="small muted or-cut">{o.campaigns.find((c) => c.id === t.campaignId)?.name}</span>
+              </button>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="small muted">Nothing needs you now. Keo is watching for answers.</p>
+      )}
+    </section>
+  );
+}
+const TODO_ICON = { reply: 'chat', undelivered: 'retry', approve: 'check', send: 'send', write: 'edit' } as const;
+
+function Home({ o, onOpen }: { o: OutreachOverview; onOpen: (id: string, tab?: Tab) => void }) {
   const { busy, act } = useAct();
   const [text, setText] = useState('');
   const [plan, setPlan] = useState<OutreachPlan | null>(null);
@@ -255,6 +296,7 @@ function Home({ o, onOpen }: { o: OutreachOverview; onOpen: (id: string) => void
         </div>
       </section>
 
+      <Today o={o} onOpen={onOpen} />
       {o.campaigns.length > 0 ? (
         <section aria-label="Your campaigns">
           <h3 className="or-h">Your campaigns</h3>
@@ -361,14 +403,31 @@ function Next({ c, o, go }: { c: OutreachCampaign; o: OutreachOverview; go: (t: 
     const id = c.researchJobId;
     button = <button className="btn primary" disabled={!!busy} onClick={() => void act('carryon', () => invoke('jobs:resume', { id }))}>Carry on now</button>;
   }
-  if (c.state === 'sending' && c.nextSendAt && n('approved')) {
-    const at = new Date(Math.max(Date.parse(c.nextSendAt), Date.now()));
+  const most = Math.min(c.dailyLimit, o.planCap);
+  if (c.state === 'sending' && n('approved') && o.sentToday >= most) {
+    // The day's emails are out: say so, instead of a time that will not come.
+    const day = new Date();
+    do day.setDate(day.getDate() + 1);
+    while (!c.days.includes(day.getDay()) && c.days.length);
     text = (
+      <>
+        Today’s {most} emails are sent, {most < c.dailyLimit ? 'the most your plan allows in a day' : 'the most you set for a day'}. {n('approved')} to go: {n('approved') === 1 ? 'it goes' : 'they go'} out from {c.startHour}:00 on {dayName(day)}, while this PC is on and Keo is running.
+      </>
+    );
+  } else if (c.state === 'sending' && c.nextSendAt && n('approved')) {
+    const at = new Date(Math.max(Date.parse(c.nextSendAt), Date.now()));
+    const far = at.toDateString() !== new Date().toDateString();
+    text = far ? (
+      <>
+        {n('approved')} approved. Sending starts {dayName(at)}. Keep this PC on and Keo running then.
+      </>
+    ) : (
       <>
         {text} Next one around {at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, if it is inside your sending hours.
       </>
     );
   }
+  const better = betterStart(c, new Date());
   const canStart = n('approved') > 0 && c.state !== 'sending' && c.state !== 'stopped';
   return (
     <section className="or-next" aria-label="Next step" aria-live="polite">
@@ -377,7 +436,12 @@ function Next({ c, o, go }: { c: OutreachCampaign; o: OutreachOverview; go: (t: 
         {button}
         {canStart && (
           <button className={`btn${button ? '' : ' primary'}`} disabled={!!busy || !o.account || !!o.footerMissing} onClick={() => void act('start', () => invoke('outreach:start', { id: c.id }))}>
-            <Icon name="send" size={14} /> {c.state === 'paused' ? 'Carry on sending' : `Send ${n('approved')}`}
+            <Icon name="send" size={14} /> {c.state === 'paused' ? 'Carry on sending' : better ? `Send ${n('approved')} now` : `Send ${n('approved')}`}
+          </button>
+        )}
+        {canStart && better && (
+          <button className="btn" disabled={!!busy || !o.account || !!o.footerMissing} onClick={() => void act('later', () => invoke('outreach:start', { id: c.id, at: better.at.toISOString() }))}>
+            Start {dayName(better.at)}
           </button>
         )}
         {c.state === 'sending' && <button className="btn" onClick={() => void act('pause', () => invoke('outreach:pause', { id: c.id }))}>Pause</button>}
@@ -387,6 +451,7 @@ function Next({ c, o, go }: { c: OutreachCampaign; o: OutreachOverview; go: (t: 
           <i style={bar < 0 ? undefined : { width: `${Math.max(3, Math.round(bar * 100))}%` }} />
         </div>
       )}
+      {canStart && better && <p className="small muted or-tip">{better.why} {dayName(better.at)} is likely to get more answers.</p>}
       {c.note && c.state !== 'done' && <p className="small or-note">{c.note}</p>}
     </section>
   );
@@ -394,7 +459,119 @@ function Next({ c, o, go }: { c: OutreachCampaign; o: OutreachOverview; go: (t: 
 
 // ── Businesses ────────────────────────────────────────────────────────────────
 
-function AddMore({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undefined }) {
+/** What makes the emails convincing: up to three questions, a link, and a file for those who answer. */
+function PitchCard({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undefined }) {
+  const { busy, act, ui } = useAct();
+  const p = c.pitch;
+  const [asks, setAsks] = useState(p?.asks ?? []);
+  const [link, setLink] = useState(p?.link ?? '');
+  const key = JSON.stringify(p?.asks ?? []);
+  useEffect(() => setAsks(JSON.parse(key) as typeof asks), [key]);
+  useEffect(() => setLink(p?.link ?? ''), [p?.link]);
+  const open = (p?.asks ?? []).filter((x) => !x.a.trim()).length;
+  const [show, setShow] = useState(!p || open > 0);
+  const unsent = c.contacts.filter((k) => ['drafted', 'approved', 'bounced'].includes(k.state) && !k.via).length;
+  const changed = JSON.stringify(asks) !== key || link !== (p?.link ?? '');
+  const save = () => invoke('outreach:setPitch', { id: c.id, asks, link });
+  if (c.state === 'stopped') return null;
+  const again = () =>
+    void act('again', async () => {
+      if (!(await ui.confirm({ title: `Write ${unsent} ${unsent === 1 ? 'email' : 'emails'} again?`, body: 'Keo writes them new with what you told it. Changes you made by hand in them are lost, and each one needs your OK again.', confirmLabel: 'Write again' }))) return;
+      if (changed) await save();
+      const r = await invoke('outreach:redraft', { id: c.id });
+      if (r.error || r.failed) ui.error(r.error ?? `${r.failed} did not come out and stay as they were.`);
+      else ui.toast(`${r.written} written again.`, 'success');
+    });
+  return (
+    <section className="card or-pitch" aria-label="A stronger pitch">
+      <button className="row or-pitchhead" aria-expanded={show} onClick={() => setShow(!show)}>
+        <Icon name="sparkle" size={14} />
+        <strong className="grow">Make your emails stronger</strong>
+        <span className="small muted">{!p ? 'A few short questions' : open ? `${open} ${open === 1 ? 'question' : 'questions'} to answer` : 'Done. Open to change'}</span>
+      </button>
+      {show && (
+        <>
+          {asks.map((x, i) => (
+            <div key={x.q} className="field">
+              <label htmlFor={`pi-${i}`}>{x.q}</label>
+              <input id={`pi-${i}`} className="input" maxLength={600} value={x.a} onChange={(e) => setAsks(asks.map((y, j) => (j === i ? { ...y, a: e.target.value } : y)))} />
+            </div>
+          ))}
+          <div className="or-two">
+            <div className="field">
+              <label htmlFor="pi-link">A link to put in the emails</label>
+              <input id="pi-link" className="input" maxLength={300} value={link} onChange={(e) => setLink(e.target.value)} placeholder="yourwebsite.com" />
+            </div>
+            <div className="field">
+              <label>A file for those who answer</label>
+              <div className="row">
+                <button className="btn sm" disabled={!!busy} onClick={() => void act('file', () => invoke('outreach:pickFile', { id: c.id }))}>
+                  <Icon name="file" size={12} /> {p?.file ? 'Change' : 'Choose a file'}
+                </button>
+                {p?.file && (
+                  <>
+                    <span className="small or-cut">{p.file.name}</span>
+                    <button className="btn ghost icon sm" title="Take away" aria-label={`Take away ${p.file.name}`} onClick={() => void act('nofile', () => invoke('outreach:setPitch', { id: c.id, removeFile: true }))}>
+                      <Icon name="x" size={12} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+          {!!p?.gaps?.length && (
+            <p className="small or-checkfirst">
+              <Icon name="info" size={12} /> <span>This file still has unfinished parts: {p.gaps.join(', ')}. Fill them in before anyone gets it, then choose the file again.</span>
+            </p>
+          )}
+          <p className="small muted">The file is not put in first emails, because attachments from strangers often land in spam. The email offers it, and you attach it with one click when they answer.</p>
+          <div className="row wrap">
+            <button className="btn ghost sm" disabled={!!busy || changed} onClick={() => void act('coach', async () => { const r = await invoke('outreach:coach', { id: c.id }); if (!r.pitch?.asks.some((x) => !x.a.trim())) ui.toast('Keo has no more questions. This is a clear offer.', 'success'); })}>
+              {busy === 'coach' ? 'Thinking…' : p?.asks.length ? 'Ask me again' : 'Ask me the questions'}
+            </button>
+            {p?.file && asks.length > 0 && (
+              <button
+                className="btn sm"
+                disabled={!!busy}
+                onClick={() =>
+                  void act('answers', async () => {
+                    const r = await invoke('outreach:answersFromFile', { id: c.id });
+                    setAsks(r.asks);
+                    ui.toast(r.missing ? `Filled in from your file. It does not answer ${r.missing === 1 ? 'one question' : `${r.missing} questions`}, so add that yourself.` : 'Filled in from your file. Check them, then save.', 'success');
+                  })
+                }
+              >
+                <Icon name="file" size={12} /> {busy === 'answers' ? 'Reading your file…' : 'Answer these from my file'}
+              </button>
+            )}
+            <span className="grow" />
+            {changed && (
+              <button className={`btn${unsent ? '' : ' primary'}`} disabled={!!busy} onClick={() => void act('pitch', async () => (await save(), ui.toast('Saved. Keo uses it in every email it writes.', 'success')))}>
+                Save
+              </button>
+            )}
+            {unsent > 0 && (changed || asks.some((x) => x.a.trim()) || !!link) && (
+              <button className={`btn${changed ? ' primary' : ''}`} disabled={!!busy || !!a?.writing} onClick={again}>
+                {busy === 'again' ? 'Writing…' : `${changed ? 'Save and write' : 'Write'} the ${unsent} unsent again`}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** How the last search went when it found fewer than asked, and what limits the next one. */
+function searchNote(c: OutreachCampaign, a: OutreachActivity | undefined, left: number | null): string | null {
+  const got = c.findFrom === undefined ? null : c.contacts.length - c.findFrom;
+  const short = a?.finding?.state === 'done' && c.findTarget && got !== null && got < c.findTarget ? `The last search found ${got} of ${c.findTarget}. ` : '';
+  if (left === 0) return `${short}Today’s web searches in your plan are used up, so Find may come back with little until they return at ${new Date(new Date().setUTCHours(24, 0, 0, 0)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. You can paste a list, or upgrade for more searches.`;
+  if (left !== null && left <= 5) return `${short}${left} web ${left === 1 ? 'search' : 'searches'} left today in your plan.`;
+  return short || null;
+}
+
+function AddMore({ c, a, left }: { c: OutreachCampaign; a: OutreachActivity | undefined; left: number | null }) {
   const { busy, act, ui } = useAct();
   const [paste, setPaste] = useState(false);
   const [text, setText] = useState('');
@@ -403,6 +580,7 @@ function AddMore({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undefine
     if (r) ui.toast(`${r.added} added${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped.slice(0, 2).map((s) => `${s.email}: ${s.why}`).join('; ')})` : ''}.`);
   };
   if (c.state === 'stopped') return null;
+  const note = searchNote(c, a, left);
   return (
     <>
       <div className="row wrap or-add">
@@ -424,6 +602,7 @@ function AddMore({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undefine
           </button>
         </div>
       </div>
+      {note && a?.finding?.state !== 'working' && <p className="small or-note">{note}</p>}
       {paste && (
         <div className="card">
           <textarea className="textarea" rows={5} value={text} onChange={(e) => setText(e.target.value)} placeholder={'One per line: business name, email, website\nSweet Crumbs, hello@sweetcrumbs.com, sweetcrumbs.com'} aria-label="Businesses, one per line" />
@@ -452,13 +631,15 @@ function AddMore({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undefine
   );
 }
 
-function Businesses({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undefined }) {
+function Businesses({ c, a, left }: { c: OutreachCampaign; a: OutreachActivity | undefined; left: number | null }) {
   const { act } = useAct();
-  const all = live(c);
+  const rank = { strong: 0, possible: 1, weak: 3 };
+  const all = live(c).sort((x, y) => (x.match ? rank[x.match] : 2) - (y.match ? rank[y.match] : 2));
   const looking = a?.finding?.state === 'working';
   return (
     <>
-      <AddMore c={c} a={a} />
+      <PitchCard c={c} a={a} />
+      <AddMore c={c} a={a} left={left} />
       <div className="or-grid">
         {all.map((k) => (
           <article key={k.id} className="card or-biz">
@@ -466,16 +647,18 @@ function Businesses({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undef
               <Mark name={k.company} />
               <div className="grow">
                 <strong className="or-cut">{k.company}</strong>
-                <span className="small muted or-cut">{k.does || k.email}</span>
+                <span className="small muted or-cut">{k.does || k.email || host(k.website)}</span>
               </div>
               <Pill k={k} />
             </div>
+            {k.match && <div><span className={`chip ${FIT[k.match][1]}`}>{FIT[k.match][0]}</span></div>}
             {k.fit && <p>{k.fit}</p>}
+            {k.check && <p className="small or-checkfirst"><Icon name="info" size={12} /> <span>Check first: {k.check}</span></p>}
             {k.fact && <blockquote>{k.fact}</blockquote>}
-            {k.error && <p className="small or-bad">{k.error}</p>}
+            {k.state === 'bounced' ? <p className="small or-bad">{NO_MAILBOX}</p> : k.error && <p className="small or-bad">{k.error}</p>}
             <div className="row small or-foot">
-              <span className="grow or-cut" title={k.email}>
-                {k.email}
+              <span className="grow or-cut" title={k.email || k.form}>
+                {k.email || 'Contact form only'}
               </span>
               {k.source === 'your list' ? (
                 <span className="muted">From your list</span>
@@ -506,28 +689,112 @@ function Businesses({ c, a }: { c: OutreachCampaign; a: OutreachActivity | undef
 
 // ── Emails: read one, approve, next ───────────────────────────────────────────
 
+const NO_MAILBOX = 'Their mail server says this address does not exist or takes no email.';
+
+/** An email that did not go or came back: why, and what to do about it. */
+function UseForm({ c, k, o, primary }: { c: OutreachCampaign; k: OutreachContact; o: OutreachOverview; primary?: boolean }) {
+  const { busy, act } = useAct();
+  const app = useApp();
+  if (k.formJobId && o.formsRunning.includes(k.formJobId))
+    return (
+      <div className="card or-again or-calm">
+        <strong>Keo is filling in their form</strong>
+        <p className="small">It stops and asks you before it presses Send. Open Tasks to watch, or to say yes.</p>
+        <button className="btn sm" onClick={() => app.setView('tasks')}>
+          Open Tasks
+        </button>
+      </div>
+    );
+  if (!k.form && !k.website) return null;
+  return (
+    <button className={`btn${primary ? ' primary' : ' sm'}`} disabled={!!busy} title="Keo opens their website, fills in the form with this message, and asks you before it is sent" onClick={() => void act('form', () => invoke('outreach:useForm', { id: c.id, contact: k.id }))}>
+      <Icon name="edit" size={12} /> {busy === 'form' ? 'Starting…' : 'Fill in their contact form'}
+    </button>
+  );
+}
+
+function Again({ c, k, o }: { c: OutreachCampaign; k: OutreachContact; o: OutreachOverview }) {
+  const { busy, act, ui } = useAct();
+  const [to, setTo] = useState('');
+  const go = (email?: string) =>
+    void act('retry', async () => {
+      await invoke('outreach:retry', { id: c.id, contact: k.id, ...(email ? { email } : {}) });
+      ui.toast('Check the email, then approve it again.', 'success');
+    });
+  const gone = k.state === 'bounced';
+  if (k.formJobId && o.formsRunning.includes(k.formJobId)) return <UseForm c={c} k={k} o={o} />;
+  return (
+    <div className="card or-again">
+      <strong>{gone ? 'Not delivered' : 'Not sent'}</strong>
+      <p className="small">
+        {gone ? `${NO_MAILBOX} ${k.source === 'your list' ? '' : 'Their website still shows it, so it is probably out of date.'}` : (k.error ?? 'Sending failed.')}
+      </p>
+      {gone && k.error && <p className="small or-bad">{k.error}</p>}
+      {gone && !!k.others?.length && <p className="small muted">Their website also shows:</p>}
+      <div className="row wrap">
+        {gone && k.others?.map((e) => (
+          <button key={e} className="btn sm" disabled={!!busy} onClick={() => go(e)}>
+            Use {e}
+          </button>
+        ))}
+        {!gone && (
+          <button className="btn sm" disabled={!!busy} onClick={() => go()}>
+            Try again
+          </button>
+        )}
+        <UseForm c={c} k={k} o={o} />
+        {k.website && (
+          <button className="btn ghost sm" onClick={() => openUrl(k.website)}>
+            Open their website
+          </button>
+        )}
+      </div>
+      {gone && (
+        <form
+          className="row or-top"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (to.trim() && !busy) go(to.trim());
+          }}
+        >
+          <input className="input grow" value={to} onChange={(e) => setTo(e.target.value)} placeholder="Another address you know for them" aria-label="Another email address" />
+          <button className="btn sm" type="submit" disabled={!!busy || !/\S@\S+\.\S/.test(to)}>
+            Use it
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 const CHANGES = ['Shorter', 'Warmer', 'More direct', 'Simpler words'];
 
 function EmailPaper({ c, k, o, onNext }: { c: OutreachCampaign; k: OutreachContact; o: OutreachOverview; onNext: () => void }) {
   const { busy, act, ui } = useAct();
-  const [d, setD] = useState({ subject: k.subject, body: k.body, followBody: k.followBody });
+  const [d, setD] = useState({ subject: k.subject, body: k.body, followBody: k.followBody, followBody2: k.followBody2 ?? '' });
   const [how, setHow] = useState('');
-  useEffect(() => setD({ subject: k.subject, body: k.body, followBody: k.followBody }), [k.id, k.subject, k.body, k.followBody]);
-  const changed = d.subject !== k.subject || d.body !== k.body || d.followBody !== k.followBody;
-  const locked = !['drafted', 'approved'].includes(k.state);
+  useEffect(() => setD({ subject: k.subject, body: k.body, followBody: k.followBody, followBody2: k.followBody2 ?? '' }), [k.id, k.subject, k.body, k.followBody, k.followBody2]);
+  const changed = d.subject !== k.subject || d.body !== k.body || d.followBody !== k.followBody || d.followBody2 !== (k.followBody2 ?? '');
+  const byForm = !k.email || k.via === 'form';
+  const filling = !!k.formJobId && o.formsRunning.includes(k.formJobId);
+  const locked = !['drafted', 'approved'].includes(k.state) || filling;
   const save = () => invoke('outreach:editDraft', { id: c.id, contact: k.id, ...d });
   const rewrite = (h: string) => void act('rewrite', async () => (await invoke('outreach:rewrite', { id: c.id, contact: k.id, how: h }), setHow('')));
   return (
     <section className="or-paper" aria-label={`Email to ${k.company}`}>
+      {(k.state === 'bounced' || k.state === 'failed') && <Again c={c} k={k} o={o} />}
       <dl>
         <dt>To</dt>
-        <dd>{k.email}</dd>
+        <dd>{k.via === 'form' || !k.email ? `The contact form on ${host(k.form || k.website)}` : k.email}</dd>
         <dt>From</dt>
         <dd>{o.account ?? <span className="muted">your email (not connected yet)</span>}</dd>
       </dl>
+      {k.check && <p className="small or-checkfirst"><Icon name="info" size={12} /> <span>Check first: {k.check}</span></p>}
+      {filling && k.state === 'drafted' && <UseForm c={c} k={k} o={o} />}
+      {!k.email && k.error && !filling && <p className="small or-bad">{k.error}</p>}
       <input className="or-subject" aria-label="Subject" maxLength={120} value={d.subject} disabled={locked || busy === 'rewrite'} onChange={(e) => setD({ ...d, subject: e.target.value })} />
       <textarea className="or-body" aria-label="Email" maxLength={4000} value={d.body} disabled={locked || busy === 'rewrite'} onChange={(e) => setD({ ...d, body: e.target.value })} />
-      <pre className="or-sign">{o.footer ?? '—\n(your name and address, and a line that lets them say “no thanks”)'}</pre>
+      {byForm ? <p className="small muted">Keo puts your name and email address in the form’s own boxes. There is no follow-up by form.</p> : <pre className="or-sign">{o.footer ?? '—\n(your name and address, and a line that lets them say “no thanks”)'}</pre>}
       {(k.siteRead && k.fact) || k.source !== 'your list' ? (
         <p className="or-why small">
           <Icon name="eye" size={12} /> {k.siteRead && k.fact ? <>From their website: “{k.fact.slice(0, 220)}”</> : 'Keo found this business but could not read more of its website, so check what the email says about them.'}
@@ -535,10 +802,16 @@ function EmailPaper({ c, k, o, onNext }: { c: OutreachCampaign; k: OutreachConta
       ) : (
         !locked && <p className="or-why small"><Icon name="info" size={12} /> Keo could not read a website for this one, so the email is general.</p>
       )}
-      <details className="or-follow">
+      {!byForm && <details className="or-follow">
         <summary>Follow-up {c.followUpDays ? `after ${c.followUpDays} working days, only if they do not answer` : '(turned off in Settings)'}</summary>
         <textarea className="textarea" rows={3} aria-label="Follow-up" maxLength={2000} value={d.followBody} disabled={locked || busy === 'rewrite'} onChange={(e) => setD({ ...d, followBody: e.target.value })} />
-      </details>
+        {c.followUps === 2 && c.followUpDays > 0 && (
+          <>
+            <p className="small muted or-top">Second and last, {c.followUpDays + 2} working days after that:</p>
+            <textarea className="textarea" rows={2} aria-label="Second follow-up" maxLength={2000} value={d.followBody2} disabled={locked || busy === 'rewrite'} onChange={(e) => setD({ ...d, followBody2: e.target.value })} placeholder="Empty: no second follow-up" />
+          </>
+        )}
+      </details>}
       {!locked && (
         <>
           <form
@@ -559,7 +832,7 @@ function EmailPaper({ c, k, o, onNext }: { c: OutreachCampaign; k: OutreachConta
             {changed ? (
               <>
                 <span className="grow small muted">You changed this email.</span>
-                <button className="btn" onClick={() => setD({ subject: k.subject, body: k.body, followBody: k.followBody })}>
+                <button className="btn" onClick={() => setD({ subject: k.subject, body: k.body, followBody: k.followBody, followBody2: k.followBody2 ?? '' })}>
                   Undo
                 </button>
                 <button className="btn primary" disabled={!!busy || !d.subject.trim() || !d.body.trim()} onClick={() => void act('save', save)}>
@@ -568,19 +841,21 @@ function EmailPaper({ c, k, o, onNext }: { c: OutreachCampaign; k: OutreachConta
               </>
             ) : (
               <>
-                <button
+                {k.email && <button
                   className="btn ghost"
                   disabled={!!busy || !o.account || !!o.footerMissing}
                   title={o.account ? `Sends it to ${o.account} only` : 'Connect your email first'}
                   onClick={() => void act('test', async () => ui.toast(`Sent to ${(await invoke('outreach:testToMe', { id: c.id, contact: k.id })).to}. Only you got it.`, 'success'))}
                 >
                   {busy === 'test' ? 'Sending…' : 'Send me a test'}
-                </button>
+                </button>}
                 <span className="grow" />
                 <button className="btn" disabled={!!busy} onClick={() => void act('skip', async () => (onNext(), await invoke('outreach:removeContact', { id: c.id, contact: k.id })))}>
                   Leave them out
                 </button>
-                {k.state === 'drafted' ? (
+                {!k.email ? (
+                  <UseForm c={c} k={k} o={o} primary />
+                ) : k.state === 'drafted' ? (
                   <button className="btn primary" disabled={!!busy} onClick={() => void act('ok', async () => (await invoke('outreach:approve', { id: c.id, contacts: [k.id] }), onNext()))}>
                     <Icon name="check" size={14} /> Approve
                   </button>
@@ -604,7 +879,7 @@ function Emails({ c, o }: { c: OutreachCampaign; o: OutreachOverview }) {
   const order = { drafted: 0, approved: 1 } as Record<string, number>;
   const list = live(c).filter((k) => k.subject && k.body).sort((x, y) => (order[x.state] ?? 2) - (order[y.state] ?? 2));
   const k = list.find((x) => x.id === sel) ?? list[0];
-  const drafted = list.filter((x) => x.state === 'drafted');
+  const drafted = list.filter((x) => x.state === 'drafted' && x.email);
   if (!k) return <p className="or-none">{o.activity[c.id]?.writing ? 'The first emails are being written. They appear here one by one.' : 'No emails yet. Find businesses first, then press Write.'}</p>;
   const next = () => setSel(drafted.find((x) => x.id !== k.id)?.id ?? null);
   return (
@@ -642,6 +917,8 @@ function Emails({ c, o }: { c: OutreachCampaign; o: OutreachOverview }) {
 function Talk({ c, k }: { c: OutreachCampaign; k: OutreachContact }) {
   const { busy, act, ui } = useAct();
   const [text, setText] = useState(k.answer ?? '');
+  const [attach, setAttach] = useState(false);
+  const file = c.pitch?.file;
   useEffect(() => setText(k.answer ?? ''), [k.id, k.answer]);
   useEffect(() => {
     if (k.unread) void invoke('outreach:mark', { id: c.id, contact: k.id, unread: false }).catch(() => undefined);
@@ -690,8 +967,13 @@ function Talk({ c, k }: { c: OutreachCampaign; k: OutreachContact }) {
             >
               Never email them
             </button>
+            {file && (
+              <label className="row small">
+                <input type="checkbox" checked={attach} onChange={(e) => setAttach(e.target.checked)} /> Attach {file.name}
+              </label>
+            )}
             <span className="grow small muted or-right">{gap ? `Fill in ${gap} first` : ''}</span>
-            <button className="btn primary" disabled={!text.trim() || !!gap || !!busy} onClick={() => void act('send', async () => (await invoke('outreach:sendAnswer', { id: c.id, contact: k.id, text }), setText(''), ui.toast(`Sent to ${k.company}.`, 'success')))}>
+            <button className="btn primary" disabled={!text.trim() || !!gap || !!busy} onClick={() => void act('send', async () => (await invoke('outreach:sendAnswer', { id: c.id, contact: k.id, text, ...(attach && file ? { attach: true } : {}) }), setText(''), setAttach(false), ui.toast(`Sent to ${k.company}.`, 'success')))}>
               <Icon name="send" size={14} /> {busy === 'send' ? 'Sending…' : 'Send'}
             </button>
           </div>
@@ -805,9 +1087,19 @@ function Settings({ c, o, onGone }: { c: OutreachCampaign; o: OutreachOverview; 
               {[...new Set([2, 3, 4, 5, 7, 10, c.followUpDays])].filter(Boolean).sort((x, y) => x - y).map((n) => <option key={n} value={n}>{`after ${n} working days`}</option>)}
             </select>
           </label>
+          {c.followUpDays > 0 && (
+            <label className="row small">
+              How many
+              <select className="select" value={c.followUps ?? 1} onChange={(e) => patch({ followUps: Number(e.target.value) })}>
+                <option value={1}>1 follow-up</option>
+                <option value={2}>2 follow-ups</option>
+              </select>
+            </label>
+          )}
         </div>
         <p className="small muted">
           {`${o.sentToday} sent today from ${o.account ?? 'your email'}. `}
+          {c.followUps === 2 ? 'The second follow-up goes only for emails you approve from now on. ' : ''}
           {o.planNote ?? ''} Emails go out only while this PC is on and Keo is running.
         </p>
       </section>
@@ -834,9 +1126,9 @@ function Settings({ c, o, onGone }: { c: OutreachCampaign; o: OutreachOverview; 
 
 // ── One campaign ──────────────────────────────────────────────────────────────
 
-function Campaign({ c, o, onBack }: { c: OutreachCampaign; o: OutreachOverview; onBack: () => void }) {
+function Campaign({ c, o, first, onBack }: { c: OutreachCampaign; o: OutreachOverview; first?: Tab; onBack: () => void }) {
   const n = counts(c);
-  const [tab, setTab] = useState<Tab>(n.unread ? 'replies' : waitingEmails(c).length ? 'emails' : 'businesses');
+  const [tab, setTab] = useState<Tab>(first ?? (n.unread ? 'replies' : waitingEmails(c).length ? 'emails' : 'businesses'));
   const board: Array<[string, number, Tab]> = [
     ['Found', n.found, 'businesses'],
     ['Written', n.written, 'emails'],
@@ -878,7 +1170,7 @@ function Campaign({ c, o, onBack }: { c: OutreachCampaign; o: OutreachOverview; 
           </button>
         ))}
       </div>
-      {tab === 'businesses' && <Businesses c={c} a={o.activity[c.id]} />}
+      {tab === 'businesses' && <Businesses c={c} a={o.activity[c.id]} left={o.searchesLeft} />}
       {tab === 'emails' && <Emails c={c} o={o} />}
       {tab === 'replies' && <Replies c={c} o={o} />}
       {tab === 'settings' && <Settings c={c} o={o} onGone={onBack} />}
@@ -889,14 +1181,14 @@ function Campaign({ c, o, onBack }: { c: OutreachCampaign; o: OutreachOverview; 
 /** Outreach: from one sentence to real conversations, by email from the user's own account. */
 export function OutreachView() {
   const q = useInvoke('outreach:get', {}, { refreshOn: ['outreach:changed', 'jobs:changed'], pollMs: 30000 });
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<{ id: string; tab?: Tab } | null>(null);
   const o = q.data;
-  const c = useMemo(() => o?.campaigns.find((x) => x.id === sel) ?? null, [o, sel]);
+  const c = useMemo(() => o?.campaigns.find((x) => x.id === sel?.id) ?? null, [o, sel]);
   return (
     <div className="view">
       <div className="view-body or">
         <ErrorBanner error={o ? null : q.error} onRetry={() => void q.refresh()} />
-        {o && (c ? <Campaign key={c.id} c={c} o={o} onBack={() => setSel(null)} /> : <Home o={o} onOpen={(id) => { setSel(id); void q.refresh(); }} />)}
+        {o && (c ? <Campaign key={c.id} c={c} o={o} first={sel?.tab} onBack={() => setSel(null)} /> : <Home o={o} onOpen={(id, tab) => { setSel({ id, tab }); void q.refresh(); }} />)}
       </div>
     </div>
   );

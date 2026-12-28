@@ -545,6 +545,7 @@ export const invokeSchemas = {
           startHour: z.number().int().min(0).max(23).optional(),
           endHour: z.number().int().min(1).max(24).optional(),
           followUpDays: z.number().int().min(0).max(30).optional(),
+          followUps: z.union([z.literal(1), z.literal(2)]).optional(),
         })
         .strict(),
     })
@@ -556,15 +557,30 @@ export const invokeSchemas = {
   'outreach:removeContact': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60) }).strict(),
   'outreach:stopFinding': z.object({ id: z.string().min(4).max(60) }).strict(),
   'outreach:draft': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:redraft': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:coach': z.object({ id: z.string().min(4).max(60) }).strict(),
+  /** The answers and the link; a file is chosen by the user in a window, or taken away here. */
+  'outreach:setPitch': z
+    .object({
+      id: z.string().min(4).max(60),
+      asks: z.array(z.object({ q: z.string().max(200), a: z.string().max(600) }).strict()).max(8).optional(),
+      link: z.string().max(300).optional(),
+      removeFile: z.literal(true).optional(),
+    })
+    .strict(),
+  'outreach:pickFile': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:answersFromFile': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:useForm': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60) }).strict(),
   'outreach:rewrite': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), how: z.string().min(2).max(500) }).strict(),
   'outreach:testToMe': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60) }).strict(),
   'outreach:suggestAnswer': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), how: z.string().max(500).optional() }).strict(),
-  'outreach:sendAnswer': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), text: z.string().min(1).max(8000) }).strict(),
+  'outreach:sendAnswer': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), text: z.string().min(1).max(8000), attach: z.boolean().optional() }).strict(),
   'outreach:mark': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), unread: z.boolean().optional(), won: z.boolean().optional() }).strict(),
-  'outreach:editDraft': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), subject: z.string().max(200).optional(), body: z.string().max(4000).optional(), followBody: z.string().max(2000).optional() }).strict(),
+  'outreach:editDraft': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), subject: z.string().max(200).optional(), body: z.string().max(4000).optional(), followBody: z.string().max(2000).optional(), followBody2: z.string().max(2000).optional() }).strict(),
   'outreach:approve': z.object({ id: z.string().min(4).max(60), contacts: z.array(z.string().min(4).max(60)).max(500) }).strict(),
   'outreach:unapprove': z.object({ id: z.string().min(4).max(60), contacts: z.array(z.string().min(4).max(60)).max(500) }).strict(),
-  'outreach:start': z.object({ id: z.string().min(4).max(60) }).strict(),
+  'outreach:retry': z.object({ id: z.string().min(4).max(60), contact: z.string().min(4).max(60), email: z.string().max(254).optional() }).strict(),
+  'outreach:start': z.object({ id: z.string().min(4).max(60), at: z.string().datetime().optional() }).strict(),
   'outreach:pause': z.object({ id: z.string().min(4).max(60) }).strict(),
   'outreach:stop': z.object({ id: z.string().min(4).max(60) }).strict(),
   'outreach:checkReplies': empty,
@@ -1021,6 +1037,12 @@ export interface InvokeOutputs {
   'outreach:removeContact': { ok: true };
   'outreach:stopFinding': { ok: true };
   'outreach:draft': { written: number; failed: number; error: string | null };
+  'outreach:redraft': { written: number; failed: number; error: string | null };
+  'outreach:coach': import('./outreach').OutreachCampaign;
+  'outreach:setPitch': import('./outreach').OutreachCampaign;
+  'outreach:pickFile': import('./outreach').OutreachCampaign | null;
+  'outreach:answersFromFile': { asks: Array<{ q: string; a: string }>; missing: number };
+  'outreach:useForm': import('./outreach').OutreachContact;
   'outreach:rewrite': import('./outreach').OutreachContact;
   'outreach:testToMe': { to: string };
   'outreach:suggestAnswer': import('./outreach').OutreachContact;
@@ -1029,6 +1051,7 @@ export interface InvokeOutputs {
   'outreach:editDraft': import('./outreach').OutreachContact;
   'outreach:approve': { approved: number };
   'outreach:unapprove': { ok: true };
+  'outreach:retry': import('./outreach').OutreachContact;
   'outreach:start': import('./outreach').OutreachCampaign;
   'outreach:pause': { ok: true };
   'outreach:stop': { ok: true };

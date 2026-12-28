@@ -7,6 +7,15 @@ import { errorCode, errorMessage, KeoError } from '../util/errors';
 import type { HandlerMap } from './handlers';
 import { channelAllowed, type WindowRole } from './roles';
 
+/**
+ * A plain error Keo's own code wrote for the user: a whole sentence ("That address is already in
+ * this campaign."). System and library errors carry a code, another name, or no full stop.
+ */
+export function forTheUser(err: unknown): boolean {
+  if (!(err instanceof Error) || (err as { code?: unknown }).code !== undefined || !/^(Error|ProviderError|SmtpError)$/.test(err.name)) return false;
+  return /^[A-Z“"][^\n{}<>]{8,590}[.!?)”"]$/.test(err.message) && /\s/.test(err.message) && !/\b(undefined|null|NaN|is not a function|[A-Z]{2,}_[A-Z_]+)\b|\bat .+:\d+/.test(err.message);
+}
+
 /** Minimal view of the sender used for validation (keeps this unit-testable). */
 export interface SenderInfo {
   senderId: number;
@@ -85,7 +94,7 @@ export async function dispatch(
   } catch (err) {
     const code = err instanceof KeoError ? err.code : errorCode(err);
     if (!(err instanceof KeoError)) log.error('ipc.handler_error', { channel: ch, error: errorMessage(err) });
-    return { ok: false, error: { code, message: redactString(err instanceof KeoError ? err.message : 'Internal error. See Diagnostics.', 600) } };
+    return { ok: false, error: { code, message: redactString(err instanceof KeoError || forTheUser(err) ? errorMessage(err) : 'Internal error. See Diagnostics.', 600) } };
   }
 }
 

@@ -1,92 +1,12 @@
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { MyDetails } from '../src/shared/myDetails';
 import { emptyDetails } from '../src/main/agents/myDetails';
-import type { Outgoing } from '../src/main/email/compose';
-import type { MailFull, MailSummary } from '../src/main/email/emailService';
-import { addWorkingDays, classifyAnswer, footerFor, inHours, Outreach, parseList, theirWords } from '../src/main/outreach/outreach';
+import type { MailSummary } from '../src/main/email/emailService';
+import { addWorkingDays, classifyAnswer, footerFor, inHours, parseList, theirWords } from '../src/main/outreach/outreach';
+import { forTheUser } from '../src/main/ipc/router';
+import { smtpFailure } from '../src/main/email/smtp';
 import { outreachCapabilities } from '../src/main/capabilities/outreachTools';
-import { tempDir } from './helpers';
+import { camp, world, WED_10 } from './outreachWorld';
 
-/**
- * Outreach with a pretend mail account and a pretend clock: nothing is ever sent for real.
- * Wednesday 17 Dec 2025, 10:00 local time is the start (a working day, inside 9–17).
- */
-const WED_10 = new Date(2025, 11, 17, 10, 0, 0).getTime();
-
-function world(o: { details?: Partial<MyDetails>; connected?: boolean; failSend?: boolean; plan?: number; pages?: Record<string, string>; inbox?: MailSummary[]; draftAnswer?: string; bodies?: Record<string, string>; answer?: string; askFails?: string } = {}) {
-  let now = WED_10;
-  const sent: Outgoing[] = [];
-  const notes: string[] = [];
-  const asked: string[] = [];
-  const jobs = new Map<string, { state: string; error: string | null }>();
-  const inbox: MailSummary[] = o.inbox ?? [];
-  let n = 0;
-  const details: MyDetails = { ...emptyDetails(), fullName: 'Ada Okafor', headline: 'Social media for food businesses', address: { ...emptyDetails().address, line1: '12 Allen Avenue', city: 'Ikeja', country: 'Nigeria' }, ...o.details };
-  const out = new Outreach({
-    file: path.join(tempDir(), 'outreach.json'),
-    email: {
-      connected: () => o.connected ?? true,
-      address: () => 'ada@example.test',
-      fromHeader: () => ({ address: 'ada@example.test', name: 'Ada Okafor' }),
-      send: async (m) => {
-        if (o.failSend) throw new Error('535 login refused');
-        sent.push(m);
-        return { messageId: `<m${++n}@example.test>`, accepted: m.to, rejected: [] };
-      },
-      search: async (q) => inbox.filter((m) => !q.text || `${m.from} ${m.subject} ${m.snippet}`.toLowerCase().includes(q.text.toLowerCase())),
-      readThread: async (ref) => {
-        const m = inbox.find((x) => x.ref === ref);
-        if (!m) throw new Error('gone');
-        return { messages: [{ ...m, body: o.bodies?.[ref] ?? m.snippet, truncated: false, attachments: [] } satisfies MailFull] };
-      },
-      replyPlan: (ref) => ({ subject: `Re: ${inbox.find((x) => x.ref === ref)?.subject.replace(/^re:\s*/i, '')}`, inReplyTo: `<${ref}>`, references: ['<m1@example.test>'] }),
-    },
-    details: () => details,
-    ask: async (system, user) => {
-      asked.push(user);
-      if (o.askFails) throw new Error(o.askFails);
-      if (/answer a business that replied/.test(system)) return o.answer ?? JSON.stringify({ kind: 'interested', answer: 'Great, Friday at 10 works. Shall I call you?' });
-      if (/plan for reaching out/.test(system)) return JSON.stringify({ name: 'Lagos bakeries', audience: 'Bakeries in Lagos', offer: '', tone: 'friendly', question: 'What do you offer them?' });
-      if (/edit one short business email/.test(system)) return '```json\n{"subject":"Shorter","body":"Hi, three post ideas for you?","follow":"Still keen?"}\n```';
-      return o.draftAnswer ?? JSON.stringify([
-        { n: 1, subject: 'Your cakes on Instagram', body: 'Hi Sweet Crumbs, I loved your wedding cakes. I run social media for food shops — could I show you 3 post ideas?', follow: 'Just checking you saw my note.' },
-        { n: 2, subject: 'Posts for Bread Co', body: 'Hello Bread Co, your new Lekki shop looks great. I help bakeries post 3 times a week.', follow: 'One more idea: a weekly “fresh today” post.' },
-      ]);
-    },
-    fetchPage: async (url) => {
-      const t = o.pages?.[url];
-      if (t === undefined) throw new Error('404');
-      return { text: t, finalUrl: url };
-    },
-    planCap: () => ({ cap: o.plan ?? 100, note: o.plan ? 'Free plan' : null }),
-    startResearch: () => {
-      jobs.set('job_1', { state: 'running', error: null });
-      return { id: 'job_1' };
-    },
-    job: (id) => jobs.get(id) ?? null,
-    stopJob: (id) => void jobs.set(id, { state: 'cancelled', error: null }),
-    notify: (t, b) => void notes.push(`${t}: ${b}`),
-    changed: () => undefined,
-    audit: () => undefined,
-    now: () => now,
-    random: () => 0.5,
-  });
-  return {
-    out,
-    sent,
-    notes,
-    asked,
-    jobs,
-    inbox,
-    details,
-    at: (t: number) => (now = t),
-    later: (ms: number) => (now += ms),
-    get now() {
-      return now;
-    },
-  };
-}
 
 const LIST = 'Sweet Crumbs, hello@sweetcrumbs.test, sweetcrumbs.test\nBread Co, info@breadco.test, https://breadco.test\nnot a contact line';
 
@@ -96,7 +16,6 @@ async function ready(w: ReturnType<typeof world>) {
   await w.out.draft(c.id);
   return w.out.overview().campaigns.find((x) => x.id === c.id)!;
 }
-const camp = (w: ReturnType<typeof world>, id: string) => w.out.overview().campaigns.find((x) => x.id === id)!;
 
 describe('Outreach basics', () => {
   it('reads a pasted list, and says what kind of answer an email is', () => {
@@ -236,6 +155,100 @@ describe('Only what the user approved is sent', () => {
     expect(camp(w, c.id).state).toBe('paused');
     expect(camp(w, c.id).note).toMatch(/3 errors/);
     expect(w.notes.join()).toMatch(/Outreach paused/);
+  });
+});
+
+describe('What the page tells the user', () => {
+  it('Keo’s own words reach them; system and library errors do not', () => {
+    for (const m of ['That is the address that did not work.', 'Connect your email first (Settings → Email).', 'This email is still empty.']) expect(forTheUser(new Error(m))).toBe(true);
+    for (const e of [new TypeError('Cannot read properties of undefined.'), Object.assign(new Error('Not found.'), { code: 'ENOENT' }), new Error('database is not open'), new Error('SQLITE_BUSY: The file is locked.'), new Error('Failed at C:/x/y.js at run (a.js):12.'), 'text']) expect(forTheUser(e)).toBe(false);
+  });
+});
+
+describe('Emails that do not get through', () => {
+  const four = JSON.stringify([1, 2, 3].map((n) => ({ n, subject: `Hello ${n}`, body: `Body ${n}`, follow: 'Nudge' })));
+  const queue = async (w: ReturnType<typeof world>, list: string) => {
+    const c = w.out.create({ name: 'x', audience: 'x', offer: 'x' });
+    w.out.addList(c.id, list);
+    await w.out.draft(c.id);
+    w.out.approve(c.id, camp(w, c.id).contacts.map((k) => k.id));
+    w.out.start(c.id);
+    await w.out.tick();
+    return c.id;
+  };
+
+  it('with no internet the approved email waits and goes later, once; a line that broke halfway is never sent again by itself', async () => {
+    let fail: Error | null = smtpFailure(Object.assign(new Error('getaddrinfo ENOTFOUND smtp.gmail.com'), { code: 'EDNS', syscall: 'getaddrinfo' }));
+    const w = world({ failSend: () => fail, draftAnswer: four });
+    const id = await queue(w, 'A, a@a.test\nB, b@b.test');
+    for (let i = 0; i < 5; i++) {
+      w.later(6 * 60_000);
+      await w.out.tick();
+    }
+    expect(camp(w, id)).toMatchObject({ state: 'sending', failStreak: 0, note: expect.stringMatching(/tries again/) });
+    expect(camp(w, id).contacts[0]!.state).toBe('approved');
+    fail = null;
+    w.later(6 * 60_000);
+    await w.out.tick();
+    expect(w.sent.map((m) => m.to[0])).toEqual(['a@a.test']);
+    expect(camp(w, id).note).toBeNull();
+    fail = smtpFailure(Object.assign(new Error('Connection closed unexpectedly'), { code: 'ECONNECTION' }));
+    w.later(6 * 60_000);
+    await w.out.tick();
+    const b = camp(w, id).contacts[1]!;
+    expect(b).toMatchObject({ state: 'failed', error: expect.stringMatching(/Sent folder/) });
+    fail = null;
+    w.later(6 * 60_000);
+    await w.out.tick();
+    expect(w.sent).toHaveLength(1);
+    // The user tries again: it needs their OK once more.
+    expect(w.out.retry(id, b.id).state).toBe('drafted');
+  });
+
+  it('an inbox or a send that never answers does not hold up the queue', async () => {
+    let stuck: 'inbox' | 'send' | null = null;
+    const w = world({ stalled: () => stuck, draftAnswer: four });
+    const id = await queue(w, 'A, a@a.test\nB, b@b.test\nC, c@c.test');
+    expect(w.sent).toHaveLength(1);
+    stuck = 'inbox';
+    w.later(11 * 60_000);
+    await w.out.tick();
+    expect(w.sent).toHaveLength(2);
+    stuck = 'send';
+    w.later(6 * 60_000);
+    await w.out.tick();
+    // It may have gone: never sent again by itself.
+    expect(camp(w, id).contacts[2]).toMatchObject({ state: 'failed', error: expect.stringMatching(/did not answer in time\. It may still have arrived/) });
+  });
+
+  it('a dead address offers the others on their page; three of them pause the campaign', async () => {
+    const w = world({ draftAnswer: four, pages: { 'https://a.test/': 'Write to a@a.test, hello@a.test or someone@other.test' } });
+    const id = await queue(w, 'A, a@a.test, https://a.test/\nB, b@b.test\nC, c@c.test\nD, d@d.test');
+    const d = camp(w, id).contacts[3]!;
+    w.out.editDraft(id, d.id, { subject: 'Hello', body: 'Hi D' });
+    w.out.approve(id, [d.id]);
+    for (let i = 0; i < 2; i++) {
+      w.later(6 * 60_000);
+      await w.out.tick();
+    }
+    expect(w.sent).toHaveLength(3);
+    for (const e of ['a@a.test', 'b@b.test', 'c@c.test']) w.inbox.push({ ref: `inbox:${e}`, from: 'mailer-daemon@googlemail.com', fromName: '', to: [], cc: [], subject: 'Delivery Status Notification (Failure)', date: new Date(w.now).toISOString(), unread: true, snippet: `Address not found: ${e}` });
+    await w.out.checkReplies();
+    expect(camp(w, id)).toMatchObject({ state: 'paused', note: expect.stringMatching(/3 emails were not delivered/) });
+    const a = camp(w, id).contacts[0]!;
+    expect(a.others).toEqual(['hello@a.test']);
+    expect(() => w.out.retry(id, a.id)).toThrow(/another one/);
+    expect(() => w.out.retry(id, a.id, 'd@d.test')).toThrow(/already in this campaign/);
+    expect(w.out.retry(id, a.id, 'hello@a.test')).toMatchObject({ email: 'hello@a.test', state: 'drafted', approvedHash: null, sentAt: null, reply: null });
+    // Carrying on counts from here, and the new address goes only after a new OK.
+    w.out.start(id);
+    w.later(6 * 60_000);
+    await w.out.tick();
+    expect(w.sent.at(-1)!.to).toEqual(['d@d.test']);
+    w.out.approve(id, [a.id]);
+    w.later(6 * 60_000);
+    await w.out.tick();
+    expect(w.sent.at(-1)!.to).toEqual(['hello@a.test']);
   });
 });
 

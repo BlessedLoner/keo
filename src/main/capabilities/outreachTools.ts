@@ -14,7 +14,7 @@ export function outreachCapabilities(d: { outreach: () => Outreach }): AnyCapabi
     version: '1.0.0',
     title: 'Add contacts to an outreach campaign',
     description:
-      'Add businesses you found to an outreach campaign (the campaign id is in your task). For each: company, website, email, source = the exact page address where that email is shown on the business’s own site (Keo opens it to check; addresses not on it are refused, never guess one), does = what they do in a few words, fit = why the user’s offer suits them (one short honest sentence), fact = one real specific thing from their site, and name/role only when the page gives a contact person. Nothing is emailed: the user reviews drafts later.',
+      'Add businesses you found to an outreach campaign (the campaign id is in your task). For each: company, website, email, source = the exact page address where that email is shown on the business’s own site (Keo opens it to check; addresses not on it are refused, never guess one), does = what they do in a few words, fit = why the user’s offer suits them (one short honest sentence), fact = one real specific thing from their site, match = how likely they can say yes to this offer (strong, possible or weak), check = one rule on their site the user must be sure of first (empty when none), and name/role only when the page gives a contact person. When their site shows no address but has a contact form: leave email empty and give the form’s page as source. Nothing is emailed: the user reviews drafts later.',
     input: z
       .object({
         campaign: z.string().min(4).max(60),
@@ -24,11 +24,13 @@ export function outreachCapabilities(d: { outreach: () => Outreach }): AnyCapabi
               .object({
                 company: z.string().trim().min(1).max(120),
                 website: z.string().trim().max(300).default(''),
-                email: z.string().trim().min(5).max(254),
+                email: z.string().trim().max(254).default(''),
                 source: z.string().trim().min(8).max(300),
                 does: z.string().trim().max(160).default(''),
                 fit: z.string().trim().max(240).default(''),
                 fact: z.string().trim().max(400).default(''),
+                match: z.enum(['strong', 'possible', 'weak']).optional(),
+                check: z.string().trim().max(240).default(''),
                 name: z.string().trim().max(80).default(''),
                 role: z.string().trim().max(80).default(''),
               })

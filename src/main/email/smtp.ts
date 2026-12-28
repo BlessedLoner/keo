@@ -16,12 +16,14 @@ export interface MailSender {
 }
 
 /** SMTP errors raised before the message was handed over: nothing was sent. */
-const NOT_SENT = new Set(['EAUTH', 'ECONNECTION', 'EDNS', 'ETLS', 'EENVELOPE', 'ENOAUTH', 'EOAUTH2']);
+const NOT_SENT = new Set(['EAUTH', 'EDNS', 'EENVELOPE', 'ENOAUTH', 'EOAUTH2']);
 
 export class SmtpError extends Error {
   constructor(
     message: string,
     readonly notSent: boolean,
+    /** The mail server was never reached (no internet): the same message can simply go later. */
+    readonly offline = false,
   ) {
     super(message);
   }
@@ -29,16 +31,20 @@ export class SmtpError extends Error {
 
 export function smtpFailure(e: unknown): SmtpError {
   const code = (e as { code?: string })?.code ?? '';
-  const notSent = NOT_SENT.has(code);
+  const { syscall, message: words } = (e ?? {}) as { syscall?: string; message?: string };
+  // The library uses the same codes for a line that drops halfway through, when the message may have
+  // arrived: only a connection that was never made is sure to have sent nothing.
+  const offline = code === 'EDNS' || syscall === 'connect' || syscall === 'getaddrinfo' || /^(connection timeout|greeting never received)/i.test(words ?? '');
+  const notSent = offline || NOT_SENT.has(code);
   const message =
     code === 'EAUTH' || code === 'ENOAUTH'
       ? 'The mail server refused the login for sending. Check the app password.'
       : code === 'EENVELOPE'
         ? 'The mail server refused the recipients.'
-        : code === 'ECONNECTION' || code === 'EDNS' || code === 'ETLS'
+        : offline
           ? 'Could not reach the outgoing mail server (check the server, port and your internet connection).'
-          : 'The outgoing mail server failed while sending.';
-  return new SmtpError(message, notSent);
+          : 'The connection to the outgoing mail server broke while sending.';
+  return new SmtpError(message, notSent, offline);
 }
 
 export const smtpSender: MailSender = {

@@ -219,7 +219,7 @@ export function MyDetailsSettings({ s, patch }: { s: Settings; patch: Patch }) {
       <section className="card" aria-label="Helpers at once">
         <div className="row" style={{ gap: 8 }}>
           <label htmlFor="md-max" className="grow">Helpers working at once (each has its own browser window; more use more memory)</label>
-          <select id="md-max" className="select" value={s.agent.maxHelpers} onChange={(e) => void patch({ agent: { maxHelpers: Number(e.target.value) } })}>
+          <select id="md-max" className="select" style={{ width: 80, flex: 'none' }} value={s.agent.maxHelpers} onChange={(e) => void patch({ agent: { maxHelpers: Number(e.target.value) } })}>
             {[1, 2, 3, 4, 5, 6].map((n) => (
               <option key={n} value={n}>{n}</option>
             ))}

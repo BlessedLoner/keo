@@ -70,6 +70,8 @@ export class WebService {
   ) {}
 
   private cloud: CloudSearch | null = null;
+  /** DuckDuckGo refused: asking again soon only makes it longer (and spends the user's AI on tries). */
+  private restUntil = 0;
 
   /** Lets search go through Keo Cloud when the user is signed in to their Keo account. */
   useCloud(c: CloudSearch): void {
@@ -127,6 +129,7 @@ export class WebService {
 
   /** DuckDuckGo's HTML results page (a fixed public host), parsed to titles, links and snippets; ads are skipped. */
   async searchDuckDuckGo(query: string, opts: { count: number; freshness?: string; safesearch: 'off' | 'moderate' | 'strict' }, signal: AbortSignal): Promise<SearchResult[]> {
+    if (Date.now() < this.restUntil) throw new CapabilityError('rate_limit', 'Web search is refusing Keo for now. Do not search again in this task: work with pages you can open directly, or finish and say that web search ran out.', { retryable: false });
     const form = new URLSearchParams({ q: query, kl: 'wt-wt', kp: opts.safesearch === 'strict' ? '1' : opts.safesearch === 'off' ? '-2' : '-1' });
     const df = { pd: 'd', pw: 'w', pm: 'm', py: 'y' }[opts.freshness ?? ''];
     if (df) form.set('df', df);
@@ -137,10 +140,12 @@ export class WebService {
       if (signal.aborted) throw new CapabilityError('cancelled', 'Search cancelled.');
       throw new CapabilityError('network', `Could not reach DuckDuckGo: ${(e as Error).message}`, { retryable: true });
     }
+    if (res.status === 429 || res.status === 202) this.restUntil = Date.now() + 5 * 60_000;
     if (res.status === 429 || res.status === 202) throw new CapabilityError('rate_limit', 'DuckDuckGo is limiting searches right now. Wait a minute, or add a Brave Search key in Settings → Web search.', { retryable: true });
     if (!res.ok) throw new CapabilityError('search_failed', `DuckDuckGo returned HTTP ${res.status}.`, { retryable: res.status >= 500 });
     const { text: html } = await readCapped(res, MAX_PAGE_BYTES);
     const results = parseDuckDuckGo(html).slice(0, Math.min(20, Math.max(1, opts.count)));
+    if (!results.length && /anomaly|captcha|challenge/i.test(html)) this.restUntil = Date.now() + 5 * 60_000;
     if (!results.length && /anomaly|captcha|challenge/i.test(html)) throw new CapabilityError('rate_limit', 'DuckDuckGo asked for a human check, so Keo stopped. Try again later, or add a Brave Search key in Settings → Web search.', { retryable: false });
     this.log.info('web.search', { engine: 'duckduckgo', results: results.length, queryLength: query.length });
     return results;
