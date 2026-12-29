@@ -26,7 +26,7 @@ export type { ProjectSummary, RenderJob };
 import { namesFor, type WordFix } from '../../shared/studioProofread';
 import { captionLines, dropLoops, pieces, readWav, spreadWords, voicedSpans, wavOf, type CaptionLine, type Word } from './captions';
 import { planCleanup, punchIns, type CleanupPlan } from './cleanup';
-import { SFX, sfxWav, type SfxKind } from './sfx';
+import { effectInfo } from './sfx';
 import type { PeopleSample } from '../../shared/studioClipFrame';
 import { pictureEnergy } from '../../shared/studioClips';
 import { aacRange, extractAac } from './audioTrack';
@@ -210,7 +210,7 @@ export class StudioService {
   readonly sounds: SoundLibrary;
 
   constructor(private readonly d: StudioDeps) {
-    this.sounds = new SoundLibrary({ dir: path.join(d.dir, 'library'), measure: async (f) => (await this.probeFile(f, 'audio').catch(() => null))?.duration ?? null, ...(d.now ? { now: d.now } : {}) });
+    this.sounds = new SoundLibrary({ dir: path.join(d.dir, 'library'), effectsDir: path.join(d.dir, 'sfx'), measure: async (f) => (await this.probeFile(f, 'audio').catch(() => null))?.duration ?? null, ...(d.now ? { now: d.now } : {}) });
     fs.mkdirSync(d.dir, { recursive: true });
   }
 
@@ -2760,16 +2760,14 @@ export class StudioService {
   }
 
   /** One of Keo's own sound effects as media of the project (made once, in Keo's folder). */
-  soundEffect(id: string, kind: SfxKind): { project: Project; asset: Asset } {
+  soundEffect(id: string, kind: string): { project: Project; asset: Asset } {
     const p = this.get(id);
-    const dir = path.join(this.d.dir, 'sfx');
-    const file = path.join(dir, `${kind}.wav`);
+    const info = effectInfo(kind);
+    const file = this.sounds.effectFile(kind);
+    if (!info || !file) throw new StudioError(`Keo has no sound effect “${kind}”.`);
     const have = p.assets.find((a) => path.resolve(a.path).toLowerCase() === file.toLowerCase());
-    if (have && fs.existsSync(file)) return { project: p, asset: have };
-    fs.mkdirSync(dir, { recursive: true });
-    if (!fs.existsSync(file)) fs.writeFileSync(file, sfxWav(kind));
     if (have) return { project: p, asset: have };
-    const asset: Asset = { id: `as_${crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10)}`, kind: 'audio', path: file, name: `${SFX[kind].label} (Keo sound effect)`, duration: SFX[kind].seconds, width: 0, height: 0, hasAudio: true };
+    const asset: Asset = { id: `as_${crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10)}`, kind: 'audio', path: file, name: `${info.label} (Keo sound effect)`, duration: info.seconds, width: 0, height: 0, hasAudio: true };
     const stack = this.undo.get(id) ?? [];
     stack.push(p);
     this.undo.set(id, stack);
@@ -2789,7 +2787,7 @@ export class StudioService {
     if (!s) throw new StudioError('That sound is not in the library.');
     const role = o.role ?? s.kind;
     let asset: Asset;
-    if (s.builtIn) asset = this.soundEffect(id, s.id.slice(4) as SfxKind).asset;
+    if (s.builtIn) asset = this.soundEffect(id, s.id.slice(4)).asset;
     else {
       const file = this.sounds.file(soundId);
       if (!file) throw new StudioError(`The file of “${s.name}” is missing.`);
@@ -2810,6 +2808,7 @@ export class StudioService {
     const clip = track.clips.filter((c) => c.type === 'audio' && c.assetId === asset.id).sort((a, b) => Math.abs(a.start - at) - Math.abs(b.start - at))[0]!;
     // Music fades out with the end of the video.
     if (role === 'music' && clip.duration > 3) r = this.mergeLast(id, { op: 'set', clip: clip.id, fadeIn: 0.5, fadeOut: 1.5 });
+    this.sounds.used(soundId);
     this.d.log.info('studio.sound_used', { role, builtIn: !!s.builtIn });
     return { project: r.project, clip: clip.id };
   }

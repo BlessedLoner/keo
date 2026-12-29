@@ -4,6 +4,7 @@ import { CHARACTER_PICTURE_USD, REAL_PICTURE_USD, motionCloneCost, MUSIC_SECONDS
 import path from 'node:path';
 import { z } from 'zod';
 import { EditOp, FORMATS, isAV, LOOKS, MOTION_ICONS, MOTION_PIECE_INFO, MOTION_PIECES, MOTION_PLACES, projectDuration, TextStyle, timelineWords, type FormatId, type LookId, type Project, type StudioAsk } from '../../shared/studio';
+import { EFFECT_KINDS } from '../../shared/studioSounds';
 import { rhythm, type Recipe as LearnedRecipe } from '../../shared/studioRecipe';
 import { PresetError, presetOps, PRESETS, type PresetId } from '../../shared/studioPresets';
 import { STYLES, type StyleId } from '../../shared/studioStyles';
@@ -28,7 +29,7 @@ function chooseShotModel(i: { model: string; assetId?: string | undefined; refer
 }
 import { Storyboard } from '../../shared/studioFaceless';
 import { captionLines } from '../studio/captions';
-import { SFX, type SfxKind } from '../studio/sfx';
+import { SFX } from '../studio/sfx';
 import { Mp4Reader } from '../studio/mp4';
 import { kindOfFile, StudioError, type StudioService } from '../studio/studioService';
 import { errorMessage } from '../util/errors';
@@ -826,16 +827,16 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     ...simple({
       id: 'studio.sound_effect',
       title: 'Add sound effects',
-      description: `Add Keo’s own sound effects (${Object.keys(SFX).join(', ')}) at the given timeline seconds, on the Effects track: whoosh or swipe on a cut or B-roll coming in, pop or click when text or a sticker appears, ding for a highlight, riser before a reveal (place it so it ends at the reveal), boom on a big moment. Use them sparingly.`,
+      description: `Add one of Keo’s own sound effects at the given timeline seconds, on the Effects track: whoosh or swipe on a cut or B-roll coming in, pop or click when text or a sticker appears, ding for a highlight, riser before a reveal (place it so it ends at the reveal), boom on a big moment. kind: ${Object.keys(SFX).join(', ')}, or the id of any other of Keo’s 230+ effects (sfx_…, found with studio__sounds: fights, camera, typing, magic, nature, horror, games, crowds, everyday things…). Choose what fits the picture and vary them; use them sparingly.`,
       summary: 'Add sound effects',
     }),
-    input: z.object({ projectId: ProjectId.optional(), kind: z.enum(Object.keys(SFX) as [SfxKind, ...SfxKind[]]), at: z.array(z.number().min(0).max(86400)).min(1).max(100), volume: z.number().min(0).max(2).default(0.6) }).strict(),
+    input: z.object({ projectId: ProjectId.optional(), kind: z.string().regex(/^(sfx_)?[A-Za-z0-9]{3,24}$/), at: z.array(z.number().min(0).max(86400)).min(1).max(100), volume: z.number().min(0).max(2).default(0.6) }).strict(),
     output: State.extend({ changes: z.array(z.string()) }),
     timeoutMs: 30_000,
     auditView: (i) => ({ kind: i.kind, count: i.at.length }),
     async execute(i) {
       const p = run(() => s.resolve(i.projectId));
-      const { asset } = run(() => s.soundEffect(p.id, i.kind));
+      const { asset } = run(() => s.soundEffect(p.id, i.kind.replace(/^sfx_/, '')));
       const r = run(() => s.edit(p.id, i.at.map((t) => ({ op: 'add_audio' as const, assetId: asset.id, trackName: 'Effects', start: Math.max(0, t), volume: i.volume }))));
       return { ...state(s, r.project), changes: r.changes };
     },
@@ -2171,7 +2172,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
       id: 'studio.sounds',
       title: 'Find sounds in the library',
       description:
-        'Search the user’s sound library (their own music and sound effects, for all projects, plus Keo’s whoosh, pop, click, ding, riser, boom and swipe). kind music|effect; genre (music: hip-hop, afrobeats, amapiano, pop, rnb, lofi, electronic, house, rock, cinematic, ambient, acoustic, gospel, corporate, funny; effects: whoosh, pop, click, riser, impact, ding, swipe, glitch, laugh, applause, typing); query matches names and tags. Use it when the user names a sound or a style, and before choosing music. Then studio__use_sound.',
+        `Search the user’s sound library (their own music and sound effects, for all projects, plus Keo’s own 230+ sound effects). kind music|effect; genre (music: hip-hop, afrobeats, amapiano, pop, rnb, lofi, electronic, house, rock, cinematic, ambient, acoustic, gospel, corporate, funny; effects: ${EFFECT_KINDS.join(', ')}); query matches names and what people call them (money, punch, scary, rain, wrong answer…). Use it when the user names a sound or a style, and before choosing music. Then studio__use_sound.`,
       summary: 'Search the sound library',
     }),
     input: z.object({ query: z.string().max(200).optional(), kind: z.enum(['music', 'effect']).optional(), genre: z.string().max(40).optional() }).strict(),

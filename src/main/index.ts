@@ -2,6 +2,7 @@ import { Mp4Reader } from './studio/mp4';
 import { BUILD_SCHEMES, BuildHost, isBuildPageNavigation, isStudyNavigation } from './build/host';
 import { CANVAS_EDIT_JS, CANVAS_FONTS } from './pictures/canvasEdit';
 import { voicedSpans, wavOf } from './studio/captions';
+import { soundsSmoke } from './studio/soundSmoke';
 import { clipsSmoke } from './studio/clipSmoke';
 import { LOOKS, projectDuration, type EditOp } from '../shared/studio';
 import { presetOps, type PresetId, type PresetOptions } from '../shared/studioPresets';
@@ -122,8 +123,8 @@ function registerAppProtocol(): void {
       }
       return file ? serveFile(file, request.headers.get('range')) : new Response('Not found', { status: 404 });
     }
-    // A sound of the user's library (to listen to before adding it).
-    const sound = /^\/sound\/(sn_[A-Za-z0-9]{4,24})$/.exec(url.pathname);
+    // A sound of the library, the user's or Keo's own (to listen to before adding it).
+    const sound = /^\/sound\/((?:sn|sfx)_[A-Za-z0-9]{3,24})$/.exec(url.pathname);
     if (sound) {
       const file = services?.studio.sounds.file(sound[1]!) ?? null;
       return file ? serveFile(file, request.headers.get('range')) : new Response('Not found', { status: 404 });
@@ -1228,6 +1229,27 @@ function studioSampleMedia(dir: string): { pic: string; tone: string } {
 }
 
 /** Clips from a real 17-minute video (made on the spot): right place, right sound, right shape. */
+async function soundEffectsSmoke(win: BrowserWindow): Promise<Record<string, unknown>> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-sounds-smoke-'));
+  try {
+    win.webContents.setBackgroundThrottling(false);
+    return await soundsSmoke(
+      services!.studio,
+      (code) => win.webContents.executeJavaScript(code, true),
+      async () => {
+        win.setSize(1360, 860);
+        win.showInactive();
+        await new Promise((r) => setTimeout(r, 1200));
+        return (await win.webContents.capturePage()).toPNG().toString('base64');
+      },
+      dir,
+      studioSampleMedia(dir).pic,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+
 async function longVideoSmoke(): Promise<Record<string, unknown>> {
   const s = services!;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-clips-smoke-'));
@@ -2426,6 +2448,13 @@ function runSmoke(win: BrowserWindow): void {
         )) as Record<string, unknown>;
       } catch (e) {
         result = { error: errorMessage(e) };
+      }
+      // KEO_SMOKE_ONLY=sounds: only Keo's sound effects (about a minute).
+      if (process.env.KEO_SMOKE_ONLY === 'sounds') {
+        result.sounds = await soundEffectsSmoke(win).catch((e: unknown) => ({ error: errorMessage(e) }));
+        if (out) fs.writeFileSync(out, JSON.stringify(result, null, 2));
+        app.quit();
+        return;
       }
       try {
         result.clips = await longVideoSmoke();

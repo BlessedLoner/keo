@@ -3,7 +3,10 @@ import { EaseEditor } from './EaseEditor';
 import { clipEnd, findClip, KEY_PROPS, projectDuration, TRANSITIONS, volumeAt, type Asset, type Clip, type EditOp, type Key, type KeyProp, type Project, type Track, type Transition } from '@shared/studio';
 import { closeUp, magneticMove, magneticTrimEnd, magneticTrimStart, mainTrack } from '@shared/studioTimeline';
 import { Icon } from '../components/Icon';
+import { useUi } from '../components/ui';
+import { errText, invoke } from '../lib/api';
 import { playhead } from './playhead';
+import { SOUND_DRAG } from './SoundShelf';
 import { useFilmstrip, useWaveform } from './thumbs';
 
 /**
@@ -97,6 +100,8 @@ interface RowApi {
   setRenaming: (id: string | null) => void;
   magnetic: boolean;
   resize: (id: string, h: number | null) => void;
+  /** A sound of the library dropped on the timeline (`music:…` or `effect:…`). */
+  onSound: (dragged: string, at: number) => void;
 }
 
 const fmtClock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}.${String(Math.floor((s % 1) * 100)).padStart(2, '0')}`;
@@ -143,6 +148,12 @@ export function Timeline({
   /** The main video track stays packed: moves reorder it, trims and deletes close the gaps. */
   magnetic?: boolean;
 }) {
+  const ui = useUi();
+  const onSound = (dragged: string, at: number) => {
+    const [role, sound] = dragged.split(':');
+    if (!sound) return;
+    void invoke('studio:soundUse', { id: project.id, sound, at: Math.max(0, at), role: role === 'music' ? 'music' : 'effect' }).catch((e: unknown) => ui.error(errText(e)));
+  };
   const area = useRef<HTMLDivElement>(null);
   const [cutMenu, setCutMenu] = useState<{ clip: string; x: number; y: number } | null>(null);
   const [easeMenu, setEaseMenu] = useState<{ clip: string; at: number; x: number; y: number } | null>(null);
@@ -424,6 +435,7 @@ export function Timeline({
   // One stable object for the tracks (its fields are refreshed every render).
   const api = useRef<RowApi>(null as unknown as RowApi);
   api.current = {
+    onSound,
     pps,
     project,
     selected,
@@ -837,13 +849,19 @@ const TrackRow = memo(function TrackRow({
       style={{ height: rowH * Math.max(1, lanes.count) + (keyLanes.length ? keyLanes.length * KEY_LANE_H + 4 : 0) }}
       data-track={t.id}
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('application/x-keo-asset') || e.dataTransfer.types.includes('application/x-keo-text')) e.preventDefault();
+        if (e.dataTransfer.types.includes(SOUND_DRAG) || e.dataTransfer.types.includes('application/x-keo-asset') || e.dataTransfer.types.includes('application/x-keo-text')) e.preventDefault();
       }}
       onDrop={(e) => {
         const x = a();
         if (e.dataTransfer.types.includes('application/x-keo-text')) {
           e.preventDefault();
           x.onEdit([{ op: 'add_text', text: 'Your text', start: x.snap(x.timeAt(e.clientX), ''), duration: 3, ...(t.kind === 'text' ? { track: t.id } : {}) }]);
+          return;
+        }
+        const sound = e.dataTransfer.getData(SOUND_DRAG);
+        if (sound) {
+          e.preventDefault();
+          x.onSound(sound, x.snap(x.timeAt(e.clientX), ''));
           return;
         }
         const assetId = e.dataTransfer.getData('application/x-keo-asset');

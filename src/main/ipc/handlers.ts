@@ -684,7 +684,11 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       studioCall(() => s.studio.deleteRecipe(recipe));
       return { ok: true as const };
     },
-    'studio:sounds': ({ query, kind, genre }) => s.studio.sounds.list({ ...(query ? { query } : {}), ...(kind ? { kind } : {}), ...(genre ? { genre } : {}) }),
+    'studio:sounds': ({ query, kind, genre, only }) => s.studio.sounds.list({ ...(query ? { query } : {}), ...(kind ? { kind } : {}), ...(genre ? { genre } : {}), ...(only ? { only } : {}) }),
+    'studio:soundFav': ({ sound, on }) => {
+      studioCall(() => s.studio.sounds.favourite(sound, on));
+      return { ok: true as const };
+    },
     'studio:soundsAdd': async ({ paths, kind }) => {
       const files = paths ?? (host.pickMedia ? await host.pickMedia() : []);
       return s.studio.sounds.add(files, kind ? { kind } : {}).catch(studioErr);

@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EFFECT_KINDS, findSounds, guessSound, MUSIC_GENRES, type EffectKind, type MusicGenre, type Sound } from '../../shared/studioSounds';
-import { SFX, type SfxKind } from './sfx';
+import { effectInfo, SFX, sfxWav, type SfxKind } from './sfx';
+import { CATALOGUE } from './sfxCatalogue';
+import { SFX_SHAPES } from './sfxShapes';
 
 /**
  * The user's sound library, shared by all their Studio projects: music and sound effects they
@@ -19,6 +21,8 @@ export class SoundLibrary {
   constructor(
     private readonly d: {
       dir: string;
+      /** Where Keo's own effects are kept once made. */
+      effectsDir?: string;
       /** A sound file's length in seconds (null: not a sound Keo can use). */
       measure: (file: string) => Promise<number | null>;
       now?: () => Date;
@@ -46,16 +50,73 @@ export class SoundLibrary {
 
   /** Keo's own sound effects, as library entries. */
   private builtIns(): Sound[] {
-    return (Object.keys(SFX) as SfxKind[]).map((k) => ({ id: `sfx_${k}`, name: `${SFX[k].label} (Keo)`, kind: 'effect', genre: BUILT_IN_GENRE[k], tags: ['keo'], duration: SFX[k].seconds, addedAt: '', builtIn: true }));
+    const first = (Object.keys(SFX) as SfxKind[]).map((k): Sound => ({ id: `sfx_${k}`, name: SFX[k].label, kind: 'effect', genre: BUILT_IN_GENRE[k], tags: ['keo'], duration: SFX[k].seconds, addedAt: '', builtIn: true, shape: SFX_SHAPES[k] ?? '' }));
+    return first.concat(
+      CATALOGUE.map((e): Sound => ({ id: `sfx_${e.id}`, name: e.label, kind: 'effect', genre: e.kind, tags: ['keo', ...e.tags.split(' ')], duration: e.seconds, addedAt: '', builtIn: true, shape: SFX_SHAPES[e.id] ?? '' })),
+    );
   }
 
-  list(q: { query?: string; kind?: 'music' | 'effect'; genre?: string } = {}): Sound[] {
-    const mine = this.read().map(({ file: _f, ...s }) => s);
-    return findSounds([...mine, ...this.builtIns()], q);
+  private get marksFile(): string {
+    return path.join(this.d.dir, 'marks.json');
   }
 
-  /** The file behind one of the user's sounds (null: a built-in, or none). */
+  /** The user's favourites and what they used last (Keo's own effects too). */
+  private marks(): { fav: string[]; used: Record<string, string> } {
+    try {
+      const m = JSON.parse(fs.readFileSync(this.marksFile, 'utf8')) as { fav?: unknown; used?: unknown };
+      return { fav: Array.isArray(m.fav) ? m.fav.filter((x): x is string => typeof x === 'string') : [], used: m.used && typeof m.used === 'object' ? (m.used as Record<string, string>) : {} };
+    } catch {
+      return { fav: [], used: {} };
+    }
+  }
+
+  private saveMarks(m: { fav: string[]; used: Record<string, string> }): void {
+    fs.mkdirSync(this.d.dir, { recursive: true });
+    const tmp = `${this.marksFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(m));
+    fs.renameSync(tmp, this.marksFile);
+  }
+
+  /** Stars a sound, or takes the star away. */
+  favourite(id: string, on: boolean): void {
+    if (!this.get(id)) throw new SoundLibraryError('That sound is not in your library.');
+    const m = this.marks();
+    this.saveMarks({ ...m, fav: on ? [...new Set([...m.fav, id])] : m.fav.filter((x) => x !== id) });
+  }
+
+  /** Remembers that a sound was put in a video (the 40 latest). */
+  used(id: string): void {
+    const m = this.marks();
+    const used = Object.entries({ ...m.used, [id]: (this.d.now?.() ?? new Date()).toISOString() })
+      .sort((a, b) => b[1].localeCompare(a[1]))
+      .slice(0, 40);
+    this.saveMarks({ ...m, used: Object.fromEntries(used) });
+  }
+
+  /** The file of one of Keo's own effects, made the first time it is needed (null: no such effect). */
+  effectFile(kind: string): string | null {
+    if (!effectInfo(kind)) return null;
+    const dir = this.d.effectsDir ?? path.join(this.d.dir, 'sfx');
+    const file = path.join(dir, `${kind}.wav`);
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(dir, { recursive: true });
+      // Written whole, then named: an app closed half-way never leaves a broken sound behind.
+      fs.writeFileSync(`${file}.tmp`, sfxWav(kind));
+      fs.renameSync(`${file}.tmp`, file);
+    }
+    return file;
+  }
+
+  list(q: { query?: string; kind?: 'music' | 'effect'; genre?: string; only?: 'fav' | 'recent' } = {}): Sound[] {
+    const m = this.marks();
+    const fav = new Set(m.fav);
+    const all = [...this.read().map(({ file: _f, ...s }): Sound => s), ...this.builtIns()];
+    return findSounds(all.map((s) => ({ ...s, ...(fav.has(s.id) ? { fav: true } : {}), ...(m.used[s.id] ? { usedAt: m.used[s.id]! } : {}) })), q);
+  }
+
+  /** The file behind a sound, the user's or Keo's own (null: none). */
   file(id: string): string | null {
+    if (id.startsWith('sfx_')) return this.effectFile(id.slice(4));
     const s = this.read().find((x) => x.id === id);
     return s && fs.existsSync(s.file) ? s.file : null;
   }

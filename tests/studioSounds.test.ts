@@ -39,9 +39,10 @@ describe('Sound library', () => {
     const music = lib.list({ kind: 'music' });
     expect(music).toHaveLength(1);
     expect(fs.existsSync(lib.file(music[0]!.id)!)).toBe(true);
-    expect(lib.list({ kind: 'effect' }).map((s) => s.name)).toEqual(['cash register ding', 'Whoosh (Keo)', 'Pop (Keo)', 'Click (Keo)', 'Ding (Keo)', 'Riser (Keo)', 'Boom (Keo)', 'Swipe (Keo)']);
+    // The user's own first, then Keo's.
+    expect(lib.list({ kind: 'effect' }).slice(0, 8).map((s) => s.name)).toEqual(['cash register ding', 'Whoosh', 'Pop', 'Click', 'Ding', 'Riser', 'Boom', 'Swipe']);
     expect(lib.list({ query: 'log drum' }).map((s) => s.name)).toEqual(['Amapiano log drum groove']);
-    expect(lib.list({ kind: 'effect', genre: 'impact' }).map((s) => s.name)).toEqual(['Boom (Keo)']);
+    expect(lib.list({ kind: 'effect', genre: 'impact' }).map((s) => s.name)).toContain('Boom');
     // Re-sorted by the user.
     const moved = lib.update(music[0]!.id, { genre: 'house', tags: ['Party', 'party', 'night'] });
     expect([moved.genre, moved.tags]).toEqual(['house', ['party', 'night']]);

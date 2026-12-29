@@ -46,6 +46,20 @@ const check = (name, ok, detail) => {
 };
 
 const a = launch(1);
+// KEO_SMOKE_ONLY=sounds: just Keo's sound effects (about a minute).
+if (process.env.KEO_SMOKE_ONLY === 'sounds') {
+  const { look, ...s } = a.sounds ?? {};
+  if (process.env.KEO_SMOKE_LOOK && look) fs.writeFileSync(path.join(process.env.KEO_SMOKE_LOOK, 'sounds-look.png'), Buffer.from(look, 'base64'));
+  const said = s.error ?? JSON.stringify(s);
+  check('sounds: an effect of every kind plays to its end in the window', s.kinds >= 15 && s.wrong?.length === 0, said);
+  check('sounds: the Audio tab lists them all and finds one by what people call it', s.tab?.shown > 230 && s.tab?.name === 'Cash register', said);
+  check('sounds: a sound dragged onto the timeline lands there', s.dropped?.length === 1 && s.dropped[0].start > 0 && Math.abs(s.dropped[0].seconds - 1.4) < 0.1, said);
+  check('sounds: the finished video has them at their moments', Math.abs(s.heard?.firstAt - 1) < 0.06 && s.heard?.quiet < 0.001 && s.heard?.coin > 0.03, said);
+  check('sounds: the finished video is in stereo (a whoosh goes from left to right)', s.heard?.channels === 2 && s.heard?.early[0] > s.heard?.early[1] * 1.5 && s.heard?.late[1] > s.heard?.late[0] * 1.5, said);
+  for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.name}${c.ok ? '' : ` — ${c.detail}`}`);
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  process.exit(checks.every((c) => c.ok) ? 0 : 1);
+}
 {
   const { look = [], ...c } = a.clips ?? {};
   // KEO_SMOKE_LOOK=<folder>: pictures of the finished scene, to look at.

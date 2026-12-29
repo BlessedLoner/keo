@@ -305,6 +305,13 @@ describe('Keo’s Studio autopilot tools', () => {
     expect(effects.clips.map((c) => c.start)).toEqual([1, 3]);
     expect(fs.existsSync(p.assets.find((a) => a.name.startsWith('Whoosh'))!.path)).toBe(true);
 
+    // Any other of Keo's effects by its id from the library, and a clear answer when there is none.
+    const punch = await run(s, 'studio.sound_effect', { kind: 'sfx_actionPunch', at: [2] });
+    expect(punch.step!.state).toBe('succeeded');
+    p = h!.services.studio.resolve();
+    expect(p.tracks.find((t) => t.name === 'Effects')!.clips.map((c) => c.start)).toEqual([1, 2, 3]);
+    expect((await run(s, 'studio.sound_effect', { kind: 'sfx_noSuchSound', at: [2] })).step!.error).toMatch(/no sound effect/);
+
     // Punch-ins need a talking video (here there is only a picture).
     const pi = await run(s, 'studio.punch_in', {});
     expect(pi.step!.error).toMatch(/no talking-head video/);

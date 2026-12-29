@@ -1,4 +1,6 @@
 import { wavOf } from './captions';
+import { catalogued, makeEffect } from './sfxCatalogue';
+import { wavBytes } from './synth';
 
 /**
  * Keo's own sound effects, made from scratch (no files to download, nothing to license): short
@@ -110,8 +112,20 @@ function render(kind: SfxKind): Float32Array {
   return out;
 }
 
-/** The effect as a 16-bit mono WAV file. */
-export function sfxWav(kind: SfxKind): Buffer {
+const isFirst = (kind: string): kind is SfxKind => Object.hasOwn(SFX, kind);
+
+/** The name and length of one of Keo's effects (null: there is none by that id). */
+export function effectInfo(kind: string): { label: string; seconds: number } | null {
+  return isFirst(kind) ? SFX[kind] : catalogued(kind);
+}
+
+/** The effect as a 16-bit WAV file. */
+export function sfxWav(kind: string): Buffer {
+  if (!isFirst(kind)) {
+    const e = catalogued(kind);
+    if (!e) throw new Error(`Keo has no sound effect “${kind}”.`);
+    return wavBytes(makeEffect(e));
+  }
   const f = render(kind);
   const pcm = new Int16Array(f.length);
   for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(f[i]! * 32767)));

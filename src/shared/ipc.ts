@@ -295,7 +295,8 @@ export const invokeSchemas = {
   'studio:unshareTemplate': z.object({ recipe: z.string().regex(/^rc_[A-Za-z0-9]{4,24}$/) }).strict(),
   'studio:saveSharedTemplate': z.object({ sharedId: z.string().regex(/^[A-Za-z0-9_-]{6,40}$/) }).strict(),
   'studio:reportSharedTemplate': z.object({ sharedId: z.string().regex(/^[A-Za-z0-9_-]{6,40}$/), reason: z.string().trim().min(1).max(500) }).strict(),
-  'studio:sounds': z.object({ query: z.string().max(200).optional(), kind: z.enum(['music', 'effect']).optional(), genre: z.string().max(40).optional() }).strict(),
+  'studio:sounds': z.object({ query: z.string().max(200).optional(), kind: z.enum(['music', 'effect']).optional(), genre: z.string().max(40).optional(), only: z.enum(['fav', 'recent']).optional() }).strict(),
+  'studio:soundFav': z.object({ sound: z.string().regex(/^(sn|sfx)_[A-Za-z0-9]{3,24}$/), on: z.boolean() }).strict(),
   'studio:soundsAdd': z.object({ paths: z.array(z.string().min(1).max(1000)).max(200).optional(), kind: z.enum(['music', 'effect']).optional() }).strict(),
   'studio:soundUpdate': z.object({ sound: z.string().regex(/^sn_[A-Za-z0-9]{4,24}$/), name: z.string().trim().min(1).max(120).optional(), kind: z.enum(['music', 'effect']).optional(), genre: z.string().max(40).optional(), tags: z.array(z.string().max(30)).max(12).optional() }).strict(),
   'studio:soundDelete': z.object({ sound: z.string().regex(/^sn_[A-Za-z0-9]{4,24}$/) }).strict(),
@@ -914,6 +915,7 @@ export interface InvokeOutputs {
   'studio:sounds': Sound[];
   'studio:soundsAdd': { added: Sound[]; skipped: string[] };
   'studio:soundUpdate': Sound;
+  'studio:soundFav': { ok: true };
   'studio:soundDelete': { ok: true };
   'studio:soundUse': { clip: string };
   'studio:liveEdits': { on: boolean };

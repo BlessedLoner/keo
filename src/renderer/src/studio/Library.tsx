@@ -1,9 +1,8 @@
 import { CAPTION_LOOKS } from '@shared/studioCaptionLooks';
 import { EditDnaPanel } from './EditDna';
 import { EffectGallery, FontGallery, GALLERY_GROUPS, LookGallery, GraphicGallery, ShapeGallery, TemplateGallery, TextStyleGallery, TransitionGallery } from './LiveGallery';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CAPTIONS_TRACK, emojiFor, findClip, LOOKS, SAFE_ZONE, TRANSITIONS, type Asset, type Clip, type EditOp, type Project, type TextClip } from '@shared/studio';
-import { EFFECT_KINDS, GENRE_LABEL, MUSIC_GENRES, type Sound } from '@shared/studioSounds';
 import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
 import { errText, invoke } from '../lib/api';
@@ -16,6 +15,7 @@ import { Looks } from './Looks';
 import { EMOJI_GROUPS, Tile } from './Bin';
 import { VoiceRecorder } from './VoiceTools';
 import { AiAudio } from './AiAudio';
+import { SoundShelf } from './SoundShelf';
 
 /**
  * The Studio's library on the left, laid out like CapCut: a row of tabs (Media, Audio, Text,
@@ -148,7 +148,7 @@ export function Library({
           {tab === 'media' && <MediaItems project={project} time={time} kind={now as 'all' | 'video' | 'image'} onImport={onImport} onAddAsset={onAddAsset} onEdit={onEdit} />}
           {tab === 'dna' && <EditDnaPanel project={project} onAskKeo={onAskKeo} onImport={onImport} {...(onDnaApplied ? { onApplied: onDnaApplied } : {})} />}
           {tab === 'templates' && <TemplateGallery project={project} time={time} group={now} onEdit={onEdit} />}
-          {tab === 'audio' && (now === 'music' || now === 'effect') && <SoundItems key={now} project={project} kind={now} time={time} />}
+          {tab === 'audio' && (now === 'music' || now === 'effect') && <SoundShelf key={now} project={project} kind={now} time={time} onMake={() => setCat((c) => ({ ...c, audio: 'ai' }))} />}
           {tab === 'audio' && now === 'project' && <ProjectSounds project={project} onAddAsset={onAddAsset} sel={sel} onEdit={run} />}
           {tab === 'audio' && now === 'ai' && <AiAudio project={project} time={time} />}
           {tab === 'audio' && now === 'record' && (
@@ -356,110 +356,6 @@ function MissingFiles({ project }: { project: Project }) {
             <button className="btn sm" onClick={() => void find(a)}>
               <Icon name="folder" size={12} /> Find file
             </button>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/** The user's music or sound effects: search, genre, listen, add, sort. */
-function SoundItems({ project, kind, time }: { project: Project; kind: 'music' | 'effect'; time: number }) {
-  const ui = useUi();
-  const [query, setQuery] = useState('');
-  const [genre, setGenre] = useState('');
-  const [list, setList] = useState<Sound[]>([]);
-  const [playing, setPlaying] = useState<string | null>(null);
-  const audio = useRef<HTMLAudioElement | null>(null);
-  const load = useCallback(() => void invoke('studio:sounds', { kind, ...(query.trim() ? { query: query.trim() } : {}), ...(genre ? { genre } : {}) }).then(setList).catch(() => undefined), [kind, query, genre]);
-  useEffect(load, [load]);
-  useEffect(() => () => audio.current?.pause(), []);
-  const genres = kind === 'music' ? MUSIC_GENRES : EFFECT_KINDS;
-  const add = async () => {
-    try {
-      const r = await invoke('studio:soundsAdd', { kind });
-      if (r.added.length) ui.toast(`Added ${r.added.length} sound${r.added.length === 1 ? '' : 's'} to your library.`, 'success');
-      if (r.skipped.length) ui.toast(`Not added: ${r.skipped.slice(0, 3).join('; ')}`, 'error');
-      load();
-    } catch (e) {
-      ui.error(errText(e));
-    }
-  };
-  const listen = (s: Sound) => {
-    audio.current?.pause();
-    if (playing === s.id || s.builtIn) return setPlaying(null);
-    const a = new Audio(`app://keo/sound/${s.id}`);
-    a.onended = () => setPlaying(null);
-    void a.play().catch(() => setPlaying(null));
-    audio.current = a;
-    setPlaying(s.id);
-  };
-  const use = async (s: Sound) => {
-    try {
-      await invoke('studio:soundUse', { id: project.id, sound: s.id, at: kind === 'music' ? 0 : time, role: kind });
-      ui.toast(kind === 'music' ? `“${s.name}” is on the Music track, quieter under speech.` : `“${s.name}” added at the playhead.`, 'success');
-    } catch (e) {
-      ui.error(errText(e));
-    }
-  };
-  return (
-    <div className="lib-sounds">
-      <div className="lib-bar">
-        <div className="lib-search">
-          <Icon name="search" size={13} />
-          <input className="input" placeholder={kind === 'music' ? 'Search music' : 'Search sound effects'} value={query} onChange={(e) => setQuery(e.target.value)} />
-        </div>
-        <button className="btn sm primary" onClick={() => void add()} title={kind === 'music' ? 'Add songs from this PC to your library (for every project)' : 'Add sound effects from this PC to your library'}>
-          <Icon name="plus" size={13} /> Add
-        </button>
-      </div>
-      <div className="lib-chips">
-        <button className={!genre ? 'on' : ''} onClick={() => setGenre('')}>
-          All
-        </button>
-        {genres.map((g) => (
-          <button key={g} className={genre === g ? 'on' : ''} onClick={() => setGenre(genre === g ? '' : g)}>
-            {GENRE_LABEL[g]}
-          </button>
-        ))}
-      </div>
-      {list.length === 0 && <p className="small muted lib-note">{query || genre ? 'Nothing matches.' : kind === 'music' ? 'No music yet: click Add to bring in your songs (MP3, M4A, WAV…). Keo keeps them for every project and can choose from them.' : 'No sound effects yet.'}</p>}
-      <div className="bin-list">
-        {list.map((s) => (
-          <div key={s.id} className="bin-item sound-row">
-            <button className="btn icon sm ghost" onClick={() => listen(s)} disabled={!!s.builtIn} title={s.builtIn ? 'Keo makes this one when it is used' : playing === s.id ? 'Stop' : 'Listen'}>
-              <Icon name={playing === s.id ? 'pause' : 'play'} size={13} />
-            </button>
-            <div className="bin-info">
-              <span className="bin-name" title={s.name}>
-                {s.name}
-              </span>
-              <span className="small muted">
-                {GENRE_LABEL[s.genre]} · {fmt(s.duration)}
-              </span>
-            </div>
-            {!s.builtIn && (
-              <select
-                className="select sound-genre"
-                value={s.genre}
-                title="What kind of sound this is (so you and Keo find it)"
-                onChange={(e) => void invoke('studio:soundUpdate', { sound: s.id, genre: e.target.value }).then(load).catch((err) => ui.error(errText(err)))}
-              >
-                {genres.map((g) => (
-                  <option key={g} value={g}>
-                    {GENRE_LABEL[g]}
-                  </option>
-                ))}
-              </select>
-            )}
-            <button className="btn icon sm ghost" onClick={() => void use(s)} title={kind === 'music' ? 'Put it under the video' : 'Add at the playhead'}>
-              <Icon name="plus" size={13} />
-            </button>
-            {!s.builtIn && (
-              <button className="btn icon sm ghost" title="Take it out of your library" onClick={() => void invoke('studio:soundDelete', { sound: s.id }).then(load).catch((err) => ui.error(errText(err)))}>
-                <Icon name="x" size={12} />
-              </button>
-            )}
           </div>
         ))}
       </div>

@@ -136,6 +136,7 @@ export const INVOKE_CHANNELS = [
   'studio:reportSharedTemplate',
   'studio:soundsAdd',
   'studio:soundUpdate',
+  'studio:soundFav',
   'studio:soundDelete',
   'studio:soundUse',
   'studio:liveEdits',
