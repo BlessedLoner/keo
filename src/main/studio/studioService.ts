@@ -27,7 +27,9 @@ import { namesFor, type WordFix } from '../../shared/studioProofread';
 import { captionLines, dropLoops, pieces, readWav, spreadWords, voicedSpans, wavOf, type CaptionLine, type Word } from './captions';
 import { planCleanup, punchIns, type CleanupPlan } from './cleanup';
 import { SFX, sfxWav, type SfxKind } from './sfx';
-import { extractAac } from './audioTrack';
+import type { PeopleSample } from '../../shared/studioClipFrame';
+import { pictureEnergy } from '../../shared/studioClips';
+import { aacRange, extractAac } from './audioTrack';
 import { keyBefore, Mp4Reader, Mp4Writer, type Mp4Track, type WriterAudio, type WriterVideo } from './mp4';
 import { readWebm, WebmWriter } from './webm';
 
@@ -104,6 +106,12 @@ export function kindOfFile(file: string): AssetKind | null {
 }
 
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** Sound longer than this (seconds) is read a stretch at a time. */
+const LONG_SOUND = 15 * 60;
+export const SOUND_STRETCH = 10 * 60;
+/** Videos longer than this get no preview copy by themselves: making one takes an hour and gigabytes. */
+const LONG_COPY = 30 * 60;
 
 /** A screen showcase's recipe: its scenes (assets of the showcase project itself) and choices. */
 export interface ShowcaseRecord {
@@ -219,10 +227,11 @@ export class StudioService {
       if (!/^pr_[A-Za-z0-9]+\.json$/.test(f)) continue;
       try {
         const p = Project.parse(JSON.parse(fs.readFileSync(path.join(this.d.dir, f), 'utf8')));
+        if (p.clipSource) continue;
         const first = p.tracks.flatMap((t) => t.clips).filter((c) => c.type === 'media').sort((x, y) => x.start - y.start)[0];
         const cover = (first?.type === 'media' ? p.assets.find((a) => a.id === first.assetId) : undefined) ?? p.assets.find((a) => a.kind !== 'audio') ?? null;
         const se = seriesOf.get(p.id);
-        out.push({ id: p.id, name: p.name, updatedAt: p.updatedAt, width: p.width, height: p.height, duration: projectDuration(p), ...(p.conversationId ? { conversationId: p.conversationId } : {}), ...(p.panelConversationId ? { panelConversationId: p.panelConversationId } : {}), clips: p.tracks.reduce((n, t) => n + t.clips.length, 0), cover: cover ? { ...cover, words: undefined, speech: undefined, beats: undefined, scenes: undefined } : null, ...(se ? { series: se } : {}) });
+        out.push({ id: p.id, name: p.name, updatedAt: p.updatedAt, width: p.width, height: p.height, duration: projectDuration(p), ...(p.conversationId ? { conversationId: p.conversationId } : {}), ...(p.panelConversationId ? { panelConversationId: p.panelConversationId } : {}), clips: p.tracks.reduce((n, t) => n + t.clips.length, 0), cover: cover ? { ...cover, words: undefined, speech: undefined, beats: undefined, scenes: undefined } : null, ...(se ? { series: se } : {}), ...(p.clipOf ? { clipOf: p.clipOf } : {}) });
       } catch {
         /* a damaged file is left alone */
       }
@@ -685,7 +694,7 @@ export class StudioService {
     }
     for (const a of p.assets) {
       const key = `${id}:${a.id}`;
-      if (this.copying.has(key) || this.goodCopy(a) || !this.heavyVideo(a)) continue;
+      if (this.copying.has(key) || a.duration > LONG_COPY || this.goodCopy(a) || !this.heavyVideo(a)) continue;
       this.copying.add(key);
       this.d.changed?.(p);
       this.copyQueue = this.copyQueue.then(async () => {
@@ -755,6 +764,11 @@ export class StudioService {
     this.save(copy);
     this.d.log.info('studio.duplicated', {});
     return copy;
+  }
+
+  /** Whether that project is still there. */
+  has(id: string): boolean {
+    return fs.existsSync(this.file(id));
   }
 
   delete(id: string): void {
@@ -1047,6 +1061,17 @@ export class StudioService {
     }
   }
 
+  /** A stretch of a video's sound (.aac) and when it starts: long videos are heard piece by piece. */
+  audioRange(projectId: string, assetId: string, from: number, to: number): { data: Buffer; start: number } | null {
+    if (!(to > from)) return null;
+    try {
+      const r = this.reader(projectId, assetId);
+      return r ? aacRange(r, from, to) : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** AI clips still being made for a project (set by the app): Keo is told, so it never guesses. */
   aiPending: ((projectId: string) => string[]) | null = null;
 
@@ -1182,9 +1207,24 @@ export class StudioService {
     return r ? readWav(Buffer.from(r.wavBase64, 'base64')) : null;
   }
 
-  /** One media file's whole sound as 16 kHz mono (null: it has none). */
-  async assetSound(id: string, assetId: string): Promise<{ rate: number; samples: Int16Array } | null> {
-    const r = await this.runJob<{ wavBase64: string } | null>({ kind: 'asset_audio', projectId: id, assetId, sampleRate: 16000 }, 20 * 60_000);
+  /** One media file's sound as 16 kHz mono (null: it has none): all of it, or a stretch (seconds into the file). */
+  async assetSound(id: string, assetId: string, range?: { from: number; to: number }): Promise<{ rate: number; samples: Int16Array } | null> {
+    const seconds = this.get(id).assets.find((x) => x.id === assetId)?.duration ?? 0;
+    if (!range && seconds > LONG_SOUND) {
+      // A long recording: ten minutes at a time, so it never has to fit in memory decoded whole.
+      const rate = 16000;
+      const all = new Int16Array(Math.ceil(seconds * rate));
+      let heard = false;
+      for (let from = 0; from < seconds; from += SOUND_STRETCH) {
+        const part = await this.assetSound(id, assetId, { from, to: Math.min(seconds, from + SOUND_STRETCH) });
+        if (!part) continue;
+        heard = true;
+        const at = Math.round(from * rate);
+        all.set(part.samples.subarray(0, Math.max(0, all.length - at)), at);
+      }
+      return heard ? { rate, samples: all } : null;
+    }
+    const r = await this.runJob<{ wavBase64: string } | null>({ kind: 'asset_audio', projectId: id, assetId, sampleRate: 16000, ...(range ? { from: range.from, to: range.to } : {}) }, 20 * 60_000);
     return r ? readWav(Buffer.from(r.wavBase64, 'base64')) : null;
   }
 
@@ -2523,6 +2563,14 @@ export class StudioService {
     for (let t = 0; t < a.duration - 0.02; t += step) times.push(Math.round(t * 1000) / 1000);
     const sigs: number[][] = [];
     for (let i = 0; i < times.length; i += 400) sigs.push(...(await this.runJob<number[][]>({ kind: 'signatures', projectId: id, assetId, times: times.slice(i, i + 400) }, 10 * 60_000)));
+    const scenes = await this.exactCuts(id, assetId, times, sigs);
+    this.learn(id, assetId, { scenes });
+    this.d.log.info('studio.scenes', { scenes: scenes.length });
+    return scenes;
+  }
+
+  /** The exact moments the shot changes, from colour fingerprints at `times` (each change is looked at frame by frame). */
+  private async exactCuts(id: string, assetId: string, times: number[], sigs: number[][]): Promise<number[]> {
     const candidates = sceneCandidates(times, sigs);
     const scenes: number[] = [];
     for (let i = 0; i < candidates.length; i += 40) {
@@ -2541,9 +2589,53 @@ export class StudioService {
         at += list.length;
       }
     }
-    this.learn(id, assetId, { scenes });
-    this.d.log.info('studio.scenes', { scenes: scenes.length });
     return scenes;
+  }
+
+  // ---------------------------------------------------------------- clips of a long video
+
+  /** A project made by Keo's clipping: one that only holds the long video, or one clip of it. */
+  createForClips(o: { name: string; width: number; height: number; assets?: Asset[]; clipOf?: string; clipSource?: boolean }): Project {
+    const p = Project.parse({
+      ...newProject({ name: o.name.slice(0, 120), ...(this.d.now ? { now: this.d.now() } : {}), rand: () => crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10) }),
+      width: o.width,
+      height: o.height,
+      assets: o.assets ?? [],
+      ...(o.clipOf ? { clipOf: o.clipOf } : {}),
+      ...(o.clipSource ? { clipSource: true } : {}),
+    });
+    this.save(p);
+    return p;
+  }
+
+  /** The project as it is now is where undo starts (what Keo did to make it is not undone step by step). */
+  freshStart(id: string): void {
+    this.undo.delete(id);
+    this.redo.delete(id);
+    fs.rmSync(this.historyFile(id), { force: true });
+  }
+
+  /** The people in from–to of a video (every half second) and where its shot changes; found on this PC. */
+  /** How much the picture changes in a part of a video (0: a still), looked at once a second. */
+  async pictureChange(id: string, assetId: string, from: number, to: number): Promise<number> {
+    const times: number[] = [];
+    for (let t = from + 0.5; t < to; t += 1) times.push(round3(t));
+    if (times.length < 2) return 0;
+    const seen = await this.runJob<PeopleSample[]>({ kind: 'people', projectId: id, assetId, times, colours: true }, 5 * 60_000);
+    return pictureEnergy(seen.map((s) => s.sig));
+  }
+
+  async peopleBetween(id: string, assetId: string, from: number, to: number, signal?: AbortSignal): Promise<{ samples: PeopleSample[]; cuts: number[] }> {
+    const times: number[] = [];
+    for (let t = from; t < to - 0.02; t += 0.25) times.push(round3(t));
+    const samples: PeopleSample[] = [];
+    // A minute at a time: a stop is noticed, and no single job runs for long.
+    for (let i = 0; i < times.length; i += 240) {
+      if (signal?.aborted) throw new StudioError('Stopped.');
+      samples.push(...(await this.runJob<PeopleSample[]>({ kind: 'people', projectId: id, assetId, times: times.slice(i, i + 240) }, 10 * 60_000)));
+    }
+    const cuts = samples.length > 1 ? await this.exactCuts(id, assetId, times, samples.map((s) => s.sig)) : [];
+    return { samples, cuts };
   }
 
   /**

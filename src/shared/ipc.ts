@@ -1,3 +1,4 @@
+import { ClipOptions, type ClipJob } from './studioClips';
 import type { Sound } from './studioSounds';
 import { Series, SeriesId } from './studioSeries';
 import type { Recipe } from './studioRecipe';
@@ -87,6 +88,8 @@ export type MicProblem = z.infer<typeof MicProblem>;
 
 const empty = z.object({}).strict();
 const studioProjectId = z.string().regex(/^pr_[A-Za-z0-9]{4,24}$/);
+const clipJobId = z.string().regex(/^cj_[A-Za-z0-9]{4,24}$/);
+const clipId = z.string().regex(/^cp_[A-Za-z0-9]{4,24}$/);
 const studioAssetId = z.string().regex(/^as_[A-Za-z0-9]{4,24}$/);
 const text = (max: number) => z.string().max(max);
 
@@ -254,7 +257,7 @@ export const invokeSchemas = {
   'studio:undo': z.object({ id: studioProjectId }).strict(),
   'studio:redo': z.object({ id: studioProjectId }).strict(),
   'studio:history': z.object({ id: studioProjectId }).strict(),
-  'studio:captions': z.object({ id: studioProjectId, maxWords: z.number().int().min(1).max(8).default(3) }).strict(),
+  'studio:captions': z.object({ id: studioProjectId, maxWords: z.number().int().min(1).max(8).default(3), /** Also when the picture already has captions. */ anyway: z.boolean().optional() }).strict(),
   'studio:captionSource': empty,
   'studio:transcribe': z.object({ id: studioProjectId }).strict(),
   'studio:cleanup': z
@@ -347,6 +350,26 @@ export const invokeSchemas = {
   'studio:seriesAdd': z.object({ seriesId: SeriesId, projectId: studioProjectId }).strict(),
   'studio:seriesRemove': z.object({ projectId: studioProjectId }).strict(),
   'studio:newEpisode': z.object({ seriesId: SeriesId, title: z.string().trim().max(80).optional() }).strict(),
+  'clips:list': z.object({}).strict(),
+  'clips:add': z.object({ path: z.string().min(3).max(1000).optional() }).strict(),
+  'clips:addLink': z.object({ url: z.string().trim().min(8).max(2000) }).strict(),
+  'clips:stopLink': z.object({}).strict(),
+  'clips:captions': z.object({ id: clipJobId, text: z.string().min(1).max(8_000_000) }).strict(),
+  'clips:listening': z.object({ id: clipJobId, options: ClipOptions }).strict(),
+  'clips:run': z.object({ id: clipJobId, options: ClipOptions }).strict(),
+  'clips:resume': z.object({ id: clipJobId }).strict(),
+  'clips:useHeard': z.object({ id: clipJobId }).strict(),
+  'clips:stop': z.object({ id: clipJobId }).strict(),
+  'clips:delete': z.object({ id: clipJobId }).strict(),
+  'clips:remake': z.object({ id: clipJobId, clip: clipId, from: z.number().min(0).max(86_400).optional(), to: z.number().min(0).max(86_400).optional(), title: z.string().trim().min(1).max(120).optional(), hook: z.string().trim().max(120).optional(), options: ClipOptions.partial().optional() }).strict(),
+  'clips:drop': z.object({ id: clipJobId, clip: clipId }).strict(),
+  'clips:export': z.object({ id: clipJobId, clips: z.array(clipId).min(1).max(200) }).strict(),
+  'clips:stopExport': z.object({}).strict(),
+  'clips:reveal': z.object({ id: clipJobId, clip: clipId }).strict(),
+  'clips:recent': z.object({}).strict(),
+  'clips:openPage': z.object({ url: z.string().trim().min(8).max(2000) }).strict(),
+  'clips:stopWaiting': z.object({}).strict(),
+  'clips:cover': z.object({ id: clipJobId, clip: clipId }).strict(),
   'studio:viral': z.object({ id: studioProjectId, template: z.enum(['hook-payoff', 'listicle', 'myth-fact', 'story-time']), hook: z.string().trim().min(1).max(120).optional() }).strict(),
   'social:write': z.object({ projectId: studioProjectId, platform: z.enum(['youtube', 'tiktok', 'instagram']) }).strict(),
   'social:youtubeStatus': z.object({}).strict().optional().default({}),
@@ -852,7 +875,7 @@ export interface InvokeOutputs {
   'studio:undo': StudioProject;
   'studio:redo': StudioProject;
   'studio:history': { undo: boolean; redo: boolean; undoLabels: string[]; redoLabels: string[] };
-  'studio:captions': { lines: number; words: number; exact: boolean; skipped: number };
+  'studio:captions': { lines: number; words: number; exact: boolean; skipped: number; /** The picture already has captions (some of their words): nothing was added. */ already?: string };
   'studio:captionSource': { destination: string | null; exact: boolean; reason: string | null };
   'studio:transcribe': { words: number; exact: boolean; skipped: number };
   'studio:cleanup': { cuts: number; seconds: number; byReason: Record<string, number>; notes: string[] };
@@ -929,6 +952,26 @@ export interface InvokeOutputs {
   'studio:seriesAdd': Series;
   'studio:seriesRemove': { ok: true };
   'studio:newEpisode': { project: StudioProject; episode: number; filled: number; slots: number } | null;
+  'clips:list': Array<ClipJob & { edited: string[] }>;
+  'clips:add': ClipJob | null;
+  'clips:addLink': ClipJob;
+  'clips:stopLink': { ok: true };
+  'clips:captions': ClipJob;
+  'clips:listening': { destination: string | null; leftSeconds: number | null; dailySeconds: number | null; plan: string | null; toHear: number };
+  'clips:run': ClipJob;
+  'clips:resume': ClipJob;
+  'clips:useHeard': ClipJob;
+  'clips:stop': { ok: true };
+  'clips:delete': { ok: true };
+  'clips:remake': ClipJob;
+  'clips:drop': ClipJob;
+  'clips:export': ClipJob;
+  'clips:stopExport': { ok: true };
+  'clips:reveal': { ok: true };
+  'clips:recent': Array<{ path: string; name: string; bytes: number; at: number }>;
+  'clips:openPage': { ok: true };
+  'clips:stopWaiting': { ok: true };
+  'clips:cover': { png: string | null };
   'studio:viral': { placed: number; note: string | null; endCard: boolean };
   'social:write': { title: string; caption: string; hashtags: string[] };
   'social:youtubeStatus': { connected: boolean; email: string | null; canConnect: boolean };

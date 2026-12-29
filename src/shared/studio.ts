@@ -986,6 +986,10 @@ export const Project = z
     panelConversationId: z.string().max(80).optional(),
     /** The video's art direction (an id from studioDirections.ts): its fonts, colours, grade and motion. */
     direction: z.string().max(40).optional(),
+    /** A clip Keo cut from a long video: the clipping job it belongs to (shown with that video, not among the projects). */
+    clipOf: z.string().max(40).optional(),
+    /** Only holds the long video of a clipping job: never listed. */
+    clipSource: z.boolean().optional(),
   })
   .strict();
 export type Project = z.infer<typeof Project>;
@@ -1006,6 +1010,8 @@ export interface ProjectSummary {
   cover: Asset | null;
   /** The series it is an episode of (its number counts from 1). */
   series?: { id: string; name: string; episode: number };
+  /** The clipping job it was cut by. */
+  clipOf?: string;
 }
 
 /** A job for Keo's render window: an export, frames for Keo to look at, or measuring a file. */
@@ -1015,7 +1021,10 @@ export type RenderJob =
   | { kind: 'probe'; url: string }
   | { kind: 'audio'; projectId: string; sampleRate: number }
   | { kind: 'cancel'; exportId: string }
-  | { kind: 'asset_audio'; projectId: string; assetId: string; sampleRate: number }
+  /** A media file's sound: all of it, or from–to (seconds into the file). */
+  | { kind: 'asset_audio'; projectId: string; assetId: string; sampleRate: number; from?: number; to?: number }
+  /** Where people are in a video at these times (seconds into the file), and how its picture changes. */
+  | { kind: 'people'; projectId: string; assetId: string; times: number[]; /** Only the colours of each moment, nobody looked for. */ colours?: boolean }
   | { kind: 'signatures'; projectId: string; assetId: string; times: number[] }
   /** Edit DNA: the camera move between pairs of frames of a video (zoom, pan, how much changes). */
   | { kind: 'motion'; projectId: string; assetId: string; pairs: Array<[number, number]> }

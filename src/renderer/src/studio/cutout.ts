@@ -1,4 +1,5 @@
 import { FilesetResolver, ImageSegmenter } from '@mediapipe/tasks-vision';
+import { peopleFromMask, type Person } from '@shared/studioClipFrame';
 import type { Drawable } from './engine';
 
 /**
@@ -94,6 +95,24 @@ export function cutout(src: Drawable, w: number, h: number): OffscreenCanvas | n
     o.filter = 'none';
     o.globalCompositeOperation = 'source-over';
     return out;
+  } finally {
+    result.close();
+  }
+}
+
+/** Each person in a picture (apart where they stand apart), as fractions of it; empty when there is no one or the segmenter is not ready. */
+export function peopleBoxes(src: Drawable, w: number, h: number): Person[] {
+  if (!segmenter) return [];
+  const k = SEG / Math.max(w, h);
+  const iw = Math.max(16, Math.round(w * k));
+  const ih = Math.max(16, Math.round(h * k));
+  if (!input || input.width !== iw || input.height !== ih) input = new OffscreenCanvas(iw, ih);
+  input.getContext('2d', { willReadFrequently: true })!.drawImage(src as CanvasImageSource, 0, 0, iw, ih);
+  const result = segmenter.segment(input);
+  try {
+    const masks = result.confidenceMasks ?? [];
+    const person = masks.length > 1 ? masks[1]! : masks[0];
+    return person ? peopleFromMask(person.getAsFloat32Array(), person.width, person.height) : [];
   } finally {
     result.close();
   }

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import type { Project } from '@shared/studio';
 import { invoke, subscribe } from '../lib/api';
-import { assetSheet, assetMotion, assetSignatures, compareTimeline, timelineMotion, videoBars, assetWav, denoiseAsset, exportFile, trackMotion, probe, renderFrames, reviewSamples, runExport, speechWav } from './exporter';
+import { assetSheet, assetMotion, assetSignatures, compareTimeline, timelineMotion, videoBars, assetWav, denoiseAsset, exportFile, trackMotion, peopleIn, probe, renderFrames, reviewSamples, runExport, speechWav } from './exporter';
 
 /**
  * Keo's hidden render window: it does the Studio's heavy work (exports, frames for Keo to look at,
@@ -26,7 +26,8 @@ export function RenderApp() {
             const p = (await invoke('studio:get', { id: msg.job.projectId })) as Project;
             if (msg.job.kind === 'frames') result = await renderFrames(p, msg.job.times, msg.job.width);
             else if (msg.job.kind === 'audio') result = await speechWav(p, msg.job.sampleRate);
-            else if (msg.job.kind === 'asset_audio') result = await assetWav(p, msg.job.assetId, msg.job.sampleRate);
+            else if (msg.job.kind === 'asset_audio') result = await assetWav(p, msg.job.assetId, msg.job.sampleRate, msg.job.from !== undefined && msg.job.to !== undefined ? { from: msg.job.from, to: msg.job.to } : undefined);
+            else if (msg.job.kind === 'people') result = await peopleIn(p, msg.job.assetId, msg.job.times, msg.job.colours);
             else if (msg.job.kind === 'export_file') {
               const exportId = msg.job.exportId;
               result = await exportFile(

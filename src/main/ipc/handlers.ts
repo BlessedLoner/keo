@@ -11,6 +11,7 @@ import type { AttachmentView } from '../../shared/ipc';
 import type { PreparedAttachment } from '../chat/attachments';
 import type { AppInfo } from '../../shared/domain';
 import { LINKS } from '../../shared/release';
+import { downloadPage } from '../../shared/studioClips';
 import type { UpdateInfo } from '../../shared/domain';
 import type { BuildSummary, InvokeChannel, InvokeOutputs, ParsedInput } from '../../shared/ipc';
 import { LATEST_SCHEMA_VERSION } from '../db/database';
@@ -572,7 +573,9 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     },
     'studio:saveFrame': async ({ id, time }) => ({ file: await s.studio.saveFrame(id, time).catch(studioErr) }),
     'studio:delete': ({ id }) => {
+      const clipOf = s.studio.has(id) ? s.studio.get(id).clipOf : undefined;
       s.studio.delete(id);
+      if (clipOf) s.clips.projectGone(clipOf, id);
       return { ok: true as const };
     },
     'studio:edit': ({ id, ops }) => studioCall(() => s.studio.edit(id, ops)),
@@ -580,7 +583,10 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     'studio:redo': ({ id }) => studioCall(() => s.studio.redoEdit(id)),
     'studio:history': ({ id }) => s.studio.canUndo(id),
     // The user's own click in Studio (after the page showed where the sound goes).
-    'studio:captions': async ({ id, maxWords }) => {
+    'studio:captions': async ({ id, maxWords, anyway }) => {
+      // Captions burned into the footage: said, not doubled (a check that cannot be made stops nothing).
+      const seen = anyway ? null : await s.studioCaptionsInPicture(id, new AbortController().signal).catch(() => null);
+      if (seen?.found) return { lines: 0, words: 0, exact: false, skipped: 0, already: seen.sample ?? '' };
       const r = await s.studioCaptions(id, { maxWords }).catch((e: unknown) => {
         throw e instanceof StudioError ? new KeoError('studio', e.message) : e;
       });
@@ -807,6 +813,59 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       if (host.openExternal) await host.openExternal(h.page);
       return { opened: !!host.openExternal, copied };
     },
+    // Clips of a long video. Every run is the user's own click, after the page showed what is sent where.
+    'clips:list': () => s.clips.list().map((j) => ({ ...j, edited: j.clips.filter((c) => s.clips.edited(c)).map((c) => c.id) })),
+    'clips:add': async ({ path: given }) => {
+      const file = given ?? (host.pickMedia ? await host.pickMedia() : [])[0];
+      return file ? s.clips.add(file).catch(studioErr) : null;
+    },
+    'clips:addLink': async ({ url }) => s.clips.addLink(url, (download) => s.emit('studio:clips', { job: null, removed: null, download })).catch(studioErr),
+    'clips:stopLink': () => {
+      s.clips.stopDownload();
+      return { ok: true as const };
+    },
+    'clips:captions': ({ id, text }) => studioCall(() => s.clips.useCaptions(id, text)),
+    'clips:listening': ({ id, options }) => studioCall(() => ({ ...s.clipListening(), toHear: s.clips.toHear(id, options) })),
+    'clips:run': ({ id, options }) => studioCall(() => s.clips.run(id, options)),
+    'clips:resume': ({ id }) => studioCall(() => s.clips.resume(id)),
+    'clips:useHeard': ({ id }) => studioCall(() => s.clips.useHeard(id)),
+    'clips:stop': ({ id }) => {
+      s.clips.stop(id);
+      return { ok: true as const };
+    },
+    'clips:delete': ({ id }) =>
+      studioCall(() => {
+        s.clips.delete(id);
+        s.emit('studio:clips', { job: null, removed: id, download: null });
+        return { ok: true as const };
+      }),
+    'clips:remake': ({ id, clip, ...change }) => studioCall(() => s.clips.remake(id, clip, change)),
+    'clips:drop': ({ id, clip }) => studioCall(() => s.clips.drop(id, clip)),
+    'clips:export': ({ id, clips }) => studioCall(() => s.clips.exportClips(id, clips)),
+    'clips:stopExport': () => {
+      s.clips.stopExport();
+      return { ok: true as const };
+    },
+    'clips:recent': () => s.recentVideos(),
+    // The site's own page for the video's owner opens in the user's browser.
+    'clips:openPage': async ({ url }) => {
+      const page = downloadPage(url);
+      if (!page || !host.openExternal) throw new KeoError('invalid_input', 'That is not a link Keo can open.');
+      await host.openExternal(page);
+      return { ok: true as const };
+    },
+    'clips:stopWaiting': () => {
+      s.stopWatchingForVideo();
+      return { ok: true as const };
+    },
+    'clips:reveal': ({ id, clip }) =>
+      studioCall(() => {
+        const file = s.clips.get(id).clips.find((c) => c.id === clip)?.file;
+        if (!file || !fs.existsSync(file)) throw new StudioError('The exported file is not where Keo put it. Export the clip again.');
+        host.showInFolder?.(file);
+        return { ok: true as const };
+      }),
+    'clips:cover': ({ id, clip }) => studioCall(() => ({ png: s.clips.coverOf(id, clip) })),
     'studio:viral': async ({ id, template, hook }) => {
       const r = await s.studio.viral(id, template, hook ? { hook } : {}).catch(studioErr);
       return { placed: r.placed.length, note: r.note, endCard: r.endCard };

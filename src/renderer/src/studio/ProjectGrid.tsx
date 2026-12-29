@@ -91,7 +91,7 @@ function ProjectTile({ p, series, current, onOpen, onChanged, onOpenId }: { p: P
   return (
     <div className={`project-tile ${current ? 'current' : ''}`}>
       <button className="project-thumb" style={{ aspectRatio: `${p.width} / ${p.height}` }} onClick={onOpen} title={`Open “${p.name}”`}>
-        {strip?.frames[0] ? <img src={strip.frames[0]} alt="" /> : <Icon name="film" size={22} />}
+        {strip?.cover ? <img src={strip.cover} alt="" /> : <Icon name="film" size={22} />}
         {p.duration > 0 && <span className="tile-dur">{len(p.duration)}</span>}
         {p.series && <span className="tile-ep">Ep {p.series.episode}</span>}
       </button>

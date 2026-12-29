@@ -7,6 +7,7 @@ import { MyDetailsStore, suggestDetails, type DetailSuggestion } from './agents/
 import { agentCapabilities } from './capabilities/agentTools';
 import type { KnownFolders } from './agent/knownFolders';
 import { CreativeTrial, isCreativeCapability } from './cloud/creativeTrial';
+import { ClipStudio } from './studio/clipStudio';
 import { EditDnaService } from './studio/editDna';
 import type { DnaVisionModel } from '../shared/editDna';
 import type { ProviderId } from '../shared/domain';
@@ -66,6 +67,7 @@ import { CapabilityError } from './capabilities/types';
 import { ControlSession, type ControlUi } from './desktop/fullControl';
 import { videoCapabilities } from './capabilities/video';
 import { studioCapabilities } from './capabilities/studio';
+import { recentVideos, watchDownloads } from './studio/downloadWatch';
 import { assetCapabilities } from './capabilities/assets';
 import { emailCapabilities } from './capabilities/email';
 import { calendarCapabilities } from './capabilities/calendar';
@@ -929,6 +931,35 @@ export class Services {
       keoAction: (a) => this.push('studio:keoAction', a),
       showProject: (projectId) => this.push('studio:show', { projectId }),
       proofread: (transcript, names, signal) => this.studioProofreadText(transcript, names, signal),
+    });
+    this.clips = new ClipStudio({
+      dir: path.join(this.studioRoot, 'clips'),
+      studio: this.studio,
+      log: this.log,
+      transcriber: () => this.studioTranscriber(),
+      ask: async (system, user, maxTokens, signal) => {
+        const provider = this.providers.active();
+        const late = AbortSignal.timeout(150_000);
+        try {
+          const r = await provider.stream(
+            { model: provider.selectedModel(), system, maxOutputTokens: maxTokens, tools: [], correlationId: `clips_${Date.now().toString(36)}`, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] },
+            { onText: () => undefined },
+            AbortSignal.any([signal, late]),
+          );
+          this.audit.record({ kind: 'studio.clips', decision: 'sent', detail: { providerId: provider.id, letters: user.length } });
+          return r.text;
+        } catch (e) {
+          if (late.aborted && !signal.aborted) throw new StudioError('the AI took too long to answer');
+          throw e;
+        }
+      },
+      captionsInPicture: async (projectId, assetId, times, signal) => {
+        if (this.visionBlocked('the video frames')) return null;
+        const frames = await this.studio.assetFrames(projectId, assetId, times, 512);
+        return readCheck(await this.askVision(frames.map((f) => f.png), CHECK_PROMPT, signal));
+      },
+      changed: (job) => this.push('studio:clips', { job, removed: null, download: null }),
+      downloadsDir: () => path.join(this.videoOutputRoot(), 'Long videos'),
     });
     this.editDna = new EditDnaService({
       dir: this.studioRoot,
@@ -4610,6 +4641,29 @@ export class Services {
     return { points: keys.length, axis };
   }
 
+  /**
+   * What clipping would need: who listens, and (Keo Cloud) how much listening the plan has left today.
+   */
+  private stopWatching: (() => void) | null = null;
+  /** The newest videos in Downloads, Videos and on the desktop, and from now on each one that arrives in Downloads (while the page is open). */
+  recentVideos(): ReturnType<typeof recentVideos> {
+    const f = this.knownFolders();
+    this.stopWatching ??= watchDownloads(f.downloads, (found) => this.push('studio:clips', { job: null, removed: null, download: null, found }));
+    return recentVideos([f.downloads, f.videos, f.desktop]);
+  }
+  stopWatchingForVideo(): void {
+    this.stopWatching?.();
+    this.stopWatching = null;
+  }
+
+  clipListening(): { destination: string | null; leftSeconds: number | null; dailySeconds: number | null; plan: string | null } {
+    const t = this.studioTranscriber();
+    const st = this.account.status();
+    const minutes = st.plan ? st.plan.features['voice_minutes'] : undefined;
+    const left = t?.destination === 'Keo Cloud' && typeof minutes === 'number' && st.usage ? Math.max(0, minutes * 60 - (st.usage.voiceSeconds ?? 0)) : null;
+    return { destination: t?.destination ?? null, leftSeconds: left, dailySeconds: left === null ? null : (minutes as number) * 60, plan: st.plan?.name ?? null };
+  }
+
   /** The spoken words of a Studio project's media (their sound goes to studioTranscriber's service). */
   async studioTranscribe(id: string, o: { force?: boolean; signal?: AbortSignal } = {}): Promise<{ words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[]; failed: string[] }> {
     const t = this.studioTranscriber();
@@ -4624,13 +4678,17 @@ export class Services {
    * itself (never Keo's own text) looked at by the user's picture-capable model. Null: no footage,
    * or no model that can see.
    */
+  private readonly burnedKnown = new Map<string, CaptionCheck>();
   async studioCaptionsInPicture(id: string, signal: AbortSignal): Promise<CaptionCheck | null> {
     if (this.visionBlocked('the video frames')) return null;
     const a = footageToCheck(this.studio.get(id));
     if (!a) return null;
+    const known = this.burnedKnown.get(a.path);
+    if (known) return known;
     const frames = await this.studio.assetFrames(id, a.id, checkTimes(a), 512);
     const answer = await this.askVision(frames.map((f) => f.png), CHECK_PROMPT, signal);
     const seen = readCheck(answer);
+    this.burnedKnown.set(a.path, seen);
     this.log.info('studio.captions_in_picture', { found: seen.found, where: seen.where });
     return seen;
   }
@@ -5305,6 +5363,7 @@ export class Services {
   readonly studio: StudioService;
   /** Edit DNA: reference videos measured into reusable editing blueprints. */
   readonly editDna: EditDnaService;
+  readonly clips: ClipStudio;
   /** Keo's builder: websites, apps and games as projects in Documents\\Keo\\Builds. */
   readonly builds: BuildProjects;
   /** The user's main folders (real paths): told to Keo, and used for "Documents/…" in any path. */

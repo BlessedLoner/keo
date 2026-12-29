@@ -2,6 +2,7 @@ import { Mp4Reader } from './studio/mp4';
 import { BUILD_SCHEMES, BuildHost, isBuildPageNavigation, isStudyNavigation } from './build/host';
 import { CANVAS_EDIT_JS, CANVAS_FONTS } from './pictures/canvasEdit';
 import { voicedSpans, wavOf } from './studio/captions';
+import { clipsSmoke } from './studio/clipSmoke';
 import { LOOKS, projectDuration, type EditOp } from '../shared/studio';
 import { presetOps, type PresetId, type PresetOptions } from '../shared/studioPresets';
 import { scenesFromScript, Storyboard } from '../shared/studioFaceless';
@@ -132,6 +133,14 @@ function registerAppProtocol(): void {
     if (media || probing) {
       // ?audio=1: the video's sound on its own (big files whose whole video would not fit in memory).
       const soundOnly = media && url.searchParams.get('audio') === '1';
+      const from = Number(url.searchParams.get('from') ?? NaN);
+      const to = Number(url.searchParams.get('to') ?? NaN);
+      if (soundOnly && Number.isFinite(from) && Number.isFinite(to)) {
+        // Only a stretch of it (a two-hour video is heard and exported piece by piece).
+        const part = services?.studio.audioRange(media[1]!, media[2]!, from, to);
+        if (!part) return new Response('Not found', { status: 404 });
+        return new Response(new Uint8Array(part.data), { status: 200, headers: { 'content-type': 'audio/aac', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-sound-start', 'x-sound-start': String(part.start), 'cache-control': 'no-store' } });
+      }
       const file = soundOnly ? (services?.studio.audioFile(media[1]!, media[2]!) ?? null) : media ? (services?.studio.assetFile(media[1]!, media[2]!, preview) ?? null) : (services?.studio.probeTarget(probing![1]!) ?? null);
       if (!file) return new Response('Not found', { status: 404 });
       return serveFile(file, request.headers.get('range'));
@@ -1216,6 +1225,31 @@ function studioSampleMedia(dir: string): { pic: string; tone: string } {
   const tone = path.join(dir, 'tone.wav');
   fs.writeFileSync(tone, wav);
   return { pic, tone };
+}
+
+/** Clips from a real 17-minute video (made on the spot): right place, right sound, right shape. */
+async function longVideoSmoke(): Promise<Record<string, unknown>> {
+  const s = services!;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-clips-smoke-'));
+  try {
+    const { frames, ...r } = await clipsSmoke(s.studio, s.clips, dir, studioSampleMedia(dir));
+    // The colour in the middle, just before and just after the red part begins.
+    const colours = (frames as string[]).map((f) => {
+      const img = nativeImage.createFromBuffer(Buffer.from(f, 'base64'));
+      const { width, height } = img.getSize();
+      const px = img.toBitmap();
+      const at = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+      return { r: px[at + 2]!, g: px[at + 1]!, b: px[at]! };
+    });
+    return { ...r, colours };
+  } finally {
+    // The renderer may still have the video open for a moment: leftovers in the temp folder are no reason to fail.
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (e) {
+      log.warn('smoke.clips_cleanup', { error: errorMessage(e) });
+    }
+  }
 }
 
 async function studioSmoke(): Promise<Record<string, unknown>> {
@@ -2392,6 +2426,17 @@ function runSmoke(win: BrowserWindow): void {
         )) as Record<string, unknown>;
       } catch (e) {
         result = { error: errorMessage(e) };
+      }
+      try {
+        result.clips = await longVideoSmoke();
+      } catch (e) {
+        result.clips = { error: errorMessage(e) };
+      }
+      // KEO_SMOKE_ONLY=clips: only that part (the others take many minutes).
+      if (process.env.KEO_SMOKE_ONLY === 'clips') {
+        if (out) fs.writeFileSync(out, JSON.stringify(result, null, 2));
+        app.quit();
+        return;
       }
       try {
         result.studio = await studioSmoke();

@@ -46,6 +46,25 @@ const check = (name, ok, detail) => {
 };
 
 const a = launch(1);
+{
+  const { look = [], ...c } = a.clips ?? {};
+  // KEO_SMOKE_LOOK=<folder>: pictures of the finished scene, to look at.
+  if (process.env.KEO_SMOKE_LOOK) look.forEach((p, i) => fs.writeFileSync(path.join(process.env.KEO_SMOKE_LOOK, `clip-look-${i + 1}.png`), Buffer.from(p, 'base64')));
+  const said = c.error ?? JSON.stringify(c);
+  check('clips: a 17-minute video opens, and its sound is read from the middle at the right moment', c.seconds > 1000 && Math.abs(c.toneAt - 2) <= 0.05 && Math.abs(c.soundSeconds - 5) < 0.05, said);
+  check('clips: the picture is looked at for people and shot changes', c.samples === 16 && c.looked >= 8 && c.people === 0 && c.cuts?.length === 1 && Math.abs(c.cuts[0] - 1000) <= 0.07, said);
+  check('clips: the clip is tall, captioned, as long as asked and has a cover', c.size === '1080x1920' && c.captions >= 2 && Math.abs(c.exported - c.expected) < 0.15 && c.cover === true, said);
+  check('clips: the exported clip shows and sounds the right moment', c.colours?.[0].b > 120 && c.colours?.[1].r > 200 && c.colours?.[1].b < 60 && Math.abs(c.clipToneAt - 2) <= 0.07, said);
+  check(`clips: ten minutes of sound are read quickly enough to look through a film (${((c.tenMinutesMs ?? 0) / 1000).toFixed(1)} s)`, c.tenMinutesMs > 0 && c.tenMinutesMs < 60_000, said);
+  const act = c.action ?? {};
+  check('clips: an action scene is found where the picture changes, opens on its strongest seconds and exports whole', act.from <= 1000 && act.to > 1000 && act.opening >= 0.8 && act.kicks >= 2 && Math.abs(act.exported - act.expected) < 0.2, said);
+}
+// KEO_SMOKE_ONLY=clips: just clipping (minutes instead of the whole tour).
+if (process.env.KEO_SMOKE_ONLY === 'clips') {
+  for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.name}${c.ok ? '' : ` — ${c.detail}`}`);
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  process.exit(checks.every((c) => c.ok) ? 0 : 1);
+}
 check('renderer has no require()', a.hasRequire === false, a.hasRequire);
 check('renderer has no process', a.hasProcess === false, a.hasProcess);
 check('renderer has no module', a.hasModule === false, a.hasModule);

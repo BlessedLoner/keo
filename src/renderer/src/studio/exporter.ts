@@ -6,14 +6,15 @@ import { CODEC_NAMES, encoderConfig, EXPORT_ORDER } from './codecs';
 import { bridged, clipEnd, findClip, clipSpeech, curveArea, duckGain, gateGain, isAV, type Span, type SpeedPoint, projectDuration, QUALITY_BPP, CODEC_BITS, type ExportVideoCodec, timelineSpeech, volumeAt, type ExportQuality, type Key, type MediaClip, type Project, type VoiceFx, type Eq } from '@shared/studio';
 import { denoise } from '@shared/denoise';
 import { stretch } from '@shared/stretch';
-import { decodeSound } from './soundFile';
+import { headMotion, type PeopleSample } from '@shared/studioClipFrame';
+import { decodeSound, decodeSoundRange, LONG_SOUND } from './soundFile';
 import { boxTracker, frameShift, type Gray } from '@shared/studioTrack';
 import { buildPalette, GIF_END, gifFrame, gifHead, join, paletteMapper, wavStereo } from '@shared/gif';
 import { invoke } from '../lib/api';
 import { drawFrame, fontsReady, layerBoxes, visibleAt } from './engine';
 import type { ReviewSample } from '@shared/studioReview';
 import { ClipDecoder, ElementSeeker, ExactSources, mediaUrl } from './media';
-import { loadCutout, personBox } from './cutout';
+import { loadCutout, peopleBoxes, personBox } from './cutout';
 import { eqChain, normalize, voiceChain, voiceFxChain } from './sound';
 
 /**
@@ -57,12 +58,32 @@ export async function mixAudio(p: Project, o: { loudness?: boolean } = {}): Prom
   const ctx = new OfflineAudioContext(2, Math.ceil(dur * SAMPLE_RATE), SAMPLE_RATE);
   const speech = bridged(timelineSpeech(p));
   const decoded = new Map<string, AudioBuffer | null>();
+  // Clips of a long video: only the stretch they play is decoded (see spanOf), and where it starts.
+  const offsets = new Map<string, number>();
+  const spanOf = (part: (typeof parts)[number]) => (part.curve ? part.duration * curveArea(part.curve, 0, 1) : part.duration * part.speed);
+  const longFile = (id: string) => {
+    const a = p.assets.find((x) => x.id === id);
+    return a && a.duration > LONG_SOUND && !parts.some((x) => x.assetId === id && x.reversed) ? a : null;
+  };
   // File by file: each one's sound leaves memory after its last clip (an hour is over a gigabyte).
-  parts.sort((a, b) => (a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : 0));
+  parts.sort((a, b) => (a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : a.in - b.in));
   for (const [n, part] of parts.entries()) {
     const before = parts[n - 1]?.assetId;
     if (before && before !== part.assetId) for (const key of [before, `${before}:reversed`]) decoded.delete(key);
-    if (!decoded.has(part.assetId)) {
+    const long = longFile(part.assetId);
+    if (long) {
+      const have = decoded.get(part.assetId);
+      const at = offsets.get(part.assetId) ?? 0;
+      if (!have || part.in < at - 0.01 || part.in + spanOf(part) > at + have.duration + 0.05) {
+        // As many of this file's clips as fit in one stretch are read together.
+        const mine = parts.filter((x) => x.assetId === part.assetId && x.in >= part.in && x.in + spanOf(x) <= part.in + LONG_SOUND);
+        const until = Math.max(part.in + spanOf(part), ...mine.map((x) => x.in + spanOf(x)));
+        decoded.delete(part.assetId);
+        const got = await decodeSoundRange(ctx, p.id, long, part.in, Math.min(long.duration, until + 0.5));
+        decoded.set(part.assetId, got?.buffer ?? null);
+        offsets.set(part.assetId, got?.start ?? 0);
+      }
+    } else if (!decoded.has(part.assetId)) {
       decoded.set(part.assetId, await decodeSound(ctx, p.id, part.assetId));
     }
     const forward = decoded.get(part.assetId);
@@ -83,8 +104,8 @@ export async function mixAudio(p: Project, o: { loudness?: boolean } = {}): Prom
       buf = decoded.get(key)!;
     }
     // Only the stretch this clip plays (a short clip of a long video does not keep all of it in memory).
-    const span = part.curve ? part.duration * curveArea(part.curve, 0, 1) : part.duration * part.speed;
-    const first = part.reversed ? Math.max(0, buf.duration - part.in - span) : part.in;
+    const span = spanOf(part);
+    const first = part.reversed ? Math.max(0, buf.duration - part.in - span) : Math.max(0, part.in - (long ? (offsets.get(part.assetId) ?? 0) : 0));
     const rate = buf.sampleRate;
     const lo = Math.min(buf.length - 1, Math.max(0, Math.floor(first * rate)));
     const hi = Math.min(buf.length, Math.max(lo + 1, Math.ceil((first + span) * rate) + Math.ceil(rate * 0.05)));
@@ -490,17 +511,21 @@ export async function speechWav(p: Project, sampleRate: number): Promise<{ wavBa
   return wav16((await ctx.startRendering()).getChannelData(0), sampleRate);
 }
 
-/** One media file's own sound (all of it, before any edit) as 16-bit mono WAV, base64; null: no sound. */
-export async function assetWav(p: Project, assetId: string, sampleRate: number): Promise<{ wavBase64: string; seconds: number } | null> {
+/** One media file's own sound (all of it or a stretch, before any edit) as 16-bit mono WAV, base64; null: no sound. */
+export async function assetWav(p: Project, assetId: string, sampleRate: number, range?: { from: number; to: number }): Promise<{ wavBase64: string; seconds: number } | null> {
   const a = p.assets.find((x) => x.id === assetId);
   if (!a || !a.hasAudio || a.kind === 'image') return null;
   // Decoding in a 16 kHz context resamples to 16 kHz; the channels are averaged.
-  const buf = await decodeSound(new OfflineAudioContext(1, 1, sampleRate), p.id, a.id);
+  const ctx = new OfflineAudioContext(1, 1, sampleRate);
+  const got = range ? await decodeSoundRange(ctx, p.id, a, range.from, range.to) : { buffer: await decodeSound(ctx, p.id, a.id), start: 0 };
+  const buf = got?.buffer;
   if (!buf) throw new Error(`Keo could not read the sound of “${a.name}”.`);
-  const mono = new Float32Array(buf.length);
+  // A stretch is exactly from–to: the sound read a little before it is left out, a missing end is silence.
+  const skip = range ? Math.round((range.from - got.start) * buf.sampleRate) : 0;
+  const mono = new Float32Array(range ? Math.max(1, Math.round((range.to - range.from) * buf.sampleRate)) : buf.length);
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const d = buf.getChannelData(c);
-    for (let i = 0; i < d.length; i++) mono[i]! += d[i]! / buf.numberOfChannels;
+    for (let i = Math.max(0, -skip); i < mono.length && i + skip < d.length; i++) mono[i]! += d[i + skip]! / buf.numberOfChannels;
   }
   return wav16(mono, buf.sampleRate);
 }
@@ -588,6 +613,70 @@ export async function assetSignatures(p: Project, assetId: string, times: number
     source.close();
   }
   return out;
+}
+
+/**
+ * For clips of a long video: at each time, the colour fingerprint of the frame (to find where the
+ * shot changes) and, at every other one, each person in it with how much their head moves (the one
+ * talking moves more). On this PC; nothing is sent anywhere.
+ */
+export async function peopleIn(p: Project, assetId: string, times: number[], coloursOnly = false): Promise<PeopleSample[]> {
+  const a = p.assets.find((x) => x.id === assetId);
+  if (!a || a.kind !== 'video') throw new Error('That is not a video of this project.');
+  const W = 256;
+  const H = even((W * a.height) / Math.max(1, a.width));
+  const canvas = new OffscreenCanvas(W, H);
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
+  const tiny = new OffscreenCanvas(32, 18);
+  const tctx = tiny.getContext('2d', { alpha: false, willReadFrequently: true })!;
+  const findPeople = !coloursOnly && (await loadCutout().catch(() => false));
+  const source = (await ClipDecoder.open(p.id, assetId)) ?? new ElementSeeker(mediaUrl(p.id, assetId));
+  const last = Math.max(0, a.duration - 0.01);
+  const grey = () => {
+    const px = ctx.getImageData(0, 0, W, H).data;
+    const g = new Uint8Array(W * H);
+    for (let i = 0; i < g.length; i++) g[i] = (px[i * 4]! * 77 + px[i * 4 + 1]! * 150 + px[i * 4 + 2]! * 29) >> 8;
+    return g;
+  };
+  const out: PeopleSample[] = [];
+  try {
+    for (const [i, t] of times.entries()) {
+      const f = await source.frameAt(Math.max(0, Math.min(t, last)));
+      if (!f) {
+        out.push({ t, sig: out.at(-1)?.sig ?? new Array<number>(64).fill(1 / 64), people: null });
+        continue;
+      }
+      tctx.drawImage(f as CanvasImageSource, 0, 0, 32, 18);
+      const sig = histogram(tctx.getImageData(0, 0, 32, 18).data);
+      if (!findPeople || i % 2) {
+        out.push({ t, sig, people: null });
+        continue;
+      }
+      ctx.drawImage(f as CanvasImageSource, 0, 0, W, H);
+      const people = peopleBoxes(canvas, W, H);
+      if (people.length > 1) {
+        // Who is talking: whose head changes most between this moment and a tenth of a second later.
+        const before = grey();
+        const g = await source.frameAt(Math.min(t + 0.1, last));
+        if (g) {
+          ctx.drawImage(g as CanvasImageSource, 0, 0, W, H);
+          const after = grey();
+          for (const one of people) one.move = headMotion(before, after, W, H, one);
+        }
+      }
+      out.push({ t, sig, people });
+    }
+  } finally {
+    source.close();
+  }
+  return out;
+}
+
+/** A tiny picture's colours in 64 bins, summing to 1. */
+function histogram(px: Uint8ClampedArray): number[] {
+  const bins = new Array<number>(64).fill(0);
+  for (let i = 0; i < px.length; i += 4) bins[((px[i]! >> 6) << 4) | ((px[i + 1]! >> 6) << 2) | (px[i + 2]! >> 6)]! += 1;
+  return bins.map((b) => Math.round((b / (px.length / 4)) * 1e4) / 1e4);
 }
 
 /**

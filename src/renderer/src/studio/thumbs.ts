@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Asset } from '@shared/studio';
 import { mediaUrl } from './media';
-import { decodeSound } from './soundFile';
+import { decodeSound, decodeSoundRange, LONG_SOUND } from './soundFile';
 
 /**
  * Timeline pictures: small frames along a video (a filmstrip) and the shape of a sound (a
@@ -15,9 +15,23 @@ export interface Filmstrip {
   frames: string[];
   /** Frame width ÷ height. */
   aspect: number;
+  /** One sharp picture of it, for cards (the strip's own frames are tiny). */
+  cover: string;
 }
 
 const THUMB_H = 48;
+/** Cards are up to about 300 px: a picture this big on its shorter side stays sharp there. */
+const COVER = 360;
+function coverOf(src: CanvasImageSource, w: number, h: number): string {
+  const k = Math.min(1, COVER / Math.max(1, Math.min(w, h)));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.82);
+}
 const strips = new Map<string, Promise<Filmstrip | null>>();
 const waves = new Map<string, Promise<Float32Array | null>>();
 /** One video decoded at a time, so thumbnails never slow the preview down. */
@@ -33,7 +47,7 @@ function makeStrip(projectId: string, a: Asset): Promise<Filmstrip | null> {
         c.height = THUMB_H;
         c.width = Math.max(8, Math.round((THUMB_H * i.naturalWidth) / Math.max(1, i.naturalHeight)));
         c.getContext('2d')!.drawImage(i, 0, 0, c.width, c.height);
-        res({ step: Infinity, frames: [c.toDataURL('image/jpeg', 0.7)], aspect: c.width / c.height });
+        res({ step: Infinity, frames: [c.toDataURL('image/jpeg', 0.7)], aspect: c.width / c.height, cover: coverOf(i, i.naturalWidth, i.naturalHeight) });
       };
       i.onerror = () => res(null);
       i.src = mediaUrl(projectId, a.id);
@@ -58,6 +72,7 @@ function makeStrip(projectId: string, a: Asset): Promise<Filmstrip | null> {
       c.width = Math.max(8, Math.round((THUMB_H * v.videoWidth) / Math.max(1, v.videoHeight)));
       const ctx = c.getContext('2d')!;
       const frames: string[] = [];
+      let cover = '';
       for (let t = 0; t < dur; t += step) {
         await new Promise<void>((res) => {
           const done = () => {
@@ -70,8 +85,9 @@ function makeStrip(projectId: string, a: Asset): Promise<Filmstrip | null> {
         });
         ctx.drawImage(v, 0, 0, c.width, c.height);
         frames.push(c.toDataURL('image/jpeg', 0.6));
+        if (!cover) cover = coverOf(v, v.videoWidth, v.videoHeight);
       }
-      return { step, frames, aspect: c.width / c.height };
+      return { step, frames, aspect: c.width / c.height, cover: cover || (frames[0] ?? '') };
     } catch {
       return null;
     } finally {
@@ -88,19 +104,37 @@ function makeStrip(projectId: string, a: Asset): Promise<Filmstrip | null> {
 function makeWave(projectId: string, a: Asset): Promise<Float32Array | null> {
   const run = async () => {
     try {
-      const buf = await decodeSound(new OfflineAudioContext(1, 1, 8000), projectId, a.id);
-      if (!buf) return null;
-      const per = Math.max(1, Math.round(buf.sampleRate / 50));
-      const n = Math.ceil(buf.length / per);
-      const out = new Float32Array(n);
-      for (let c = 0; c < buf.numberOfChannels; c++) {
-        const d = buf.getChannelData(c);
-        for (let i = 0; i < n; i++) {
-          let m = 0;
-          for (let j = i * per; j < Math.min(d.length, (i + 1) * per); j++) m = Math.max(m, Math.abs(d[j]!));
-          out[i] = Math.max(out[i]!, m);
+      const ctx = () => new OfflineAudioContext(1, 1, 8000);
+      let out = new Float32Array(0);
+      // The loudest moment of every 1/50 s, written from `first` on.
+      const peaks = (buf: AudioBuffer, first: number, skip: number) => {
+        const per = Math.max(1, Math.round(buf.sampleRate / 50));
+        for (let c = 0; c < buf.numberOfChannels; c++) {
+          const d = buf.getChannelData(c);
+          for (let i = 0; first + i < out.length && skip + i * per < d.length; i++) {
+            let m = 0;
+            for (let j = skip + i * per; j < Math.min(d.length, skip + (i + 1) * per); j++) m = Math.max(m, Math.abs(d[j]!));
+            out[first + i] = Math.max(out[first + i]!, m);
+          }
         }
+      };
+      if (a.duration > LONG_SOUND) {
+        // A long video: five minutes at a time.
+        out = new Float32Array(Math.ceil(a.duration * 50));
+        for (let from = 0; from < a.duration; from += 300) {
+          const r = await decodeSoundRange(ctx(), projectId, a, from, Math.min(a.duration, from + 300));
+          if (!r) return null;
+          peaks(r.buffer, from * 50, Math.max(0, Math.round((from - r.start) * r.buffer.sampleRate)));
+          // The whole file came back (it could not be read in stretches): that is all of it.
+          if (r.start === 0 && r.buffer.duration > 330) break;
+        }
+      } else {
+        const buf = await decodeSound(ctx(), projectId, a.id);
+        if (!buf) return null;
+        out = new Float32Array(Math.ceil(buf.length / Math.max(1, Math.round(buf.sampleRate / 50))));
+        peaks(buf, 0, 0);
       }
+      const n = out.length;
       // Loud enough to read: scaled to the loudest moment (never more than 4×).
       let peak = 0;
       for (const v of out) peak = Math.max(peak, v);

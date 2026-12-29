@@ -19,6 +19,7 @@ import { BrandKit } from '../studio/BrandKit';
 import { Versions } from '../studio/Versions';
 import { FacelessCreator } from '../studio/FacelessCreator';
 import { CloneVideo } from '../studio/CloneVideo';
+import { ClipsPage } from '../studio/ClipsPage';
 import { TalkingCharacter } from '../studio/TalkingCharacter';
 import { ShotAgain } from '../studio/ShotAgain';
 import { AiVideoCreator } from '../studio/AiVideoCreator';
@@ -194,6 +195,8 @@ export function StudioView() {
   const [captioning, setCaptioning] = useState(false);
   const [faceless, setFaceless] = useState<false | 'script' | 'characters'>(false);
   const [cloning, setCloning] = useState(false);
+  // The clipping page (and the long video open in it).
+  const [clipping, setClipping] = useState<{ job: string | null } | null>(null);
   const [talking, setTalking] = useState(false);
   // Real AI video from a description (with the text the faceless page passed on, if any).
   const [aiVideo, setAiVideo] = useState<false | { text: string }>(false);
@@ -510,7 +513,17 @@ export function StudioView() {
       if (!ok) return;
       setPlaying(false);
       setCaptioning(true);
-      const r = await invoke('studio:captions', { id: project.id, maxWords: 3 });
+      let r = await invoke('studio:captions', { id: project.id, maxWords: 3 });
+      if (r.already !== undefined) {
+        // Two sets of captions on top of each other look broken: the user decides.
+        const anyway = await ui.confirm({
+          title: 'This video already has captions',
+          body: `Words are part of its picture${r.already ? ` (“${r.already}”)` : ''}. Keo’s captions would show as a second set on top of them. To replace them, crop or cover the old ones first.`,
+          confirmLabel: 'Add them anyway',
+        });
+        if (!anyway) return;
+        r = await invoke('studio:captions', { id: project.id, maxWords: 3, anyway: true });
+      }
       ui.toast(
         r.skipped
           ? `Added ${r.lines} caption lines (${r.words} words). ${r.skipped} short part${r.skipped === 1 ? '' : 's'} of the speech could not be heard by the speech service and ${r.skipped === 1 ? 'has' : 'have'} no captions: add ${r.skipped === 1 ? 'it' : 'them'} by hand, or run Captions again.`
@@ -745,6 +758,22 @@ export function StudioView() {
       </div>
     );
   }
+  if (clipping) {
+    return (
+      <div className="view studio">
+        <ClipsPage
+          initial={clipping.job}
+          onBack={() => setClipping(null)}
+          onOpen={(id) => {
+            setClipping(null);
+            setCreating(false);
+            refreshList();
+            void openProject(id);
+          }}
+        />
+      </div>
+    );
+  }
   if (cloning) {
     return (
       <div className="view studio">
@@ -788,9 +817,18 @@ export function StudioView() {
     return (
       <div className="view studio">
         <div className="studio-home">
+          <button className="studio-clip-offer" onClick={() => setClipping({ job: null })}>
+            <span className="clips-add-icon">
+              <Icon name="scissors" size={22} />
+            </span>
+            <span>
+              <strong>Clip a long video</strong>
+              <span className="small muted">Turn a podcast, talk or stream into short clips with captions. Keo finds the best moments, or you say which.</span>
+            </span>
+          </button>
           <NewProject onCreate={create} onFaceless={() => setFaceless('script')} onClone={() => setCloning(true)} onTalk={() => setTalking(true)} onAiVideo={() => setAiVideo({ text: '' })} onCancel={project ? () => setCreating(false) : undefined} />
           <ProjectGrid
-            projects={list}
+            projects={list.filter((p) => !p.clipOf)}
             current={project?.id ?? null}
             onOpen={(id) => {
               setCreating(false);
@@ -840,13 +878,18 @@ export function StudioView() {
       <header className="studio-bar">
         <Icon name="film" size={18} />
         <select className="select studio-picker" value={project.id} onChange={(e) => void openProject(e.target.value)} aria-label="Project">
-          {list.map((p) => (
+          {list.filter((p) => !p.clipOf).map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
             </option>
           ))}
-          {!list.some((p) => p.id === project.id) && <option value={project.id}>{project.name}</option>}
+          {!list.some((p) => p.id === project.id && !p.clipOf) && <option value={project.id}>{project.name}</option>}
         </select>
+        {project.clipOf && (
+          <button className="btn sm" onClick={() => { setPlaying(false); setClipping({ job: project.clipOf! }); }} title="The other clips of this video">
+            <Icon name="scissors" size={14} /> All its clips
+          </button>
+        )}
         <button className="btn sm" onClick={() => setCreating(true)} title="Your projects, or a new one">
           <Icon name="plus" size={14} /> New / Projects
         </button>
