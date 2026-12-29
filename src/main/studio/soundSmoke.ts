@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isKeoSoundTrack, KEO_MUSIC_TRACK } from '../../shared/studioSoundPlan';
+import { wavOf } from './captions';
 import type { StudioService } from './studioService';
 
 /**
@@ -93,5 +95,85 @@ export async function soundsSmoke(studio: StudioService, js: (code: string) => P
     return { kinds: some.length, wrong, tab, dropped, heard, look };
   } finally {
     studio.delete(p.id);
+  }
+}
+
+/**
+ * Smoke only: "Add sound for me" in the real app, with its own button: three pictures with two
+ * transitions and a title, and a song that starts quietly. The sounds are watched landing, and an
+ * exported video is listened to for them.
+ */
+export async function addSoundSmoke(studio: StudioService, js: (code: string) => Promise<unknown>, shot: () => Promise<string>, dir: string, pic: string): Promise<Record<string, unknown>> {
+  const p = studio.create('Add sound smoke', 'landscape');
+  let song = '';
+  try {
+    // A made-up song: 12 quiet seconds, then a loud beat twice a second.
+    const rate = 16000;
+    const x = new Int16Array(rate * 30);
+    for (let i = 0; i < x.length; i++) {
+      const t = i / rate;
+      const beat = Math.exp(-(t % 0.5) * 14);
+      x[i] = Math.round(Math.sin(2 * Math.PI * 110 * t) * (t < 12 ? 500 : 2500) + Math.sin(2 * Math.PI * 70 * t) * beat * (t < 12 ? 800 : 15000));
+    }
+    const wav = path.join(dir, 'Smoke afrobeat groove.wav');
+    fs.writeFileSync(wav, wavOf(x, rate));
+    const [image] = (await studio.importFiles(p.id, [pic])).added;
+    studio.edit(p.id, [{ op: 'set_project', width: 640, height: 360 }, ...[0, 3, 6].map((start) => ({ op: 'add_media' as const, assetId: image!.id, start, duration: 3 }))]);
+    const media = studio.get(p.id).tracks.flatMap((t) => t.clips).filter((c) => c.type === 'media');
+    studio.edit(p.id, [
+      { op: 'set', clip: media[1]!.id, transition: { kind: 'spin', seconds: 0.6 } },
+      { op: 'set', clip: media[2]!.id, transition: { kind: 'whip', seconds: 0.4 } },
+      { op: 'add_text', text: 'Hello there', start: 1.2, duration: 1.6, animIn: 'pop' },
+    ]);
+    const before = JSON.stringify(studio.get(p.id).tracks);
+    song = (await studio.sounds.add([wav])).added[0]!.id;
+    // On screen, the way Keo brings a project there.
+    await studio.asKeo(() => undefined, p.id);
+    const page = (await js(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const until = async (what, f) => { for (let i = 0; i < 200; i++) { const x = f(); if (x) return x; await wait(100); } throw new Error('no ' + what + ' in: ' + (document.querySelector('.lib-body')?.innerText ?? '').slice(-300)); };
+      const button = (sel, text) => () => [...document.querySelectorAll(sel)].find((b) => b.textContent.trim() === text);
+      (await until('Audio tab', button('.lib-tabs button', 'Audio'))).click();
+      (await until('Add sound for me', button('.lib-chiprow button', 'Add sound for me'))).click();
+      const go = await until('the button', button('.add-sound-go', 'Add sound for me'));
+      await wait(600);
+      go.click();
+      const seen = new Set();
+      for (let i = 0; i < 220 && !document.querySelector('.add-sound-cue'); i++) { const m = /Step \\d+ of \\d+/.exec(document.body.innerText); if (m) seen.add(m[0]); await wait(200); }
+      await until('the list of what was added', () => document.querySelector('.add-sound-cue'));
+      return { steps: seen.size, said: document.querySelector('.add-sound-head strong').textContent, list: [...document.querySelectorAll('.add-sound-cue')].map((b) => b.innerText.replace(/\\s+/g, ' ')), wide: document.querySelector('.add-sound').scrollWidth - document.querySelector('.add-sound').clientWidth };
+    })()`)) as Record<string, unknown>;
+    const look = await shot();
+    const now = studio.get(p.id);
+    const composed = now.assets.filter((a) => a.path.includes(`${path.sep}made${path.sep}music-`)).map((a) => ({ name: a.name, bytes: fs.statSync(a.path).size }));
+    const placed = now.tracks.filter(isKeoSoundTrack).map((t) => ({ track: t.name, clips: t.clips.map((c) => ({ start: c.start, seconds: c.duration, in: c.type === 'audio' ? c.in : 0 })) }));
+
+    // Heard in the finished video: with the effects alone, then with the song too.
+    const hear = async (name: string) => {
+      const made = await studio.exportVideo(p.id);
+      const kept = path.join(dir, name);
+      fs.copyFileSync(made.file, kept);
+      fs.rmSync(made.file, { force: true });
+      return js(`(async () => {
+        const bytes = Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(kept).toString('base64'))}), (c) => c.charCodeAt(0));
+        const b = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(bytes.buffer);
+        const x = b.getChannelData(0);
+        const loud = (from, to) => { let s = 0; for (let i = Math.round(from * b.sampleRate); i < to * b.sampleRate; i++) s += (x[i] ?? 0) ** 2; return Math.sqrt(s / ((to - from) * b.sampleRate)); };
+        let peak = 0; for (const v of x) peak = Math.max(peak, Math.abs(v));
+        return { seconds: b.duration, peak, title: loud(1.2, 1.35), spin: loud(2.85, 3.15), whip: loud(5.9, 6.1), silent: loud(4.4, 5.2), end: loud(7.5, 8), last: loud(8.9, 9) };
+      })()`);
+    };
+    const both = await hear('added-both.mp4');
+    // The user's own song instead: from its strong part.
+    const own = (await studio.addSounds(p.id, { music: song })).project.tracks.find((t) => t.name === KEO_MUSIC_TRACK)?.clips.map((c) => ({ seconds: c.duration, in: c.type === 'audio' ? c.in : 0 }));
+    studio.undoEdit(p.id);
+    const alone = await studio.addSounds(p.id, { music: 'none' });
+    const effects = await hear('added-effects.mp4');
+    studio.undoEdit(p.id);
+    studio.undoEdit(p.id);
+    return { page, look, placed, composed, own, both, effects, cues: alone.cues.map((c) => [c.moment, c.effect]), undone: JSON.stringify(studio.get(p.id).tracks) === before };
+  } finally {
+    studio.delete(p.id);
+    if (song) studio.sounds.remove(song);
   }
 }

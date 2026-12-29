@@ -15,7 +15,7 @@ import crypto from 'node:crypto';
 import { mergeHints, namesIn } from './voice/hintWords';
 import { missingFiles, openReel, readReel } from './studio/phoneReel';
 import { REEL_EXT } from '../shared/reelProject';
-import { StudioError, StudioService, type ProbeResult, type RenderJob, type Transcriber } from './studio/studioService';
+import { StudioError, StudioService, type StudioDeps, type ProbeResult, type RenderJob, type Transcriber } from './studio/studioService';
 import type { CaptionLine } from './studio/captions';
 import { clipEnd as studioClipEnd, findClip as findStudioClip, projectDuration, replaceWords, timelineWords, sourceSpan as studioSourceSpan, type Asset as StudioAsset, type EditOp, type MediaClip as StudioMediaClip, type Project as StudioProject, type TextStyle } from '../shared/studio';
 import { describeBrand } from '../shared/studioBrand';
@@ -293,6 +293,8 @@ export interface ServiceDeps {
   /** Starts Keo's separate chat process (the app; without it WhatsApp and Telegram run inside Keo). */
   /** Telegram's official client (tests: a fake that never reaches Telegram). */
   telegramClient?: (apiId: number, apiHash: string, session: string) => TgClient;
+  /** Composes Keo's own music for a video into a WAV file, in a process of its own (absent: right here). */
+  composeMusic?: StudioDeps['composeMusic'];
   chatWorker?: (cfg: { userData: string; browser: BrowserChoice | null; freeProfile: boolean }) => WorkerProc;
   /** Faster live chat timings for tests (poll, debounce, gap between replies, sleep). */
   liveChatTiming?: { pollMs?: number; debounceMs?: number; minGapMs?: number; sleep?: (ms: number) => Promise<void> };
@@ -926,6 +928,7 @@ export class Services {
       exportsDir: () => this.videoOutputRoot(),
       onExport: (e) => this.work.exportEvent(e),
       ...(d.studioJob ? { sendJob: d.studioJob } : {}),
+      ...(d.composeMusic ? { composeMusic: d.composeMusic } : {}),
       probe: (file) => (d.studioProbe ? d.studioProbe(file) : this.studio.probeInWindow(file)),
       changed: (p) => this.push('studio:changed', p),
       keoAction: (a) => this.push('studio:keoAction', a),

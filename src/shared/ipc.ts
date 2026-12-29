@@ -1,5 +1,6 @@
 import { ClipOptions, type ClipJob } from './studioClips';
 import type { Sound } from './studioSounds';
+import { SoundPlanOptions, type MusicResult, type SoundCue, type SoundStyle } from './studioSoundPlan';
 import { Series, SeriesId } from './studioSeries';
 import type { Recipe } from './studioRecipe';
 import { Storyboard } from './studioFaceless';
@@ -301,6 +302,8 @@ export const invokeSchemas = {
   'studio:soundUpdate': z.object({ sound: z.string().regex(/^sn_[A-Za-z0-9]{4,24}$/), name: z.string().trim().min(1).max(120).optional(), kind: z.enum(['music', 'effect']).optional(), genre: z.string().max(40).optional(), tags: z.array(z.string().max(30)).max(12).optional() }).strict(),
   'studio:soundDelete': z.object({ sound: z.string().regex(/^sn_[A-Za-z0-9]{4,24}$/) }).strict(),
   'studio:soundUse': z.object({ id: studioProjectId, sound: z.string().regex(/^(sn|sfx)_[A-Za-z0-9]{3,24}$/), at: z.number().min(0).optional(), role: z.enum(['music', 'effect']).optional() }).strict(),
+  'studio:addSounds': z.object({ id: studioProjectId, options: SoundPlanOptions }).strict(),
+  'studio:removeSounds': z.object({ id: studioProjectId }).strict(),
   'studio:watch': z.object({ id: studioProjectId, on: z.boolean() }).strict(),
   'studio:liveEdits': z.object({ on: z.boolean().optional() }).strict(),
   'studio:brand': z.object({ patch: BrandPatch.optional() }).strict(),
@@ -918,6 +921,8 @@ export interface InvokeOutputs {
   'studio:soundFav': { ok: true };
   'studio:soundDelete': { ok: true };
   'studio:soundUse': { clip: string };
+  'studio:addSounds': { style: SoundStyle; cues: SoundCue[]; music: MusicResult };
+  'studio:removeSounds': { ok: true };
   'studio:liveEdits': { on: boolean };
   'studio:brand': Brand;
   'studio:characters': Character[];

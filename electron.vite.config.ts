@@ -27,7 +27,7 @@ export default defineConfig({
     },
     resolve: { alias: shared },
     build: {
-      rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts'), chatWorker: resolve(__dirname, 'src/main/chatWorker.ts') } },
+      rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts'), chatWorker: resolve(__dirname, 'src/main/chatWorker.ts'), scoreWorker: resolve(__dirname, 'src/main/scoreWorker.ts') } },
     },
   },
   preload: {

@@ -972,6 +972,10 @@ export function StudioView() {
           onEdit={edit}
           onCaptions={() => void autoCaptions()}
           captioning={captioning}
+          onSeek={(t) => {
+            setPlaying(false);
+            setTime(t);
+          }}
           onDnaApplied={({ clipIds, start }) => {
             setPlaying(false);
             setTime(start);

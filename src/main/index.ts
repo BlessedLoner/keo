@@ -2,7 +2,7 @@ import { Mp4Reader } from './studio/mp4';
 import { BUILD_SCHEMES, BuildHost, isBuildPageNavigation, isStudyNavigation } from './build/host';
 import { CANVAS_EDIT_JS, CANVAS_FONTS } from './pictures/canvasEdit';
 import { voicedSpans, wavOf } from './studio/captions';
-import { soundsSmoke } from './studio/soundSmoke';
+import { addSoundSmoke, soundsSmoke } from './studio/soundSmoke';
 import { clipsSmoke } from './studio/clipSmoke';
 import { LOOKS, projectDuration, type EditOp } from '../shared/studio';
 import { presetOps, type PresetId, type PresetOptions } from '../shared/studioPresets';
@@ -807,6 +807,25 @@ app.whenReady().then(() => {
             kill: () => void p.kill(),
           };
         },
+        // Keo's own music is composed in a process that ends when the piece is done.
+        composeMusic: (file, options, signal) =>
+          new Promise<void>((resolve, reject) => {
+            const p = utilityProcess.fork(path.join(__dirname, 'scoreWorker.js'), [JSON.stringify({ file, options })], { serviceName: 'Keo music', stdio: 'ignore' });
+            const stop = () => void p.kill();
+            const late = setTimeout(stop, 4 * 60_000);
+            signal?.addEventListener('abort', stop, { once: true });
+            let said: { ok: boolean; error?: string } | null = null;
+            p.on('message', (m: { ok: boolean; error?: string }) => {
+              said = m;
+              stop();
+            });
+            p.on('exit', () => {
+              clearTimeout(late);
+              signal?.removeEventListener('abort', stop);
+              if (said?.ok) resolve();
+              else reject(new Error(said?.error ?? 'The music process stopped.'));
+            });
+          }),
       studioJob: (jobId, job) => sendRenderJob(jobId, job),
         desktopBackend: new Win32Backend(profile.runtimeDir, log),
         // Live mode's fast keyboard and mouse (its own helper, started when Live turns on).
@@ -1233,18 +1252,16 @@ async function soundEffectsSmoke(win: BrowserWindow): Promise<Record<string, unk
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-sounds-smoke-'));
   try {
     win.webContents.setBackgroundThrottling(false);
-    return await soundsSmoke(
-      services!.studio,
-      (code) => win.webContents.executeJavaScript(code, true),
-      async () => {
-        win.setSize(1360, 860);
-        win.showInactive();
-        await new Promise((r) => setTimeout(r, 1200));
-        return (await win.webContents.capturePage()).toPNG().toString('base64');
-      },
-      dir,
-      studioSampleMedia(dir).pic,
-    );
+    const js = (code: string) => win.webContents.executeJavaScript(code, true) as Promise<unknown>;
+    const shot = async () => {
+      win.setSize(1360, 860);
+      win.showInactive();
+      await new Promise((r) => setTimeout(r, 1200));
+      return (await win.webContents.capturePage()).toPNG().toString('base64');
+    };
+    const pic = studioSampleMedia(dir).pic;
+    const first = await soundsSmoke(services!.studio, js, shot, dir, pic);
+    return { ...first, added: await addSoundSmoke(services!.studio, js, shot, dir, pic).catch((e: unknown) => ({ error: errorMessage(e) })) };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

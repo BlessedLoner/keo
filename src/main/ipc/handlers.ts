@@ -699,6 +699,15 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       return { ok: true as const };
     },
     'studio:soundUse': async ({ id, sound, at, role }) => ({ clip: (await s.studio.useSound(id, sound, { ...(at !== undefined ? { at } : {}), ...(role ? { role } : {}) }).catch(studioErr)).clip }),
+    // Shown sound by sound on the timeline, like everything Keo does there.
+    'studio:addSounds': async ({ id, options }) => {
+      const r = await s.studio.asKeo(() => s.studio.addSounds(id, options)).catch(studioErr);
+      return { style: r.style, cues: r.cues, music: r.music };
+    },
+    'studio:removeSounds': ({ id }) => {
+      studioCall(() => s.studio.removeSounds(id));
+      return { ok: true as const };
+    },
     'studio:watch': ({ id, on }) => {
       s.studio.watch(id, on);
       return { ok: true as const };

@@ -6,6 +6,7 @@ import { CAPTIONS_TRACK, emojiFor, findClip, LOOKS, SAFE_ZONE, TRANSITIONS, type
 import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
 import { errText, invoke } from '../lib/api';
+import { AddSound } from './AddSound';
 import { Autopilot } from './Autopilot';
 import { MotionEdit } from './MotionEdit';
 import { ViralTemplates } from './ViralTemplates';
@@ -47,10 +48,11 @@ const CATEGORIES: Record<Tab, Array<[string, string]>> = {
   dna: [['all', 'Library']],
   templates: [['all', 'All'], ...GALLERY_GROUPS.map((c) => [c, c] as [string, string])],
   audio: [
+    ['auto', 'Add sound for me'],
     ['music', 'Music'],
     ['effect', 'Sound effects'],
     ['ai', 'Make with AI'],
-    ['project', 'In this project'],
+    ['project', 'In project'],
     ['record', 'Record voice'],
   ],
   text: [
@@ -105,6 +107,7 @@ export function Library({
   captioning,
   onAskKeo,
   onDnaApplied,
+  onSeek,
 }: {
   project: Project;
   time: number;
@@ -116,11 +119,13 @@ export function Library({
   captioning: boolean;
   onAskKeo: (text: string) => void;
   /** An Edit DNA was applied: its new clips (selected) and where they start (the playhead goes there). */
+  /** Moves the playhead. */
+  onSeek: (time: number) => void;
   onDnaApplied?: (r: { clipIds: string[]; start: number }) => void;
 }) {
   const ui = useUi();
   const [tab, setTab] = useState<Tab>('media');
-  const [cat, setCat] = useState<Record<Tab, string>>({ media: 'all', dna: 'all', templates: 'all', audio: 'music', text: 'add', stickers: 'emoji', effects: 'video', transitions: 'all', captions: 'auto', filters: 'looks', smart: 'viral' });
+  const [cat, setCat] = useState<Record<Tab, string>>({ media: 'all', dna: 'all', templates: 'all', audio: 'auto', text: 'add', stickers: 'emoji', effects: 'video', transitions: 'all', captions: 'auto', filters: 'looks', smart: 'viral' });
   const sel = selected ? (findClip(project, selected)?.clip ?? null) : null;
   const now = cat[tab];
   const run = (ops: EditOp[]) => void onEdit(ops).catch((e: unknown) => ui.error(errText(e)));
@@ -148,6 +153,7 @@ export function Library({
           {tab === 'media' && <MediaItems project={project} time={time} kind={now as 'all' | 'video' | 'image'} onImport={onImport} onAddAsset={onAddAsset} onEdit={onEdit} />}
           {tab === 'dna' && <EditDnaPanel project={project} onAskKeo={onAskKeo} onImport={onImport} {...(onDnaApplied ? { onApplied: onDnaApplied } : {})} />}
           {tab === 'templates' && <TemplateGallery project={project} time={time} group={now} onEdit={onEdit} />}
+          {tab === 'audio' && now === 'auto' && <AddSound project={project} onSeek={onSeek} />}
           {tab === 'audio' && (now === 'music' || now === 'effect') && <SoundShelf key={now} project={project} kind={now} time={time} onMake={() => setCat((c) => ({ ...c, audio: 'ai' }))} />}
           {tab === 'audio' && now === 'project' && <ProjectSounds project={project} onAddAsset={onAddAsset} sel={sel} onEdit={run} />}
           {tab === 'audio' && now === 'ai' && <AiAudio project={project} time={time} />}

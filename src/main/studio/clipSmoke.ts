@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ClipOptions } from '../../shared/studioClips';
+import { isKeoSoundTrack } from '../../shared/studioSoundPlan';
 import type { ClipStudio } from './clipStudio';
 import { Mp4Reader, Mp4Writer } from './mp4';
 import type { StudioService } from './studioService';
@@ -65,7 +66,8 @@ export async function clipsSmoke(studio: StudioService, clips: ClipStudio, dir: 
   const people = await studio.peopleBetween(job.sourceProject, job.assetId, RED - 2, RED + 2);
   const stamp = (s: number) => new Date(s * 1000).toISOString().slice(11, 23).replace('.', ',');
   clips.useCaptions(job.id, `1\n${stamp(RED - 1.5)} --> ${stamp(RED + 1)}\nThis is the red part.\n\n2\n${stamp(RED + 2)} --> ${stamp(RED + 4)}\nAnd here is its sound.\n`);
-  clips.run(job.id, ClipOptions.parse({ mode: 'ranges', ranges: [{ from: RED - 2, to: RED + 5 }], hook: false, zooms: false, tighten: false }));
+  // Without Keo's own sounds: this one is about the video's sound being at the right moment.
+  clips.run(job.id, ClipOptions.parse({ mode: 'ranges', ranges: [{ from: RED - 2, to: RED + 5 }], hook: false, zooms: false, tighten: false, sounds: false, music: false }));
   await wait(job.id, () => !['listening', 'choosing', 'making'].includes(clips.get(job.id).state));
   const made = clips.get(job.id);
   const clip = made.clips[0];
@@ -112,6 +114,7 @@ export async function clipsSmoke(studio: StudioService, clips: ClipStudio, dir: 
       expected: opening + scene.to - scene.from,
       kicks: parts.reduce((n, c) => n + (c.zooms?.filter((z) => z.ease === 'cut' && z.scale > 1.05).length ?? 0), 0),
       captions: plan.tracks.find((t) => t.name === 'Captions')?.clips.length ?? 0,
+      sounds: plan.tracks.filter(isKeoSoundTrack).flatMap((t) => t.clips.map((c) => `${c.start} ${plan.assets.find((a) => c.type === 'audio' && a.id === c.assetId)?.name.replace(' (Keo sound effect)', '')}`)),
     },
     look: sceneFrames.map((f) => f.png.toString('base64')),
     tenMinutesMs,

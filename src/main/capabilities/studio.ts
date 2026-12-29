@@ -5,6 +5,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { EditOp, FORMATS, isAV, LOOKS, MOTION_ICONS, MOTION_PIECE_INFO, MOTION_PIECES, MOTION_PLACES, projectDuration, TextStyle, timelineWords, type FormatId, type LookId, type Project, type StudioAsk } from '../../shared/studio';
 import { EFFECT_KINDS } from '../../shared/studioSounds';
+import { SoundPlanOptions } from '../../shared/studioSoundPlan';
 import { rhythm, type Recipe as LearnedRecipe } from '../../shared/studioRecipe';
 import { PresetError, presetOps, PRESETS, type PresetId } from '../../shared/studioPresets';
 import { STYLES, type StyleId } from '../../shared/studioStyles';
@@ -2206,6 +2207,29 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     },
   });
 
+  const autoSound = defineCapability({
+    ...simple({
+      id: 'studio.auto_sound',
+      title: 'Add sound to the whole video',
+      description:
+        'Sound design for the whole video in one step, free and worked out on this PC: Keo’s sound effects on the transitions, cuts, titles, graphics, captions, zooms and loud moments, and music under it, quieter while someone speaks (music auto: a song of the user’s that clearly suits, else music Keo composes for this video; made_<style> composes in that style; another tune number gives another tune). Use it when the user asks for sound, sound effects or music for a video in general (“add sound”, “make it sound good”); for one sound at one moment use studio__use_sound. style: auto, clean (talks, business), hype (social, fast), cinematic, playful; amount: subtle, normal, lots; switch parts off with cuts, titles, captions, hits; music: auto, none, or a song’s id from studio__sounds. It uses tracks of its own (Effects by Keo, Music by Keo), so calling it again replaces only Keo’s sounds; remove true takes them out. Do it after the edit is finished: later cuts and moves do not move these sounds. If music is no-songs, the user has no songs in their library: say so, and that they can add some in Studio → Audio → Music, or have one made with AI (paid: ask first). You cannot hear the result: say what you placed, not how it sounds.',
+      summary: 'Add sound to the whole video',
+    }),
+    input: SoundPlanOptions.extend({ projectId: ProjectId.optional(), remove: z.boolean().default(false) }).strict(),
+    output: State.extend({ style: z.string().nullable(), effects: z.number(), placed: z.array(z.string()), music: z.string() }),
+    timeoutMs: 20 * 60_000,
+    auditView: (i) => ({ style: i.style, amount: i.amount, remove: i.remove }),
+    async execute(i, ctx) {
+      const { projectId, remove, ...options } = i;
+      const p = run(() => s.resolve(projectId));
+      if (remove) return { ...state(s, run(() => s.removeSounds(p.id))), style: null, effects: 0, placed: [], music: 'none' };
+      const r = await s.addSounds(p.id, options, { signal: ctx.signal }).catch((e: unknown) => {
+        throw e instanceof StudioError ? fail('studio', e.message) : e;
+      });
+      return { ...state(s, r.project), style: r.style, effects: r.cues.length, placed: r.cues.slice(0, 40).map((c) => `${c.moment.toFixed(1)}s ${c.effect}: ${c.why}`), music: r.music.name ? `${r.music.state}: ${r.music.name}` : r.music.state };
+    },
+  });
+
   const shorts = defineCapability({
     ...simple({
       id: 'studio.make_shorts',
@@ -2487,7 +2511,7 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
   });
 
   // Every Studio tool runs as Keo's: while the user watches, its edits play step by step on the timeline.
-  return [open, addMedia, edit, direction, undo, look, understand, checklist, ask, transcript, cleanUp, punch, sound, color, effect, captions, preset, studyTemplate, faceless, beat, scenes, reverse, cleanSound, previewCopies, track, stabilize, shorts, sounds, useSound, learnTemplate, templates, applyTemplate, style, motionEdit, moment, cutaways, brand, useBrand, dnaAnalyze, dnaFind, dnaApply, dnaCombine, characters, review, proofread, translateCaptions, showcase, viral, series, writePost, postYouTube, versions, aiShot, shotAgain, swapCharacter, characterPictures, talkingCharacter, aiMusic, aiSound, reframe, readAloud, template, exportVideo].map((c) => ({
+  return [open, addMedia, edit, direction, undo, look, understand, checklist, ask, transcript, cleanUp, punch, sound, color, effect, captions, preset, studyTemplate, faceless, beat, scenes, reverse, cleanSound, previewCopies, track, stabilize, shorts, sounds, useSound, autoSound, learnTemplate, templates, applyTemplate, style, motionEdit, moment, cutaways, brand, useBrand, dnaAnalyze, dnaFind, dnaApply, dnaCombine, characters, review, proofread, translateCaptions, showcase, viral, series, writePost, postYouTube, versions, aiShot, shotAgain, swapCharacter, characterPictures, talkingCharacter, aiMusic, aiSound, reframe, readAloud, template, exportVideo].map((c) => ({
     ...c,
     // A failure Keo did not expect still comes back in words Keo can tell the user (never a silent "internal").
     execute: async (i: never, ctx: never) => {

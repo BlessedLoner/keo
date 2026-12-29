@@ -139,6 +139,8 @@ export const INVOKE_CHANNELS = [
   'studio:soundFav',
   'studio:soundDelete',
   'studio:soundUse',
+  'studio:addSounds',
+  'studio:removeSounds',
   'studio:liveEdits',
   'studio:brand',
   'studio:characters',

@@ -7,11 +7,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Logger } from '../logging/logger';
 import { detectBeats } from '../video/ffmpeg';
-import { applyEdits, describeProject, EditError, ExportOptions, exportSize, exportVideoCodec, type ExportQuality, type ExportVideoCodec, clipEnd, findClip, isAV, keyValue, needsAnalysis, sourceSpan, type Clip, type Key, type AudioClip, type MediaClip, newProject, Project, projectDuration, replaceWords, timelineWords, type Asset, type AssetKind, type EditOp, type FormatId, type ProjectSummary, type RenderJob, type TextStyle, type StudioVersion, type Span } from '../../shared/studio';
+import { applyEdits, describeProject, EditError, ExportOptions, exportSize, exportVideoCodec, type ExportQuality, type ExportVideoCodec, clipEnd, findClip, isAV, keyValue, needsAnalysis, sourceSpan, type Clip, type Key, type AudioClip, type MediaClip, newProject, Project, projectDuration, replaceWords, timelineSpeech, timelineWords, type Asset, type AssetKind, type EditOp, type FormatId, type ProjectSummary, type RenderJob, type TextStyle, type StudioVersion, type Span } from '../../shared/studio';
 import { refineCut, sceneCandidates, sceneSplitTimes } from '../../shared/studioScenes';
 import { smooth, videoPlacement } from '../../shared/studioTrack';
 import { actionOf, showSteps, type KeoAction } from '../../shared/studioLive';
 import { SoundLibrary } from './soundLibrary';
+import type { Sound } from '../../shared/studioSounds';
 import { Brand, patchBrand, respell, type BrandFileKind, type BrandPatch } from '../../shared/studioBrand';
 import { Character, type CharacterPatch } from '../../shared/studioCharacters';
 import { faceOf, fixIssues, issueKey, reviewEdit, reviewTimes, type ReviewIssue, type ReviewSample } from '../../shared/studioReview';
@@ -27,8 +28,11 @@ import { namesFor, type WordFix } from '../../shared/studioProofread';
 import { captionLines, dropLoops, pieces, readWav, spreadWords, voicedSpans, wavOf, type CaptionLine, type Word } from './captions';
 import { planCleanup, punchIns, type CleanupPlan } from './cleanup';
 import { effectInfo } from './sfx';
+import { SFX_SHAPES } from './sfxShapes';
+import { bestStart, guessMusic, isKeoSoundTrack, KEO_FX_TRACKS, KEO_MUSIC_TRACK, MADE_LABEL, MADE_MUSIC, musicDrop, musicMix, peakOf, pickMusic, planSounds, SoundPlanOptions, suits, type MadeMusic, type MusicResult, type SoundCue, type SoundStyle } from '../../shared/studioSoundPlan';
 import type { PeopleSample } from '../../shared/studioClipFrame';
-import { pictureEnergy } from '../../shared/studioClips';
+import { loudness, pictureEnergy, standoutHits, voiceLevels } from '../../shared/studioClips';
+import { composeTo, SCORE_LOUDNESS, SCORE_VERSION, type ScoreOptions } from './score';
 import { aacRange, extractAac } from './audioTrack';
 import { keyBefore, Mp4Reader, Mp4Writer, type Mp4Track, type WriterAudio, type WriterVideo } from './mp4';
 import { readWebm, WebmWriter } from './webm';
@@ -63,6 +67,8 @@ export interface StudioDeps {
   onExport?: (e: { exportId: string; projectId: string; name: string } & ({ phase: 'started' } | { phase: 'stopped' } | { phase: 'done'; file: string } | { phase: 'failed'; error: string })) => void;
   /** Sends a job to the render window; the window answers through jobDone. */
   sendJob?: (jobId: string, job: RenderJob) => void;
+  /** Composes Keo's own music into a WAV file, away from Keo's main process (absent: here). */
+  composeMusic?: (file: string, options: ScoreOptions, signal?: AbortSignal) => Promise<unknown>;
   /** Pictures and non-MP4 media (sizes and lengths); MP4/MOV/M4A are read here directly. */
   probe?: (file: string) => Promise<ProbeResult | null>;
   /** Something about a project changed (the Studio page shows it). */
@@ -2811,6 +2817,228 @@ export class StudioService {
     this.sounds.used(soundId);
     this.d.log.info('studio.sound_used', { role, builtIn: !!s.builtIn });
     return { project: r.project, clip: clip.id };
+  }
+
+  // ---------------------------------------------------------------- add sound for me
+
+  /** Several edits and imports as one step of the undo list. */
+  private async asOneStep<T>(id: string, label: string, fn: () => Promise<T>): Promise<T> {
+    const before = this.get(id);
+    const undo = [...(this.undo.get(id) ?? [])];
+    const labels = [...(this.undoLabels.get(id) ?? [])];
+    try {
+      return await fn();
+    } finally {
+      const now = this.get(id);
+      if (now !== before) {
+        this.undo.set(id, [...undo, before].slice(-UNDO_DEPTH));
+        this.undoLabels.set(id, [...labels, label].slice(-UNDO_DEPTH));
+        this.keepHistory(id);
+      }
+    }
+  }
+
+  /**
+   * What the videos on the timeline sound like: their loud moments (a punch, a goal, a crash; 0–1 by
+   * how much they stand out from the rest), and how loud people speak in them, in dB (null: nobody does).
+   */
+  private async listen(id: string, signal?: AbortSignal): Promise<{ hits: Array<{ at: number; strength: number }>; voice: number | null; /** How loud it still is where it is quietest between the words (music or noise of its own). */ between: number | null }> {
+    const p = this.get(id);
+    const hits: Array<{ at: number; strength: number }> = [];
+    const levels: number[] = [];
+    const gaps: number[] = [];
+    // A clip is judged with what is around it in its recording: on its own, a short piece of someone
+    // talking has nothing to compare with, and any word in it seems loud.
+    const AROUND = 15;
+    let left = 30 * 60;
+    for (const t of p.tracks) {
+      if (t.kind !== 'video' || t.muted || t.hidden) continue;
+      for (const c of t.clips) {
+        if (c.type !== 'media' || c.volume <= 0 || c.reversed || c.speedCurve || c.freeze || c.duration < 0.8) continue;
+        const a = p.assets.find((x) => x.id === c.assetId);
+        const long = c.duration * c.speed;
+        if (!a?.hasAudio || a.kind !== 'video' || long > left) continue;
+        if (signal?.aborted) throw new StudioError('Stopped.');
+        const from = Math.max(0, c.in - AROUND);
+        const to = Math.min(a.duration, c.in + long + AROUND);
+        left -= to - from;
+        const s = await this.assetSound(id, a.id, { from, to }).catch(() => null);
+        if (!s) continue;
+        const spoken = (a.words ?? []).filter((w) => w.end > from && w.start < to).map((w) => ({ start: w.start - from, end: w.end - from }));
+        const most = Math.max(2, Math.ceil(long / 12));
+        const mine = standoutHits(s.samples, s.rate, { gap: 2.5, most: Math.ceil((to - from) / 6) + 2, spoken })
+          .filter((h) => h.at + from >= c.in && h.at + from < c.in + long - 0.05)
+          .sort((x, y) => y.over - x.over)
+          .slice(0, most);
+        for (const h of mine) hits.push({ at: round3(c.start + (h.at + from - c.in) / c.speed), strength: Math.min(1, h.over / 14) });
+        const voices = spoken.length ? spoken : (a.speech ?? []).map((w) => ({ start: w.start - from, end: w.end - from }));
+        const quiet = [...voices, { start: to - from, end: to - from }].map((v, i) => ({ start: (voices[i - 1]?.end ?? 0) + 0.15, end: v.start - 0.15 })).filter((v) => v.end - v.start > 0.15);
+        if (voices.length) gaps.push(...voiceLevels(s.samples, s.rate, quiet, -90));
+        levels.push(...voiceLevels(s.samples, s.rate, voices).map((l) => l + 20 * Math.log10(Math.max(0.01, c.volume))));
+      }
+    }
+    levels.sort((x, y) => x - y);
+    gaps.sort((x, y) => x - y);
+    return { hits: hits.sort((x, y) => x.at - y.at), voice: levels.length >= 20 ? Math.round(levels[Math.floor(levels.length * 0.7)]! * 10) / 10 : null, between: gaps.length >= 10 ? gaps[Math.floor(gaps.length * 0.2)]! : null };
+  }
+
+  /**
+   * "Add sound for me": Keo's sound effects on what happens in the video, and music under it (a song of
+   * the user's, or a piece Keo composes to the video's length), quieter while someone speaks. On tracks of their own, so doing it again replaces only
+   * Keo's sounds. One undo takes it all back. Everything is worked out on this PC.
+   */
+  async addSounds(
+    id: string,
+    opts: Partial<SoundPlanOptions> = {},
+    o: { signal?: AbortSignal; /** Someone else has already looked for speech (clips). */ heard?: boolean; /** Music only under someone talking, where none is playing already (clips). */ onlyUnderTalk?: boolean } = {},
+  ): Promise<{ project: Project; style: SoundStyle; cues: SoundCue[]; music: MusicResult }> {
+    const want = SoundPlanOptions.parse(opts);
+    if (projectDuration(this.get(id)) < 0.5) throw new StudioError('The timeline is empty: add a video or pictures first.');
+    if (!o.heard) await this.analyzeSpeech(id, o.signal ? { signal: o.signal } : {});
+    const { hits, voice, between } = await this.listen(id, o.signal);
+    if (o.signal?.aborted) throw new StudioError('Stopped.');
+    return this.asOneStep(id, 'Keo added sound', async () => {
+      const old = this.get(id).tracks.filter(isKeoSoundTrack);
+      const locked = old.find((t) => t.locked);
+      if (locked) throw new StudioError(`The track “${locked.name}” is locked: unlock it first.`);
+      const plan = planSounds(this.get(id), want, (e) => {
+        const f = effectInfo(e);
+        return f && { seconds: f.seconds, peak: peakOf(SFX_SHAPES[e] ?? '', f.seconds) };
+      }, want.hits ? hits : [], voice);
+
+      // ---- the song
+      let p = this.get(id);
+      const rest = p.tracks.filter((t) => !isKeoSoundTrack(t));
+      const total = projectDuration({ ...p, tracks: rest });
+      const theirs = rest.flatMap((t) => (t.kind === 'audio' && !t.muted ? t.clips.filter((c): c is AudioClip => c.type === 'audio' && (/music/i.test(t.name) || c.duck !== null)) : []));
+      let music: MusicResult = { state: 'none' };
+      const ops: EditOp[] = old.map((t) => ({ op: 'delete_track', track: t.id }));
+      const talk = timelineSpeech(p).reduce((n, x) => n + x.end - x.start, 0) / Math.max(1, total);
+      const full = o.onlyUnderTalk && want.music === 'auto' && (voice === null || talk < 0.35 || (between !== null && between > voice - 13));
+      if (full) music = { state: 'kept' };
+      else if (want.music !== 'none' && theirs.length && want.music === 'auto') {
+        // The user's own music stays: Keo only makes it step back for the voices.
+        music = { state: 'kept' };
+        if (timelineSpeech(p).length) for (const c of theirs) if (c.duck === null && !rest.find((t) => t.clips.includes(c))?.locked) ops.push({ op: 'set', clip: c.id, duck: -14 });
+      } else if (want.music !== 'none') {
+        const songs = this.sounds.list({ kind: 'music' });
+        const made = MADE_MUSIC.find((k) => want.music === `made_${k}`);
+        const best = pickMusic(songs, plan.style, total);
+        const song = want.music === 'auto' ? (best && suits(best, plan.style) ? best : null) : songs.find((s) => s.id === want.music);
+        if (!song && !made && want.music !== 'auto') throw new StudioError('That song is not in your library any more.');
+        music = song && !made ? await this.songUnder(id, song, total, ops, voice, want.musicLevel, o.signal) : await this.composeUnder(id, made ?? guessMusic(this.get(id), plan.style), want, total, ops, voice, o.signal);
+      }
+
+      // ---- the effects
+      p = this.get(id);
+      const assets = [...p.assets];
+      const assetOf = new Map<string, string>();
+      for (const effect of new Set(plan.cues.map((c) => c.effect))) {
+        const file = this.sounds.effectFile(effect)!;
+        let a = assets.find((x) => path.resolve(x.path).toLowerCase() === file.toLowerCase());
+        if (!a) {
+          const info = effectInfo(effect)!;
+          a = { id: `as_${crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10)}`, kind: 'audio', path: file, name: `${info.label} (Keo sound effect)`, duration: info.seconds, width: 0, height: 0, hasAudio: true };
+          assets.push(a);
+        }
+        assetOf.set(effect, a.id);
+      }
+      if (assets.length > p.assets.length) this.save(Project.parse({ ...p, assets }), false);
+      for (const c of plan.cues)
+        ops.push({ op: 'add_audio', assetId: assetOf.get(c.effect)!, trackName: KEO_FX_TRACKS[c.lane], start: c.start, in: c.in, duration: c.duration, volume: c.volume, ...(c.in > 0.01 ? { fadeIn: 0.02 } : {}), ...(c.cut ? { fadeOut: Math.min(0.25, round3(c.duration / 3)) } : {}) });
+      const done = ops.length ? this.edit(id, ops).project : this.get(id);
+      this.d.log.info('studio.sound_added', { effects: plan.cues.length, style: plan.style, music: music.state });
+      return { project: done, style: plan.style, cues: plan.cues, music };
+    });
+  }
+
+  /** Puts a song under the whole video (again and again when it is shorter), from its strongest part in a short one. */
+  private async songUnder(id: string, song: Sound, total: number, ops: EditOp[], voice: number | null, level: SoundPlanOptions['musicLevel'], signal?: AbortSignal): Promise<{ state: 'added' | 'failed'; name: string }> {
+    const failed = { state: 'failed' as const, name: song.name };
+    const file = this.sounds.file(song.id);
+    if (!file) return failed;
+    const same = (a: Asset) => path.resolve(a.path).toLowerCase() === path.resolve(file).toLowerCase();
+    const a = this.get(id).assets.find(same) ?? (await this.importFiles(id, [file])).added[0];
+    if (!a) return failed;
+    if (a.name !== song.name) this.learn(id, a.id, { name: song.name });
+    let from = 0;
+    let loud: number | null = null;
+    if (total < a.duration * 0.7) {
+      const heard = await this.assetSound(id, a.id).catch(() => null);
+      if (signal?.aborted) throw new StudioError('Stopped.');
+      if (heard) {
+        const each = loudness(heard.samples, heard.rate);
+        // How loud it seems: its louder half, a little less than measured (its bass counts for less).
+        const top = each.filter((l) => l > -45).sort((x, y) => y - x);
+        if (top.length) loud = top[Math.floor(top.length * 0.25)]! - 3;
+        from = bestStart(each, (await this.analyzeBeats(id, a.id).catch(() => ({ beats: [] as number[] }))).beats, total, a.duration);
+      }
+    }
+    const p = this.get(id);
+    // A video with sound of its own keeps the front; over silent pictures the music is what is heard.
+    const mix = this.mixFor(p, loud, voice, level);
+    for (let at = 0; at < total - 0.3; ) {
+      const inn = at === 0 ? from : 0;
+      const duration = round3(Math.min(a.duration - inn, total - at));
+      const last = at + duration >= total - 0.3;
+      ops.push({ op: 'add_audio', assetId: a.id, trackName: KEO_MUSIC_TRACK, start: round3(at), in: inn, duration, volume: mix.volume, duck: mix.duck, fadeIn: at === 0 && inn === 0 ? 0 : 0.3, fadeOut: last ? Math.min(1.5, duration / 3) : 0.3 });
+      at += duration;
+      if (duration < 1) break;
+    }
+    this.sounds.used(song.id);
+    return { state: 'added', name: song.name };
+  }
+
+  /** The music's level: against the voice when both were heard, else what suits most songs. */
+  private mixFor(p: Project, loud: number | null, voice: number | null, level: SoundPlanOptions['musicLevel']): { volume: number; duck: number } {
+    const own = p.tracks.some((t) => !t.muted && !isKeoSoundTrack(t) && t.clips.some((c) => isAV(c) && c.volume > 0 && (c.type === 'media' || c.duration > 2) && p.assets.find((x) => x.id === c.assetId)?.hasAudio));
+    if (loud !== null && own && voice !== null) return musicMix(loud, voice, level);
+    const more = { quiet: 0.6, normal: 1, loud: 1.5 }[level];
+    return { volume: round3((own ? 0.3 : 0.7) * more), duck: -14 };
+  }
+
+  /**
+   * Music Keo composes for this video, exactly as long as it: it opens when the hook is over and ends
+   * with the video. A long video gets the piece again, each time as a whole.
+   */
+  private async composeUnder(id: string, kind: MadeMusic, want: SoundPlanOptions, total: number, ops: EditOp[], voice: number | null, signal?: AbortSignal): Promise<MusicResult> {
+    const name = `${MADE_LABEL[kind]} by Keo`;
+    const times = Math.max(1, Math.ceil(total / 96));
+    const seconds = round3(total / times);
+    const drop = musicDrop(this.get(id));
+    const options: ScoreOptions = { kind, seconds, seed: want.tune, drop };
+    const key = crypto.createHash('sha256').update(JSON.stringify([SCORE_VERSION, options])).digest('hex').slice(0, 12);
+    const dir = path.join(this.d.dir, 'made');
+    const file = path.join(dir, `music-${kind}-${key}.wav`);
+    try {
+      if (!fs.existsSync(file)) {
+        fs.mkdirSync(dir, { recursive: true });
+        await (this.d.composeMusic ?? composeTo)(file, options, signal);
+      }
+      if (signal?.aborted) throw new StudioError('Stopped.');
+      // Pieces tried before and used nowhere on the timeline leave the project's media (undo still has them).
+      const p = this.get(id);
+      const used = new Set(p.tracks.filter((t) => t.name !== KEO_MUSIC_TRACK).flatMap((t) => t.clips).flatMap((c) => (c.type === 'media' || c.type === 'audio' ? [c.assetId] : [])));
+      const old = p.assets.filter((x) => /[\\/]made[\\/]music-[a-z]+-[0-9a-f]+\.wav$/.test(x.path) && path.resolve(x.path) !== path.resolve(file) && !used.has(x.id));
+      const here = p.assets.find((x) => path.resolve(x.path) === path.resolve(file));
+      const a: Asset = here ?? { id: `as_${crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 10)}`, kind: 'audio', path: file, name, duration: seconds, width: 0, height: 0, hasAudio: true };
+      const gone = new Set(old.map((x) => x.id));
+      const music = p.tracks.find((t) => t.name === KEO_MUSIC_TRACK && isKeoSoundTrack(t));
+      if (!here || gone.size) this.save(Project.parse({ ...p, assets: [...p.assets.filter((x) => !gone.has(x.id)), ...(here ? [] : [a])], tracks: gone.size && music ? p.tracks.map((t) => (t === music ? { ...t, clips: t.clips.filter((c) => c.type !== 'audio' || !gone.has(c.assetId)) } : t)) : p.tracks }), false);
+      const mix = this.mixFor(p, SCORE_LOUDNESS, voice, want.musicLevel);
+      for (let i = 0; i < times; i++) ops.push({ op: 'add_audio', assetId: a.id, trackName: KEO_MUSIC_TRACK, start: round3(i * seconds), in: 0, duration: round3(Math.min(seconds, total - i * seconds)), volume: mix.volume, duck: mix.duck });
+      return { state: 'added', name, made: kind };
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      this.d.log.warn('studio.music_failed', { kind, reason: e instanceof Error ? e.message : String(e) });
+      return { state: 'failed', name };
+    }
+  }
+
+  /** Takes Keo's sounds out again (the user's own stay). */
+  removeSounds(id: string): Project {
+    const old = this.get(id).tracks.filter(isKeoSoundTrack);
+    return old.length ? this.edit(id, old.map((t) => ({ op: 'delete_track' as const, track: t.id }))).project : this.get(id);
   }
 
   /** The picture at `time` as PNG bytes, full size (for AI work on what the video shows). */

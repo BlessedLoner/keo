@@ -908,6 +908,20 @@ export class ClipStudio {
       const length = Math.min(projectDuration(p), Math.max(2.5, opens));
       p = s.edit(id, [{ op: 'add_text', text: c.hook, start: 0, duration: r3(length), trackName: 'Hook', animIn: 'pop', animOut: 'fade', style: { sizePct: tall ? 3.4 : 4.6, weight: 'black', color: '#FFFFFF', box: false, outline: 4, outlineColor: '#000000', shadow: 14, maxWidth: 0.8, font: 'Montserrat' }, transform: { x: 0.5, y } }]).project;
     }
+
+    // ---- sound
+    if (o.sounds || o.music) {
+      try {
+        const r = await s.addSounds(id, { cuts: o.sounds, titles: o.sounds, captions: o.sounds, hits: o.sounds, music: o.music ? 'auto' : 'none' }, { signal, heard: true, onlyUnderTalk: true });
+        p = r.project;
+        if (r.music.state === 'failed') notes.push(`The music (“${r.music.name}”) did not work, so there is none.`);
+      } catch (e) {
+        if (signal.aborted) throw e;
+        this.d.log.warn('clips.sound_failed', { reason: messageOf(e) });
+        notes.push('Keo could not add sound to this clip.');
+        p = s.get(id);
+      }
+    }
     s.freshStart(id);
     return { project: p, note: notes.join(' ') };
   }

@@ -63,6 +63,10 @@ export const ClipOptions = z
     tighten: z.boolean().default(true),
     /** Small punch-ins on new sentences. */
     zooms: z.boolean().default(true),
+    /** Keo's sound effects on the cuts, captions, zooms and hits. */
+    sounds: z.boolean().default(true),
+    /** Music under someone talking (a song of the user's that suits, else composed by Keo), where none is playing already. */
+    music: z.boolean().default(true),
     speed: z.number().min(1).max(1.5).default(1),
     /** follow: the frame is filled and stays on the person; whole: all of the picture over a blurred copy. */
     framing: z.enum(['follow', 'whole']).default('follow'),
@@ -716,6 +720,51 @@ export function findHits(samples: Int16Array, rate: number, o: { gap?: number; m
     if (!kept.some((k) => Math.abs(k.at - h.at) < (o.gap ?? 1.4))) kept.push(h);
   }
   return kept.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * The hits that stand out from everything else that is heard (a punch, a goal, a crash), not merely
+ * from the silence before them, as every sentence after a pause does. `spoken`: words known to be
+ * said, where a loud syllable must stand out more to count.
+ */
+export function standoutHits(samples: Int16Array, rate: number, o: { gap?: number; most?: number; spoken?: Array<{ start: number; end: number }> } = {}): Array<Hit & { over: number }> {
+  const hop = Math.max(1, Math.round(rate / 20));
+  const level: number[] = [];
+  for (let at = 0; at + hop <= samples.length; at += hop) {
+    let sum = 0;
+    for (let i = at; i < at + hop; i++) sum += samples[i]! * samples[i]!;
+    level.push(10 * Math.log10(sum / hop / (32768 * 32768) + 1e-7));
+  }
+  const floor = [...level].sort((a, b) => a - b)[Math.floor(level.length * 0.1)] ?? -70;
+  const kept: Array<Hit & { over: number }> = [];
+  // All of them first: a sentence starting just before a crash must not hide it.
+  const all = findHits(samples, rate, { gap: 0.3, most: 400 })
+    .flatMap((h) => {
+      const i = Math.round((h.at * rate) / hop);
+      const loudest = Math.max(...level.slice(i, i + 5));
+      // What else is heard, away from this hit: its louder parts are what the hit has to beat.
+      const rest = level.filter((l, k) => (k < i - 4 || k > i + 24) && l > Math.max(-50, floor + 8)).sort((a, b) => a - b);
+      const over = rest.length < 24 ? 12 : loudest - rest[Math.floor(rest.length * 0.9)]!;
+      const said = o.spoken?.some((w) => h.at > w.start - 0.25 && h.at < w.end + 0.15);
+      return h.jump >= 9 && over >= (said ? 7 : 4) ? [{ ...h, over: Math.round(over * 10) / 10 }] : [];
+    })
+    .sort((a, b) => b.over - a.over);
+  for (const h of all) if (kept.length < (o.most ?? 12) && !kept.some((k) => Math.abs(k.at - h.at) < (o.gap ?? 1.4))) kept.push(h);
+  return kept.sort((a, b) => a.at - b.at);
+}
+
+/** How loud the sound is while someone speaks (`spoken`), in steps of a twentieth of a second, in dB. Breaths and gaps are left out. */
+export function voiceLevels(samples: Int16Array, rate: number, spoken: Array<{ start: number; end: number }>, least = -45): number[] {
+  const hop = Math.max(1, Math.round(rate / 20));
+  const out: number[] = [];
+  for (const w of spoken)
+    for (let at = Math.max(0, Math.round(w.start * rate)); at + hop <= Math.min(samples.length, Math.round(w.end * rate)); at += hop) {
+      let sum = 0;
+      for (let i = at; i < at + hop; i++) sum += samples[i]! * samples[i]!;
+      const level = 10 * Math.log10(sum / hop / (32768 * 32768) + 1e-9);
+      if (level > least) out.push(level);
+    }
+  return out;
 }
 
 /** How loud each second of 16-bit sound is, in dB. */

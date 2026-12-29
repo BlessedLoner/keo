@@ -1326,6 +1326,8 @@ export const EditOp = z.discriminatedUnion('op', [
       duration: z.number().min(0.04).optional(),
       volume: z.number().min(0).max(4).optional(),
       duck: z.number().min(-40).max(0).nullable().optional(),
+      fadeIn: z.number().min(0).max(30).optional(),
+      fadeOut: z.number().min(0).max(30).optional(),
     })
     .strict(),
   /** newTrack: onto a new track of the clip's kind, made above the others (instead of track). */
@@ -1967,7 +1969,7 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
         const start = op.start === undefined || op.start === 'end' ? endOf(t) : op.start;
         const inn = Math.min(op.in ?? 0, Math.max(0, a.duration - 0.04));
         const duration = round(Math.min(op.duration ?? a.duration - inn, a.duration - inn));
-        const c = AudioClip.parse({ id: rid('cl', rand), type: 'audio', assetId: a.id, start: round(start), duration, in: round(inn), ...(op.volume !== undefined ? { volume: op.volume } : {}), ...(op.duck !== undefined ? { duck: op.duck } : {}) });
+        const c = AudioClip.parse({ id: rid('cl', rand), type: 'audio', assetId: a.id, start: round(start), duration, in: round(inn), ...(op.volume !== undefined ? { volume: op.volume } : {}), ...(op.fadeIn !== undefined ? { fadeIn: op.fadeIn } : {}), ...(op.fadeOut !== undefined ? { fadeOut: op.fadeOut } : {}), ...(op.duck !== undefined ? { duck: op.duck } : {}) });
         t.clips.push(c);
         sortClips(t);
         changes.push(`Added the sound of ${a.name} at ${c.start}s (${c.id}).`);

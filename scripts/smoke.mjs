@@ -51,6 +51,18 @@ if (process.env.KEO_SMOKE_ONLY === 'sounds') {
   const { look, ...s } = a.sounds ?? {};
   if (process.env.KEO_SMOKE_LOOK && look) fs.writeFileSync(path.join(process.env.KEO_SMOKE_LOOK, 'sounds-look.png'), Buffer.from(look, 'base64'));
   const said = s.error ?? JSON.stringify(s);
+  const { look: addedLook, ...d } = s.added ?? {};
+  delete s.added;
+  if (process.env.KEO_SMOKE_LOOK && addedLook) fs.writeFileSync(path.join(process.env.KEO_SMOKE_LOOK, 'sounds-added.png'), Buffer.from(addedLook, 'base64'));
+  const told = JSON.stringify(d);
+  const has = (t) => d.cues?.some((c) => Math.abs(c[0] - t) < 0.01);
+  check('add sound: the button puts sounds on the transitions and the title, shown landing one by one, and lists them', d.page?.steps > 1 && d.page?.list?.length === 3 && d.page?.wide <= 0 && has(1.2) && has(3) && has(6), told);
+  const music = d.placed?.find((t) => t.track === 'Music by Keo')?.clips;
+  check('add sound: Keo composes music as long as the video, in its own process, and the video is no longer', music?.length === 1 && music[0].seconds === 9 && music[0].in === 0 && d.composed?.length === 1 && / by Keo$/.test(d.composed[0].name) && d.composed[0].bytes === 44 + 9 * 48000 * 4 && d.both?.seconds < 9.1, told);
+  check('add sound: the user’s own song can be chosen instead, from its strong part', d.own?.length === 1 && d.own[0].seconds === 9 && d.own[0].in > 8, told);
+  check('add sound: the finished video has the effects at their moments and silence between them', d.effects?.title > 0.01 && d.effects?.spin > 0.01 && d.effects?.whip > 0.01 && d.effects?.silent < 0.002, told);
+  check('add sound: the music plays throughout, fades out at the end and never distorts', d.both?.silent > 0.02 && d.both?.last < d.both?.end / 2 && d.both?.peak < 0.99, told);
+  check('add sound: undo takes it all back', d.undone === true, told);
   check('sounds: an effect of every kind plays to its end in the window', s.kinds >= 15 && s.wrong?.length === 0, said);
   check('sounds: the Audio tab lists them all and finds one by what people call it', s.tab?.shown > 230 && s.tab?.name === 'Cash register', said);
   check('sounds: a sound dragged onto the timeline lands there', s.dropped?.length === 1 && s.dropped[0].start > 0 && Math.abs(s.dropped[0].seconds - 1.4) < 0.1, said);
@@ -71,7 +83,7 @@ if (process.env.KEO_SMOKE_ONLY === 'sounds') {
   check('clips: the exported clip shows and sounds the right moment', c.colours?.[0].b > 120 && c.colours?.[1].r > 200 && c.colours?.[1].b < 60 && Math.abs(c.clipToneAt - 2) <= 0.07, said);
   check(`clips: ten minutes of sound are read quickly enough to look through a film (${((c.tenMinutesMs ?? 0) / 1000).toFixed(1)} s)`, c.tenMinutesMs > 0 && c.tenMinutesMs < 60_000, said);
   const act = c.action ?? {};
-  check('clips: an action scene is found where the picture changes, opens on its strongest seconds and exports whole', act.from <= 1000 && act.to > 1000 && act.opening >= 0.8 && act.kicks >= 2 && Math.abs(act.exported - act.expected) < 0.2, said);
+  check('clips: an action scene is found where the picture changes, opens on its strongest seconds, gets Keo’s sounds and exports whole', act.from <= 1000 && act.to > 1000 && act.opening >= 0.8 && act.kicks >= 2 && act.sounds?.length >= 2 && Math.abs(act.exported - act.expected) < 0.2, said);
 }
 // KEO_SMOKE_ONLY=clips: just clipping (minutes instead of the whole tour).
 if (process.env.KEO_SMOKE_ONLY === 'clips') {

@@ -1081,3 +1081,31 @@ kbd { font: 11.5px/1 ui-monospace, Consolas, monospace; background: var(--bg-ins
 .lib-share-choice small { opacity: 0.7; }
 .lib-share-line { margin: 4px 8px; }
 .tpl-library { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+
+/* ---- add sound for me */
+.add-sound { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.add-sound-more > summary { cursor: pointer; font-size: 12.5px; opacity: 0.75; margin-bottom: 10px; }
+.add-sound-more[open] { display: flex; flex-direction: column; gap: 10px; }
+.add-sound-more > * + * { margin-top: 10px; }
+.add-sound p { margin: 0; }
+.add-sound-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
+.add-sound-row .select { width: 100%; }
+.add-sound .add-sound-hint { margin: 4px 0 0 84px; }
+.add-sound-seg { display: flex; border: 1px solid var(--line-strong); border-radius: 9px; overflow: hidden; }
+.add-sound-seg button { flex: 1; height: 32px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 12.5px; cursor: pointer; }
+.add-sound-seg button + button { border-left: 1px solid var(--line-strong); }
+.add-sound-seg button:hover { background: var(--bg-hover); }
+.add-sound-seg button.on { background: rgba(124, 92, 255, 0.28); font-weight: 600; }
+.add-sound-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.add-sound-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px 10px; }
+.add-sound-parts label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.add-sound-parts input { accent-color: #8d74ff; margin: 0; }
+.add-sound-go { justify-content: center; width: 100%; }
+.add-sound-done { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+.add-sound-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.add-sound-music { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 12.5px; }
+.add-sound-music span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.add-sound-cue { display: flex; gap: 10px; align-items: baseline; text-align: left; border: 0; background: transparent; color: inherit; font: inherit; font-size: 12.5px; padding: 5px 6px; border-radius: 7px; cursor: pointer; }
+.add-sound-cue:hover { background: var(--bg-hover); }
+.add-sound-cue .at { flex: none; width: 42px; font-variant-numeric: tabular-nums; opacity: 0.65; }
+.add-sound-cue em { display: block; font-style: normal; font-size: 11.5px; opacity: 0.65; }

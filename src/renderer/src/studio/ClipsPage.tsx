@@ -660,6 +660,8 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
               ['opening', 'Strong opening', 'Starts with its most gripping seconds, then plays from the beginning'],
               ['tighten', 'Cut pauses and “um”s', 'Keeps it moving'],
               ['zooms', 'Zooms', 'On new sentences, or on the hits in action scenes'],
+              ['sounds', 'Sound effects', 'Keo’s sounds on the cuts, captions, zooms and hits'],
+              ['music', 'Music', 'Music Keo makes for the clip (or a song of yours that suits), quieter while someone speaks. Left out where the video has music of its own'],
               ['hook', 'Headline', 'A few words at the top for the first seconds, for people who watch without sound'],
             ] as const
           ).map(([k, name, sub]) => (

@@ -44,6 +44,7 @@ function world(w: World = {}) {
     log: log as never,
     exportsDir: () => path.join(dir, 'Videos'),
     changed: () => undefined,
+    composeMusic: async (f) => fs.writeFileSync(f, 'music'),
     probe: async () => ({ kind: 'video', duration: seconds, width: 1920, height: 1080, hasAudio: true }),
     sendJob: (jobId, job) =>
       setTimeout(() => {
@@ -335,6 +336,27 @@ describe('openings, action and clips deleted in the editor', () => {
     w.clips.remake(j.id, c.id, { options: { opening: false } });
     const plain = w.studio.get((await w.settled(j.id)).clips[0]!.projectId!);
     expect(media(plain)[0]!.in).toBeCloseTo(c.from, 1);
+  }, 60_000);
+
+  it('gets Keo’s sound effects, on tracks of their own, unless they are switched off', async () => {
+    const w = world();
+    const j = await w.clips.add(w.file);
+    const o = ClipOptions.parse({ mode: 'ranges', ranges: [{ from: 60, to: 90 }], music: true });
+    w.clips.run(j.id, o);
+    const c = (await w.settled(j.id)).clips[0]!;
+    const p = w.studio.get(c.projectId!);
+    const fx = p.tracks.filter((t) => /^Effects by Keo/.test(t.name)).flatMap((t) => t.clips);
+    expect(fx.length).toBeGreaterThan(0);
+    expect(Math.max(...fx.map((x) => x.start + x.duration))).toBeLessThanOrEqual(Math.max(...media(p).map((x) => x.start + x.duration)) + 0.01);
+    // Music composed for it, as long as the clip.
+    const music = p.tracks.find((t) => t.name === 'Music by Keo')!.clips;
+    expect(music).toHaveLength(1);
+    expect(music[0]!.start).toBe(0);
+    expect(p.assets.some((a) => / by Keo$/.test(a.name))).toBe(true);
+    expect(w.studio.canUndo(p.id).undo).toBe(false);
+    w.clips.remake(j.id, c.id, { options: { sounds: false, music: false } });
+    const plain = w.studio.get((await w.settled(j.id)).clips[0]!.projectId!);
+    expect(plain.tracks.some((t) => /by Keo/.test(t.name))).toBe(false);
   }, 60_000);
 
   it('opens on the AI’s exact words, cut out of a longer sentence', async () => {
