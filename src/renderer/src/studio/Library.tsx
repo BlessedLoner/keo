@@ -1,4 +1,5 @@
 import { CAPTION_LOOKS } from '@shared/studioCaptionLooks';
+import { GLOW_COLOURS, lineColours } from '@shared/studioMovieScenes';
 import { EditDnaPanel } from './EditDna';
 import { EffectGallery, FontGallery, GALLERY_GROUPS, LookGallery, GraphicGallery, ShapeGallery, TemplateGallery, TextStyleGallery, TransitionGallery } from './LiveGallery';
 import { useCallback, useEffect, useState } from 'react';
@@ -87,6 +88,7 @@ export const CAPTION_CSS: Record<string, { css: React.CSSProperties; word?: Reac
   'grow-green': { css: { fontWeight: 900, textTransform: 'uppercase', color: '#fff', WebkitTextStroke: '1px #000' }, word: { color: '#3DFF8A', fontSize: '1.15em' } },
   'hop': { css: { fontWeight: 900, color: '#fff', WebkitTextStroke: '1px #1a1033' }, word: { color: '#FF5FA2', position: 'relative', top: -3 } },
   'shake': { css: { fontWeight: 900, textTransform: 'uppercase', color: '#fff', WebkitTextStroke: '1.5px #000' }, word: { color: '#FF3B3B' } },
+  'movie-glow': { css: { fontWeight: 900, textTransform: 'uppercase', letterSpacing: 1, color: '#8CFF7A', textShadow: '0 0 7px #1BFF3C, 0 0 14px #1BFF3C' }, word: { color: '#F58BFF', textShadow: '0 0 7px #D61BFF, 0 0 14px #D61BFF' } },
   'bold': { css: { fontWeight: 900, textTransform: 'uppercase', WebkitTextStroke: '1px #000', color: '#fff' } },
   'clean': { css: { fontWeight: 900, color: '#fff', textShadow: '0 2px 6px #000' } },
   'boxed': { css: { fontWeight: 700, background: 'rgba(0,0,0,.75)', color: '#fff', padding: '0 6px', borderRadius: 3 } },
@@ -105,6 +107,7 @@ export function Library({
   onEdit,
   onCaptions,
   captioning,
+  hearing,
   onAskKeo,
   onDnaApplied,
   onSeek,
@@ -117,6 +120,8 @@ export function Library({
   onEdit: (ops: EditOp[]) => Promise<void>;
   onCaptions: () => void;
   captioning: boolean;
+  /** How far listening for the captions is. */
+  hearing: { done: number; total: number; message?: string } | null;
   onAskKeo: (text: string) => void;
   /** An Edit DNA was applied: its new clips (selected) and where they start (the playhead goes there). */
   /** Moves the playhead. */
@@ -232,8 +237,13 @@ export function Library({
             <div className="lib-pad">
               <p className="small muted">Keo writes captions from the speech, word by word, on the Captions track.</p>
               <button className="btn sm primary" disabled={captioning || !project.assets.some((a) => a.hasAudio)} onClick={onCaptions}>
-                {captioning ? <span className="spinner tiny" /> : <Icon name="captions" size={13} />} {captioning ? 'Writing captions…' : 'Auto captions'}
+                {captioning ? <span className="spinner tiny" /> : <Icon name="captions" size={13} />} {captioning ? (hearing?.message ? hearing.message : hearing && hearing.total > 1 ? `Listening: ${Math.round((hearing.done / hearing.total) * 100)}%` : 'Writing captions…') : 'Auto captions'}
               </button>
+              {captioning && (
+                <button className="btn sm ghost" onClick={() => void invoke('studio:captionsStop', {}).catch(() => undefined)}>
+                  Stop
+                </button>
+              )}
               <button className="btn sm" style={{ marginTop: 8 }} onClick={() => onAskKeo('Translate all the captions on screen into another language. Ask me which language first, then keep the same timing and style.')}>
                 Translate captions (ask Keo)
               </button>
@@ -435,6 +445,7 @@ function TransitionItems({ project, sel, time, onEdit }: { project: Project; sel
 function CaptionLooks({ project, onEdit }: { project: Project; onEdit: (ops: EditOp[]) => void }) {
   const ui = useUi();
   const lines = project.tracks.filter((t) => t.kind === 'text' && t.name === CAPTIONS_TRACK).flatMap((t) => t.clips);
+  const colours = lineColours(lines.map((c) => ({ start: c.start, end: c.start + c.duration })));
   return (
     <>
       <p className="small muted lib-note">{lines.length ? `Click a look to give all ${lines.length} caption lines that style.` : 'Add captions first (Auto captions).'}</p>
@@ -446,13 +457,15 @@ function CaptionLooks({ project, onEdit }: { project: Project; onEdit: (ops: Edi
             onClick={() =>
               lines.length
                 ? onEdit(
-                    lines.map((c) => {
+                    lines.map((c, i) => {
                       const t = c as TextClip;
+                      // A colour of its own for each line.
+                      const glow = l.glowing ? GLOW_COLOURS[colours[i]!]! : null;
                       const icon = l.emoji ? emojiFor(t.words?.length ? t.words : [{ text: t.text, start: 0 }]) : null;
                       // A tall video: the modern looks sit clear of the app's buttons (x a little left of centre).
                       const tall = project.height > project.width * 1.15;
                       const transform = l.y !== undefined ? { y: l.y, ...(l.active && tall ? { x: SAFE_ZONE.x } : {}) } : undefined;
-                      return { op: 'set' as const, clip: c.id, style: l.style, highlight: l.highlight ?? null, active: l.active ?? null, emoji: icon, ...(l.animIn ? { animIn: l.animIn } : {}), ...(transform ? { transform } : {}) };
+                      return { op: 'set' as const, clip: c.id, style: { glow: 0, letterSpacing: 0, ...l.style, ...(glow ? { color: glow.color, glowColor: glow.glow } : {}) }, animOut: l.animOut ?? 'none', animSeconds: l.glowing ? 0.34 : 0.12, highlight: l.highlight ?? null, active: l.active ?? null, emoji: icon, ...(l.animIn ? { animIn: l.animIn } : {}), ...(transform ? { transform } : {}) };
                     }),
                   )
                 : ui.error('There are no captions yet.')

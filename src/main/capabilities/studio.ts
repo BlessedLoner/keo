@@ -58,7 +58,7 @@ export interface StudioToolDeps {
   /** The user's own recent messages in a conversation (never the model's, never page content). */
   userTexts: (conversationId: string) => string[];
   /** Where captions' sound goes (null: no speech-to-text available). */
-  captionSource: () => { destination: string; exact: boolean } | null;
+  captionSource: () => { destination: string; exact: boolean; /** Heard on this PC: nothing is sent. */ local?: boolean } | null;
   /** Whether the footage already shows captions in the picture (null: could not look). */
   captionsInPicture?: (projectId: string, signal: AbortSignal) => Promise<{ found: boolean; where: string | null; sample: string | null } | null>;
   /** Lines of text in another language by the user's AI model (same count, same order). */
@@ -111,6 +111,9 @@ const LooseOp = z.object({ op: z.enum(EditOp.options.map((o) => o.shape.op.value
 const fail = (code: string, message: string) => new CapabilityError(code, message, { dispatched: 'no' });
 
 /** StudioService errors are the model's to fix (wrong id, impossible edit): nothing happened. */
+/** Where the video's sound goes to be turned into words (null: nowhere, it is heard on this PC). */
+const soundGoes = (src: { destination: string; local?: boolean } | null) => (src?.local ? 'Keo hears the speech on this PC (its sound goes to Keo’s speech service only if that does not work). The words go to your AI model.' : `The video’s sound is sent to ${src?.destination ?? 'the speech-to-text service'} to turn the speech into text (or it is heard on this PC when that is not possible).`);
+
 function run<T>(f: () => T): T {
   try {
     return f();
@@ -602,12 +605,12 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     maxAttempts: 1,
     modelVisible: true,
     verificationPolicy: 'The captions are added in one edit that can be undone.',
-    unavailableReason: () => (d.captionSource() ? null : 'Captions need speech-to-text: the user signs in to their Keo account, or adds an OpenAI API key in Settings → Providers.'),
+    unavailableReason: () => (d.captionSource() ? null : 'To hear speech in this language the user signs in to their free Keo account.'),
     autonomy: () => ({ tier: 'important', reason: 'the video’s sound is sent to a speech-to-text service' }),
     preview: () => {
       const src = d.captionSource();
       const look = d.captionsInPicture && !d.visionBlocked() ? ` Three frames of the footage are sent to ${d.visionDestination()} to check it has no captions already.` : '';
-      return { summary: 'Add captions to the video', target: null, consequences: ['Adds caption lines on the Captions track (can be undone).'], dataExport: `The video’s sound is sent to ${src?.destination ?? 'the speech-to-text service'} to turn the speech into text.${look}` };
+      return { summary: 'Add captions to the video', target: null, consequences: ['Adds caption lines on the Captions track (can be undone).'], dataExport: `${soundGoes(src)}${look}` };
     },
     auditView: (i) => ({ maxWords: i.maxWords, evenIfInPicture: i.evenIfInPicture }),
     async execute(i, ctx) {
@@ -668,9 +671,9 @@ export function studioCapabilities(d: StudioToolDeps): AnyCapability[] {
     maxAttempts: 1,
     modelVisible: true,
     verificationPolicy: 'Read-only for the timeline: the words are kept with the media.',
-    unavailableReason: () => (d.captionSource() ? null : 'Transcripts need speech-to-text: the user signs in to their Keo account, or adds an OpenAI API key in Settings → Providers.'),
+    unavailableReason: () => (d.captionSource() ? null : 'To hear speech in this language the user signs in to their free Keo account.'),
     autonomy: () => ({ tier: 'important', reason: 'the video’s sound is sent to a speech-to-text service' }),
-    preview: () => ({ summary: 'Transcribe the video’s speech', target: null, consequences: [], dataExport: `The video’s sound is sent to ${d.captionSource()?.destination ?? 'the speech-to-text service'} to turn the speech into text.` }),
+    preview: () => ({ summary: 'Transcribe the video’s speech', target: null, consequences: [], dataExport: soundGoes(d.captionSource()) }),
     auditView: (i) => ({ force: i.force }),
     async execute(i, ctx) {
       const p = run(() => s.resolve(i.projectId));

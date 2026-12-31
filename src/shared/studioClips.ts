@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FEELING_IDS, readFeeling, readMoments, type Beat, type Feeling, type ScenePart } from './studioFeelings';
 
 /**
  * Clipping: short clips cut from a long video. The rules here have no pictures, sound or network in
@@ -39,9 +40,13 @@ const Range = z.object({ from: z.number().min(0).max(86_400), to: z.number().min
 
 export const ClipOptions = z
   .object({
-    /** best: Keo chooses by what is said; action: by sound and movement (films, anime, games, sport); describe: what the user asks for; ranges: exactly these parts. */
-    mode: z.enum(['best', 'action', 'describe', 'ranges']).default('best'),
+    /** best: Keo chooses by what is said; scenes: whole film scenes by what they make you feel; action: by sound and movement (films, anime, games, sport); describe: what the user asks for; ranges: exactly these parts. */
+    mode: z.enum(['best', 'scenes', 'action', 'describe', 'ranges']).default('best'),
     describe: z.string().trim().max(600).optional(),
+    /** scenes: only these kinds (none: any). */
+    feelings: z.array(z.enum(FEELING_IDS)).max(6).default([]),
+    /** scenes: the best ones joined into one video. */
+    joined: z.boolean().default(false),
     ranges: z.array(Range).max(20).optional(),
     /** Only look inside this part of the video. */
     within: Range.optional(),
@@ -92,6 +97,12 @@ export interface FoundClip {
   openWith?: string;
   /** Chosen for its action: cut and moved to its hits instead of its words. */
   action?: boolean;
+  /** A film scene: edited by its feeling and its moments. */
+  scene?: boolean;
+  feeling?: Feeling;
+  beats?: Beat[];
+  /** Several scenes joined into one video (from–to: the first start and the last end). */
+  parts?: ScenePart[];
 }
 
 /** How big captions are on clips, against the look's own size (made for a few big words on a poster-like video). */
@@ -353,6 +364,9 @@ export interface Pick {
   best?: number;
   /** The exact words to open on. */
   openWith?: string;
+  /** Film scenes: what it makes you feel, and its key lines. */
+  feeling?: Feeling;
+  moments?: Array<{ line: number; kind: Feeling; words?: string }>;
 }
 
 /** The model's choice, checked: numbers that are not sentences of that part are dropped. Null: the answer could not be read. */
@@ -372,9 +386,9 @@ export function readPicks(text: string, part: { first: number; last: number }): 
       const v = Number(c[k]);
       return Number.isFinite(v) ? Math.max(1, Math.min(10, v)) : fallback;
     };
-    const score = s('hook_score', 5) * 3.5 + s('value', 5) * 2.5 + s('feeling', 5) * 1.8 + s('whole', 5) * 2.2;
+    const score = s('hook_score', 5) * 3.5 + s('value', 5) * 2.5 + s(c.feeling_score == null ? 'feeling' : 'feeling_score', 5) * 1.8 + s('whole', 5) * 2.2;
     const best = Math.round(Number(c.best_line));
-    out.push({ first, last, title: words(c.title, 80), hook: words(c.hook, 80), why: words(c.why, 220), score: Math.round(score), ...(c.best_line != null && best > first && best <= last ? { best } : {}), ...(words(c.open_with, 160) ? { openWith: words(c.open_with, 160) } : {}) });
+    out.push({ first, last, title: words(c.title, 80), hook: words(c.pov ?? c.hook, 80), why: words(c.why, 220), score: Math.round(score), ...(readFeeling(c.feeling) ? { feeling: readFeeling(c.feeling)!, moments: readMoments(c.moments, first, last) } : {}), ...(c.best_line != null && best > first && best <= last ? { best } : {}), ...(words(c.open_with, 160) ? { openWith: words(c.open_with, 160) } : {}) });
   }
   return out;
 }
@@ -417,7 +431,7 @@ export function settlePicks(picks: Pick[], sentences: Sentence[], o: { length: C
     if (out.some((c) => Math.min(c.to, to) - Math.max(c.from, from) > 0.3 * Math.min(c.to - c.from, to - from))) continue;
     const best = p.best !== undefined && p.best <= last ? sentences[p.best] : undefined;
     const teaser = teaserOf(best, { from, to });
-    out.push({ from, to, title: p.title || firstWords(sentences[first]!.text, 8), hook: p.hook, why: p.why, score: Math.max(1, Math.min(100, Math.round(p.score))), ...(teaser ? { teaser } : best ? { bestLine: { from: best.start, to: best.end } } : {}), ...(p.openWith ? { openWith: p.openWith } : {}) });
+    out.push({ from, to, title: p.title || firstWords(sentences[first]!.text, 8), hook: p.hook, why: p.why, score: Math.max(1, Math.min(100, Math.round(p.score))), ...(teaser ? { teaser } : best ? { bestLine: { from: best.start, to: best.end } } : {}), ...(p.openWith ? { openWith: p.openWith } : {}), ...(p.feeling ? { scene: true, feeling: p.feeling, beats: (p.moments ?? []).filter((m) => m.line >= first && m.line <= last).map((m) => ({ from: sentences[m.line]!.start, to: sentences[m.line]!.end, kind: m.kind, ...(m.words ? { words: m.words } : {}) })) } : {}) });
     if (out.length >= o.count) break;
   }
   return out;

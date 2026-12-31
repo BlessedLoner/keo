@@ -25,6 +25,9 @@ asar: true
 # Porcupine (trained wake word) loads its native .node files and model files from disk.
 asarUnpack:
   - node_modules/@picovoice/**
+  # The speech engine for listening on this PC (native files too).
+  - node_modules/sherpa-onnx-node/**
+  - node_modules/sherpa-onnx-win-x64/**
 compression: normal
 npmRebuild: false # Keo ships no native modules (SQLite is Node's built-in node:sqlite).
 afterPack: scripts/after-pack.cjs

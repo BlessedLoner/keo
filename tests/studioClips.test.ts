@@ -344,6 +344,55 @@ describe('clipping: framing on the person', () => {
     expect(shots.at(-1)!.to).toBe(10);
   });
 
+  it('puts two people who sit apart one above the other, each on their own side', () => {
+    const s = Array.from({ length: 12 }, (_, i) => at(i / 2, person(0.25), person(0.77)));
+    const [shot, ...rest] = planFraming(s, [], 0, 6, view, { duo: 0.633 });
+    expect(rest).toEqual([]);
+    expect(shot!.mode).toBe('duo');
+    const [l, r] = shot!.pair!;
+    // Clear of the middle, where a video that is already split has its line.
+    expect(l.x1).toBeLessThanOrEqual(0.488);
+    expect(r.x0).toBeGreaterThanOrEqual(0.512);
+    for (const b of [l, r]) {
+      expect(b.x0).toBeGreaterThanOrEqual(0);
+      expect(b.x1).toBeLessThanOrEqual(1);
+      expect((b.x1 - b.x0) / (b.y1 - b.y0)).toBeCloseTo(0.633, 2);
+    }
+    expect(l.x0).toBeLessThan(0.25);
+    expect(l.x1).toBeGreaterThan(0.25);
+    // Only where it is asked for, not for a blink, and not when one of them walks about.
+    expect(planFraming(s, [], 0, 6, view)[0]!.mode).toBe('follow');
+    expect(planFraming(s.slice(0, 3), [], 0, 1.5, view, { duo: 0.633 })[0]!.mode).toBe('follow');
+    const walks = Array.from({ length: 12 }, (_, i) => at(i / 2, person(0.05 + i * 0.03), person(0.8)));
+    expect(planFraming(walks, [], 0, 6, view, { duo: 0.633 }).every((x) => x.mode === 'follow')).toBe(true);
+  });
+
+  it('goes closer to a row of people instead of picking one out', () => {
+    const row = [0.2, 0.35, 0.5, 0.65, 0.8].map((x) => person(x, { x0: x - 0.05, x1: x + 0.05, size: 0.03 }));
+    const [shot] = planFraming(Array.from({ length: 10 }, (_, i) => at(i / 2, ...row)), [], 0, 5, view, { duo: 0.633 });
+    expect(shot!.mode).toBe('whole');
+    expect(shot!.near!.x).toBeCloseTo(0.5, 2);
+    expect(shot!.near!.zoom).toBeCloseTo(1 / 0.76, 1);
+    // Two small people at a table, too small to be followed: closer, but never past the limit.
+    const far = [0.36, 0.62].map((x) => person(x, { x0: x - 0.04, x1: x + 0.04, size: 0.015 }));
+    expect(planFraming(Array.from({ length: 10 }, (_, i) => at(i / 2, ...far)), [], 0, 5, view, { duo: 0.633 })[0]!).toMatchObject({ mode: 'whole', near: { zoom: 1.7 } });
+  });
+
+  it('does not chase a speck in an empty shot', () => {
+    const speck = (i: number) => person(i % 2 ? 0.9 : 0.55, { size: 0.012 });
+    expect(planFraming(Array.from({ length: 10 }, (_, i) => at(i / 2, speck(i))), [], 0, 5, view)[0]!.mode).toBe('whole');
+    // Furniture taken for someone now and then, before a real person comes on: the camera waits for the person.
+    const chair = [at(0, person(0.85, { size: 0.06 })), at(0.5), at(1), at(1.5), at(2, person(0.87, { size: 0.06 })), ...Array.from({ length: 6 }, (_, i) => at(2.5 + i / 2, person(0.49)))];
+    const shots = planFraming(chair, [], 0, 5.5, view);
+    expect(shots.map((x) => x.mode)).toEqual(['whole', 'follow']);
+    expect(shots[1]!.path[0]!.x).toBeCloseTo(0.49, 2);
+  });
+
+  it('goes with someone who crosses a short shot', () => {
+    const [shot] = planFraming([at(0, person(0.7)), at(0.5, person(0.6)), at(1, person(0.5))], [], 0, 1.4, view);
+    expect(shot!.path).toEqual([{ t: 0, x: 0.7 }, { t: 1, x: 0.5 }]);
+  });
+
   it('never shows past the picture’s edge', () => {
     expect(placeFor(0.5, view)).toBe(0.5);
     const spare = (1 / view - 1) / 2;

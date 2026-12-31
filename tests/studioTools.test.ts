@@ -275,7 +275,8 @@ describe('Reading the captions check', () => {
   it('only a clear yes counts', async () => {
     const { readCheck, checkTimes } = await import('../src/main/studio/burnedCaptions');
     expect(readCheck('{"captions": true, "where": "bottom", "sample": "hello"}')).toEqual({ found: true, where: 'bottom', sample: 'hello' });
-    expect(readCheck('Yes there are captions')).toEqual({ found: false, where: null, sample: null });
+    expect(readCheck('Yes there are captions')).toEqual({ found: false, where: null, sample: null, unclear: true });
+    expect(readCheck('{"captions": false}')).toEqual({ found: false, where: null, sample: null });
     expect(readCheck('{"captions": "maybe"}').found).toBe(false);
     expect(checkTimes({ duration: 10, speech: [{ start: 1, end: 2 }, { start: 4, end: 5 }, { start: 7, end: 9 }] } as never)).toEqual([1.5, 4.5, 8]);
     expect(checkTimes({ duration: 10 } as never)).toEqual([2, 5, 8]);

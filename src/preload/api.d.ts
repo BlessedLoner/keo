@@ -1,4 +1,4 @@
-import type { AgentEvent, LiveChatSession, NavigationGrant, PhotoIndexState, Presence, UpdateDownload, VideoToolsSetup } from '../shared/domain';
+import type { AgentEvent, LiveChatSession, NavigationGrant, PcEarsState, PhotoIndexState, Presence, UpdateDownload, VideoToolsSetup } from '../shared/domain';
 import type { InvokeChannel, InvokeInput, InvokeOutputs, IpcResult, PushChannel } from '../shared/ipc';
 
 export interface PushPayloads {
@@ -23,6 +23,8 @@ export interface PushPayloads {
   'visual:show': { at: number };
   'video:changed': { id: string };
   'video:setupChanged': VideoToolsSetup;
+  /** How far listening for captions is (done of total pieces; null: finished). */
+  'studio:hearing': { projectId: string; done: number; total: number; message?: string } | null;
   'files:photosChanged': PhotoIndexState;
   'jobs:changed': Record<string, never>;
   'board:changed': Record<string, never>;

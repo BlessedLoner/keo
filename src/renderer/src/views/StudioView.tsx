@@ -193,6 +193,9 @@ export function StudioView() {
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [creating, setCreating] = useState(false);
   const [captioning, setCaptioning] = useState(false);
+  /** How far listening for captions is. */
+  const [hearing, setHearing] = useState<{ done: number; total: number; message?: string } | null>(null);
+  useEffect(() => subscribe('studio:hearing', (h) => setHearing(h && h.projectId === projectRef.current?.id ? h : null)), []);
   const [faceless, setFaceless] = useState<false | 'script' | 'characters'>(false);
   const [cloning, setCloning] = useState(false);
   // The clipping page (and the long video open in it).
@@ -503,14 +506,6 @@ export function StudioView() {
   const autoCaptions = async () => {
     if (!project) return;
     try {
-      const src = await invoke('studio:captionSource', {});
-      if (!src.destination) return ui.error(src.reason ?? 'Captions are not available.');
-      const ok = await ui.confirm({
-        title: 'Add captions?',
-        body: `Keo sends this video’s sound to ${src.destination} to turn the speech into text, then adds word-by-word captions on a Captions track.${src.exact ? '' : ' Word timing is close but not exact.'} You can undo it.`,
-        confirmLabel: 'Add captions',
-      });
-      if (!ok) return;
       setPlaying(false);
       setCaptioning(true);
       let r = await invoke('studio:captions', { id: project.id, maxWords: 3 });
@@ -526,12 +521,13 @@ export function StudioView() {
       }
       ui.toast(
         r.skipped
-          ? `Added ${r.lines} caption lines (${r.words} words). ${r.skipped} short part${r.skipped === 1 ? '' : 's'} of the speech could not be heard by the speech service and ${r.skipped === 1 ? 'has' : 'have'} no captions: add ${r.skipped === 1 ? 'it' : 'them'} by hand, or run Captions again.`
+          ? `Added ${r.lines} caption lines (${r.words} words). ${r.skipped} short part${r.skipped === 1 ? '' : 's'} of the speech could not be heard and ${r.skipped === 1 ? 'has' : 'have'} no captions: add ${r.skipped === 1 ? 'it' : 'them'} by hand, or run Captions again.`
           : `Added ${r.lines} caption lines (${r.words} words).`,
         r.skipped ? 'info' : 'success',
       );
     } catch (e) {
-      ui.error(errText(e));
+      if (/^Stopped/.test(errText(e))) ui.toast('Stopped. What Keo heard is kept: Auto captions carries on from there.', 'info');
+      else ui.error(errText(e));
     } finally {
       setCaptioning(false);
     }
@@ -659,9 +655,10 @@ export function StudioView() {
     if (projectDuration(project) === 0) return ui.error('Add something to the timeline first.');
     setExporting(false);
     setPlaying(false);
-    setProgress({ stage: 'sound' });
+    setProgress(null);
     try {
-      await invoke('studio:export', { id: project.id, options });
+      // Keo asks where to save it first; closing that question exports nothing.
+      if ((await invoke('studio:export', { id: project.id, options })).started) setProgress((now) => now ?? { stage: 'sound' });
     } catch (e) {
       setProgress({ stage: 'failed', error: errText(e) });
     }
@@ -972,6 +969,7 @@ export function StudioView() {
           onEdit={edit}
           onCaptions={() => void autoCaptions()}
           captioning={captioning}
+          hearing={hearing}
           onSeek={(t) => {
             setPlaying(false);
             setTime(t);

@@ -28,21 +28,21 @@ export function checkTimes(a: Asset): number[] {
 export const CHECK_PROMPT =
   'These are three frames of the user’s own video footage, before any editing. Is there text burned into the picture that is CAPTIONS or SUBTITLES of the speech — lines of spoken words, usually near the bottom or the middle, different in each frame? Logos, titles, watermarks, signs, a username or an app’s buttons are NOT captions. Reply with JSON only: {"captions": true or false, "where": "bottom" | "middle" | "top" | null, "sample": "a few of the words you read, or null"}.';
 
-export type CaptionCheck = { found: boolean; where: 'bottom' | 'middle' | 'top' | null; sample: string | null };
+export type CaptionCheck = { found: boolean; where: 'bottom' | 'middle' | 'top' | null; sample: string | null; /** The answer could not be read: it may be either. */ unclear?: true };
 
 /** The vision model's answer read safely (anything unclear counts as no captions). */
 export function readCheck(text: string): CaptionCheck {
   const none: CaptionCheck = { found: false, where: null, sample: null };
   const m = /\{[\s\S]*\}/.exec(text);
-  if (!m) return none;
+  if (!m) return { ...none, unclear: true };
   try {
     const j = JSON.parse(m[0]) as { captions?: unknown; where?: unknown; sample?: unknown };
-    if (j.captions !== true) return none;
+    if (j.captions !== true) return j.captions === false ? none : { ...none, unclear: true };
     const where = j.where === 'bottom' || j.where === 'middle' || j.where === 'top' ? j.where : null;
     const sample = typeof j.sample === 'string' && j.sample.trim() ? j.sample.trim().slice(0, 80) : null;
     return { found: true, where, sample };
   } catch {
-    return none;
+    return { ...none, unclear: true };
   }
 }
 

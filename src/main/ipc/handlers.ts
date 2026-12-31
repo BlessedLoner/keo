@@ -1,7 +1,7 @@
 import { MIC_PROBLEM } from '../voice/micProblem';
 import { describeActivity } from '../agent/activity';
 import { isCreativeChannel } from '../cloud/creativeTrial';
-import { issueKey, StudioError } from '../studio/studioService';
+import { issueKey, StudioError, type ExportPlace } from '../studio/studioService';
 import type { ReviewIssue } from '../../shared/studioReview';
 import { learnStyle } from '../../shared/studioStyleLearn';
 import { buildReport } from '../../shared/problemReport';
@@ -63,7 +63,9 @@ export interface HostHooks {
   installUpdate?(): boolean;
   pickExecutable(): Promise<string | null>;
   /** Folder picker (project workspace). */
-  pickFolder?(title: string): Promise<string | null>;
+  pickFolder?(title: string, startIn?: string): Promise<string | null>;
+  /** Where to save a video, by name (null: the user closed the question). */
+  pickVideoFile?(startAt: string): Promise<string | null>;
   /** File picker for a trained wake word model (.ppn). */
   pickWakeModel?(): Promise<string | null>;
   /** Save/open dialogs for export/import (JSON). */
@@ -125,6 +127,8 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
   /** After signing in: Keo's own AI is used, unless the user already has a working provider. */
   const useKeoIfNothingElse = () => s.useKeoIfNothingElse();
   /** Studio refusals reach the window as a plain message. */
+  /** Stops the captions being made (the user's click). */
+  let captionsStop: AbortController | null = null;
   const studioCall = <T>(fn: () => T): T => {
     try {
       return fn();
@@ -134,6 +138,29 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     }
   };
   /** For promise chains: a Studio refusal as a plain message, anything else as it is. */
+  /** Asks where to save: one video by name, several (null) in a folder. Null: the user closed the question. */
+  const whereToSave = async (name: string | null): Promise<ExportPlace | null> => {
+    const last = s.settings.get().studio.savedIn;
+    const start = last && fs.existsSync(last) ? last : s.videoOutputRoot();
+    fs.mkdirSync(start, { recursive: true });
+    let place: ExportPlace;
+    if (name) {
+      if (!host.pickVideoFile) return {};
+      const ext = path.extname(name);
+      // eslint-disable-next-line no-control-regex -- control characters are not allowed in Windows file names
+      const clean = name.slice(0, -ext.length).replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 80) || 'Keo video';
+      const file = await host.pickVideoFile(path.join(start, `${clean}${ext}`));
+      if (!file) return null;
+      place = { file: file.toLowerCase().endsWith(ext) ? file : `${file}${ext}` };
+    } else {
+      if (!host.pickFolder) return {};
+      const dir = await host.pickFolder('Where should Keo save the clips?', start);
+      if (!dir) return null;
+      place = { dir };
+    }
+    s.settings.update({ studio: { savedIn: place.dir ?? path.dirname(place.file!) } });
+    return place;
+  };
   /** A build as the Builds page shows it. */
   const buildSummary = (m: BuildManifest): BuildSummary => {
     let files: number;
@@ -283,6 +310,8 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       return { path: file, ok: st.found, message: st.message };
     },
     // Keo's own ffmpeg: only ever started by the user's click in Settings → Video.
+    'ears:state': () => s.ears.state(),
+    'ears:remove': () => s.ears.remove(),
     'video:setupState': () => s.ffmpegSetup.state(),
     'video:setupStart': () => s.ffmpegSetup.start(),
     'video:setupCancel': () => s.ffmpegSetup.cancel(),
@@ -583,13 +612,22 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     'studio:redo': ({ id }) => studioCall(() => s.studio.redoEdit(id)),
     'studio:history': ({ id }) => s.studio.canUndo(id),
     // The user's own click in Studio (after the page showed where the sound goes).
+    'studio:captionsStop': () => {
+      captionsStop?.abort();
+      return { ok: true as const };
+    },
     'studio:captions': async ({ id, maxWords, anyway }) => {
       // Captions burned into the footage: said, not doubled (a check that cannot be made stops nothing).
       const seen = anyway ? null : await s.studioCaptionsInPicture(id, new AbortController().signal).catch(() => null);
       if (seen?.found) return { lines: 0, words: 0, exact: false, skipped: 0, already: seen.sample ?? '' };
-      const r = await s.studioCaptions(id, { maxWords }).catch((e: unknown) => {
-        throw e instanceof StudioError ? new KeoError('studio', e.message) : e;
-      });
+      captionsStop?.abort();
+      const stop = (captionsStop = new AbortController());
+      const r = await s
+        .studioCaptions(id, { maxWords, signal: stop.signal })
+        .catch((e: unknown) => {
+          throw e instanceof StudioError ? new KeoError('studio', e.message) : e;
+        })
+        .finally(() => (captionsStop === stop ? (captionsStop = null) : null));
       return { lines: r.lines.length, words: r.words, exact: r.exact, skipped: r.skipped };
     },
     // The user's own click in Studio, after the page showed where the sound goes.
@@ -627,7 +665,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
     },
     'studio:captionSource': () => {
       const t = s.studioTranscriber();
-      return t ? { destination: t.destination, exact: !!t.words, reason: null } : { destination: null, exact: false, reason: 'Captions need speech-to-text: sign in to your Keo account, or add an OpenAI API key in Settings → Providers.' };
+      return t ? { destination: t.destination, exact: !!t.words || (!!t.local && !t.rough), reason: null } : { destination: null, exact: false, reason: 'Sign in to your free Keo account, and Keo can listen to this video.' };
     },
     'studio:import': async ({ id, paths }) => {
       const files = paths ?? (host.pickMedia ? await host.pickMedia() : []);
@@ -838,7 +876,7 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       return { ok: true as const };
     },
     'clips:captions': ({ id, text }) => studioCall(() => s.clips.useCaptions(id, text)),
-    'clips:listening': ({ id, options }) => studioCall(() => ({ ...s.clipListening(), toHear: s.clips.toHear(id, options) })),
+    'clips:listening': ({ id, options }) => studioCall(() => s.clipListening(id, options)),
     'clips:run': ({ id, options }) => studioCall(() => s.clips.run(id, options)),
     'clips:resume': ({ id }) => studioCall(() => s.clips.resume(id)),
     'clips:useHeard': ({ id }) => studioCall(() => s.clips.useHeard(id)),
@@ -853,8 +891,15 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
         return { ok: true as const };
       }),
     'clips:remake': ({ id, clip, ...change }) => studioCall(() => s.clips.remake(id, clip, change)),
+    'clips:remakeAll': ({ id, clips }) => studioCall(() => s.clips.remakeAll(id, clips)),
     'clips:drop': ({ id, clip }) => studioCall(() => s.clips.drop(id, clip)),
-    'clips:export': ({ id, clips }) => studioCall(() => s.clips.exportClips(id, clips)),
+    // Where to save comes first: one clip by name, several in a folder. Closed: nothing is exported.
+    'clips:export': async ({ id, clips }) => {
+      const job = studioCall(() => s.clips.get(id));
+      const one = clips.length === 1 ? job.clips.find((c) => c.id === clips[0]) : null;
+      const where = await whereToSave(one ? `${one.title || 'Clip'}.mp4` : null);
+      return where ? studioCall(() => s.clips.exportClips(id, clips, where)) : job;
+    },
     'clips:stopExport': () => {
       s.clips.stopExport();
       return { ok: true as const };
@@ -986,13 +1031,15 @@ export function createHandlers(s: Services, host: HostHooks): HandlerMap {
       const r = await s.studio.beatCut(id, { every }).catch(studioErr);
       return { placed: r.placed, bpm: r.bpm };
     },
-    'studio:export': ({ id, options }) => {
+    'studio:export': async ({ id, options }) => {
+      const where = await whereToSave(`${options?.name ?? s.studio.get(id).name}.${options?.format ?? 'mp4'}`);
+      if (!where) return { started: false };
       // Runs in the background; progress and the result come as studio:progress.
       void s.studio
-        .exportVideo(id, options ?? {})
+        .exportVideo(id, options ?? {}, where)
         .then((r) => s.emit('studio:progress', { projectId: id, stage: 'done', file: r.file, ...(r.note ? { note: r.note } : {}) }))
         .catch((e: unknown) => s.emit('studio:progress', { projectId: id, stage: 'failed', error: e instanceof Error ? e.message : 'The export failed.' }));
-      return { started: true as const };
+      return { started: true };
     },
     'studio:current': () => ({ id: s.studio.current }),
     'studio:videoTrack': ({ projectId, assetId }) => s.studio.videoTrack(projectId, assetId),

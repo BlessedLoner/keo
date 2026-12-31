@@ -189,13 +189,19 @@ export const Asset = z
     reverseOf: z.object({ assetId: Id, in: Sec }).strict().optional(),
     /** Where the video changes shot (seconds into it), found on this PC once. */
     scenes: z.array(Sec).max(5000).optional(),
+    /** Captions burned into the picture that are filled in wherever it is shown (see studioOldCaptions.ts): their strip, as fractions of the picture, and the colours of their letters. */
+    oldCaptions: z
+      .object({ x0: z.number().min(0).max(1), y0: z.number().min(0).max(1), x1: z.number().min(0).max(1), y1: z.number().min(0).max(1), colours: z.array(z.tuple([z.number().min(0).max(255), z.number().min(0).max(255), z.number().min(0).max(255)])).min(1).max(3) })
+      .strict()
+      .optional(),
   })
   .strict();
 export type Asset = z.infer<typeof Asset>;
 
 /** How text comes in and goes out (Phase 1 set; more styles come with motion design). */
-export const TextAnimIn = z.enum(['none', 'fade', 'pop', 'slide-up', 'typewriter', 'blur-in', 'words', 'letters', 'drop', 'zoom', 'wipe', 'glitch', 'wave', 'slide-left', 'slide-right', 'slide-down', 'spin', 'bounce', 'words-left', 'words-right', 'words-up', 'words-pop']);
-export const TextAnimOut = z.enum(['none', 'fade', 'pop', 'slide-down', 'blur-out', 'zoom', 'wipe', 'slide-left', 'slide-right', 'slide-up']);
+export const TextAnimIn = z.enum(['none', 'fade', 'pop', 'slide-up', 'typewriter', 'blur-in', 'words', 'letters', 'drop', 'zoom', 'wipe', 'glitch', 'wave', 'slide-left', 'slide-right', 'slide-down', 'spin', 'bounce', 'words-left', 'words-right', 'words-up', 'words-pop', 'spoken']);
+/** spoken (in): letters light up as their word is said; crumble (out): they go one by one, first to last. */
+export const TextAnimOut = z.enum(['none', 'crumble', 'fade', 'pop', 'slide-down', 'blur-out', 'zoom', 'wipe', 'slide-left', 'slide-right', 'slide-up']);
 
 // ---------------------------------------------------------------- motion (any visible layer)
 
@@ -1025,11 +1031,13 @@ export type RenderJob =
   | { kind: 'asset_audio'; projectId: string; assetId: string; sampleRate: number; from?: number; to?: number }
   /** Where people are in a video at these times (seconds into the file), and how its picture changes. */
   | { kind: 'people'; projectId: string; assetId: string; times: number[]; /** Only the colours of each moment, nobody looked for. */ colours?: boolean }
-  | { kind: 'signatures'; projectId: string; assetId: string; times: number[] }
+  | { kind: 'signatures'; projectId: string; assetId: string; times: number[]; /** Where the colours are counts too. */ placed?: boolean }
   /** Edit DNA: the camera move between pairs of frames of a video (zoom, pan, how much changes). */
   | { kind: 'motion'; projectId: string; assetId: string; pairs: Array<[number, number]> }
   /** Edit DNA's quality pass: the project's timeline at each time against a video of it at `source` times (how alike, 0–1). */
   | { kind: 'compare'; projectId: string; assetId: string; times: number[]; source: number[] }
+  /** Where the captions burned into a video's picture are, from moments of it (seconds into the file). */
+  | { kind: 'old_captions'; projectId: string; assetId: string; times: number[] }
   /** Black bars baked into a video's picture (letterbox or pillarbox): the share of each edge that is always black. */
   | { kind: 'bars'; projectId: string; assetId: string; times: number[] }
   /** The camera move between pairs of times of the project's own timeline (as drawn). */
@@ -1427,6 +1435,9 @@ export const EditOp = z.discriminatedUnion('op', [
       transform: TransformPatch.optional(),
       highlight: Hex.nullable().optional(),
       animIn: TextAnimIn.optional(),
+      animOut: TextAnimOut.optional(),
+      /** Seconds the in/out animations take. */
+      animSeconds: z.number().min(0).max(5).optional(),
       /** How the spoken word stands out (see TextClip.active). */
       active: z.enum(['color', 'grow', 'box', 'bounce', 'shake']).optional(),
       /** An emoji above a line when a word it stands for is said (money 💰, idea 💡, fire 🔥…). */
@@ -2594,8 +2605,8 @@ export function applyEdits(project: Project, ops: EditOp[], o: { rand?: () => st
               style,
               transform,
               animIn: op.animIn ?? 'pop',
-              animOut: 'none',
-              animSeconds: 0.12,
+              animOut: op.animOut ?? 'none',
+              animSeconds: op.animSeconds ?? 0.12,
               ...(l.words?.length ? { words: l.words.map((w) => ({ text: w.text, start: round(Math.max(0, w.start - start)), end: round(Math.max(0, Math.max(w.start, w.end) - start)) })) } : {}),
               ...(l.marks?.length ? { marks: resolveMarks(l.text, l.marks) } : {}),
               highlight: op.highlight === undefined ? '#FFD400' : op.highlight,

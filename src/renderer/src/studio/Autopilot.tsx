@@ -77,10 +77,10 @@ export function Autopilot({ project, time, onEdit, onBusy }: { project: Project;
     run('fillers', async () => {
       if (needsAnalysis(project, 'words').length) {
         const src = await invoke('studio:captionSource', {});
-        if (!src.destination) throw new Error(src.reason ?? 'Speech-to-text is not available.');
+        if (!src.destination) throw new Error(src.reason ?? 'Sign in to your free Keo account first.');
         const ok = await ui.confirm({
           title: 'Find ums and retakes?',
-          body: `Keo sends this video’s sound to ${src.destination} to turn the speech into text, then cuts filler words (um, uh) and retakes (a sentence started again — the last take stays). You can undo it.`,
+          body: `Keo listens to the video and cuts filler words (um, uh) and retakes (a sentence started again — the last take stays). You can undo it.`,
           confirmLabel: 'Find and cut',
         });
         if (!ok) return;

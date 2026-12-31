@@ -15,6 +15,8 @@ import crypto from 'node:crypto';
 import { mergeHints, namesIn } from './voice/hintWords';
 import { missingFiles, openReel, readReel } from './studio/phoneReel';
 import { REEL_EXT } from '../shared/reelProject';
+import { firstThatWorks, type HearingWay } from './studio/hearing';
+import { soundByWindows } from './studio/windowsSound';
 import { StudioError, StudioService, type StudioDeps, type ProbeResult, type RenderJob, type Transcriber } from './studio/studioService';
 import type { CaptionLine } from './studio/captions';
 import { clipEnd as studioClipEnd, findClip as findStudioClip, projectDuration, replaceWords, timelineWords, sourceSpan as studioSourceSpan, type Asset as StudioAsset, type EditOp, type MediaClip as StudioMediaClip, type Project as StudioProject, type TextStyle } from '../shared/studio';
@@ -85,6 +87,7 @@ import { GoogleCalendar } from './calendar/googleCalendar';
 import { VideoStudio } from './video/studio';
 import { frameAt, locateFfmpeg, probe, ProcessRunner, type FfmpegRunner } from './video/ffmpeg';
 import { FfmpegSetup } from './video/setup';
+import { PcEars, type PcEarsDeps } from './studio/pcEars';
 import { editLabel, parseDirection, type Word } from './video/recipe';
 import { ResearchResults } from './research/results';
 import { subAgentCapabilities } from './agent/subAgents';
@@ -139,6 +142,7 @@ import { PresenceService, type VoiceReport } from './presence/presenceService';
 import { PowerShellSpeechEngine, WakeService, type SpeechEngine } from './voice/wakeService';
 import { findQuote, nameMentioned } from './agent/quotes';
 import type { AgentEvent, AutoAnswer, BackgroundJob, LiveChatSession, Message, Presence, ScheduledItem } from '../shared/domain';
+import type { ClipOptions } from '../shared/studioClips';
 import { TERMINAL_TASK } from './tasks/stateMachine';
 import { AI_VIDEO_MODELS, AiVideoError, AiVideoPending, clipCheckPrompt, estimateCost, FalVideo, requestMode, type AiVideoRequest, type PendingShot, modelSeconds, MOTION_CLONE_MODEL, MUSIC_MODEL, SFX_MODEL, PICTURE_MODEL, SWAP_MODEL, swapCost, TALK_MODEL, type AiVideoModelId, type SwapResolution } from './studio/aiVideo';
 import { captionLines, spreadWords, wavOf } from './studio/captions';
@@ -295,6 +299,8 @@ export interface ServiceDeps {
   telegramClient?: (apiId: number, apiHash: string, session: string) => TgClient;
   /** Composes Keo's own music for a video into a WAV file, in a process of its own (absent: right here). */
   composeMusic?: StudioDeps['composeMusic'];
+  /** Listening on this PC (the speech models' folder, and the process they run in). */
+  ears?: { /** Nothing else is used (tests of the models). */ only?: boolean; modelsDir: string; spawn: PcEarsDeps['spawn']; fetch?: PcEarsDeps['fetch']; files?: PcEarsDeps['files']; totalMemory?: () => number };
   chatWorker?: (cfg: { userData: string; browser: BrowserChoice | null; freeProfile: boolean }) => WorkerProc;
   /** Faster live chat timings for tests (poll, debounce, gap between replies, sleep). */
   liveChatTiming?: { pollMs?: number; debounceMs?: number; minGapMs?: number; sleep?: (ms: number) => Promise<void> };
@@ -464,6 +470,10 @@ export class Services {
   readonly calendar: GoogleCalendar;
   /** "Set up video tools": Keo's own ffmpeg, downloaded on the user's click. */
   readonly ffmpegSetup: FfmpegSetup;
+  /** Listening on this PC: free, English, no daily limit. */
+  readonly ears: PcEars;
+  /** Tests of listening on this PC: nothing else is used. */
+  private readonly earsOnly: boolean;
   private readonly videosDir: string | null;
   private readonly picturesDir: string | null;
   private videoShown = '';
@@ -709,6 +719,29 @@ export class Services {
     this.voiceIoDeps = d.voiceIo ?? null;
     this.videosDir = d.videosDir ?? null;
     this.picturesDir = d.picturesDir ?? null;
+    this.earsOnly = !!d.ears?.only;
+    this.ears = new PcEars({
+      modelsDir: d.ears?.modelsDir ?? path.join(d.profile.userData, 'speech-models'),
+      cacheDir: path.join(d.profile.userData, 'studio', 'heard'),
+      spawn: d.ears?.spawn ?? null,
+      ...(d.ears?.fetch ? { fetch: d.ears.fetch } : {}),
+      ...(d.ears?.files ? { files: d.ears.files } : {}),
+      totalMemory: d.ears?.totalMemory ?? (() => os.totalmem()),
+      changed: (s) => {
+        if (s.phase === 'failed') this.log.warn('ears.not_ready', { reason: s.message.slice(0, 160) });
+      },
+      audit: (decision, detail) => this.audit.record({ kind: 'studio.ears_setup', decision, detail }),
+      log: this.log,
+      freeBytes: (dir) => {
+        try {
+          fs.mkdirSync(dir, { recursive: true });
+          const f = fs.statfsSync(dir);
+          return f.bavail * f.bsize;
+        } catch {
+          return null;
+        }
+      },
+    });
     this.ffmpegSetup = new FfmpegSetup({
       root: path.join(d.profile.userData, 'tools'),
       ...(d.ffmpegFetch ? { fetch: d.ffmpegFetch } : {}),
@@ -929,6 +962,7 @@ export class Services {
       onExport: (e) => this.work.exportEvent(e),
       ...(d.studioJob ? { sendJob: d.studioJob } : {}),
       ...(d.composeMusic ? { composeMusic: d.composeMusic } : {}),
+      convertSound: soundByWindows,
       probe: (file) => (d.studioProbe ? d.studioProbe(file) : this.studio.probeInWindow(file)),
       changed: (p) => this.push('studio:changed', p),
       keoAction: (a) => this.push('studio:keoAction', a),
@@ -939,7 +973,10 @@ export class Services {
       dir: path.join(this.studioRoot, 'clips'),
       studio: this.studio,
       log: this.log,
-      transcriber: () => this.studioTranscriber(),
+      transcriber: (need) => this.studioTranscriber(need),
+      hearingBudget: (seconds, oneThing) => this.hearingBudget(seconds, oneThing),
+      hearingSpeed: (rough) => this.ears.speeds()[rough ? 'quick' : 'exact'],
+      proofread: (transcript, names, signal) => this.studioProofreadText(transcript, names, signal),
       ask: async (system, user, maxTokens, signal) => {
         const provider = this.providers.active();
         const late = AbortSignal.timeout(150_000);
@@ -955,6 +992,13 @@ export class Services {
           if (late.aborted && !signal.aborted) throw new StudioError('the AI took too long to answer');
           throw e;
         }
+      },
+      lookAt: async (projectId, assetId, times, prompt, signal) => {
+        if (this.visionBlocked('the video frames')) return null;
+        const frames = await this.studio.assetFrames(projectId, assetId, times, 384);
+        const answer = await this.askVision(frames.map((f) => f.png), prompt, signal);
+        this.audit.record({ kind: 'studio.clips', decision: 'sent', detail: { pictures: frames.length } });
+        return answer;
       },
       captionsInPicture: async (projectId, assetId, times, signal) => {
         if (this.visionBlocked('the video frames')) return null;
@@ -1430,7 +1474,7 @@ export class Services {
         aiShotBlocked: () => (this.studioAiReady() ? null : 'Keo Studio’s AI needs the user’s Keo account: they sign in (Settings → Providers → Keo account) and it is paid with Studio credits. (Or their own fal.ai key under Settings → Advanced.)'),
         captionSource: () => {
           const t = this.studioTranscriber();
-          return t ? { destination: t.destination, exact: !!t.words } : null;
+          return t ? { destination: t.destination, exact: !!t.words || (!!t.local && !t.rough), ...(t.local ? { local: true } : {}) } : null;
         },
         captions: (projectId, o) => this.studioCaptions(projectId, o),
         captionsInPicture: (projectId, signal) => this.studioCaptionsInPicture(projectId, signal),
@@ -4245,7 +4289,54 @@ export class Services {
     }
   }
 
-  studioTranscriber(): ({ destination: string } & Transcriber) | null {
+  /**
+   * How Studio hears speech: Keo decides. A talk the plan's allowance covers goes to the speech
+   * service (fast, exact); a longer one, or without internet or an account, is heard on this PC. Each
+   * is there when the other fails. `rough`: only the drift is needed (to find moments).
+   */
+  studioTranscriber(need: { rough?: boolean; seconds?: number; say?: (message: string) => void } = {}): ({ destination: string } & Transcriber) | null {
+    const service = this.earsOnly ? null : this.speechService();
+    // The test transcriber is the whole of it.
+    if (this.videoTranscribe) return service;
+    const seconds = need.seconds ?? 0;
+    const here = (model: 'quick' | 'exact'): HearingWay => ({ destination: 'this PC', local: true, ...(model === 'quick' ? { rough: true } : {}), ready: (signal, say) => this.ears.ensure(model, signal, say), timed: (wav, signal) => this.ears.hear(wav, model, signal) });
+    const pc = this.canHearHere();
+    // A short talk, or a fast PC: exactly at once. Else the quick model follows a long one.
+    const atOnce = this.ears.strong && (!need.rough || (this.ears.installed('exact') && ((seconds > 0 && seconds <= 120) || (this.ears.speeds().exact ?? 0) >= 5)));
+    const enough = !!service && this.listeningLeft() >= seconds * 1.02 + 5;
+    const local: HearingWay[] = pc ? [...(atOnce ? [here('exact')] : []), here('quick')] : [];
+    // Exact words (captions) come from the service as far as the day goes; finding moments leaves that to them.
+    const first = !!service && (enough || (!need.rough && this.listeningLeft() > 20));
+    const ways: HearingWay[] = service ? (first ? [service, ...local] : [...local, service]) : local;
+    return firstThatWorks(ways, { say: need.say, switched: (from, to, why) => this.log.info('studio.hearing_switched', { from, to, reason: errorMessage(why).slice(0, 160) }) });
+  }
+
+  /** The models are for English, and this build has to carry the engine. */
+  private canHearHere(): boolean {
+    return this.ears.state().available && this.settings.get().wake.culture.toLowerCase().startsWith('en');
+  }
+
+  /** Seconds of listening the speech service still gives today (Infinity: no limit, or not known). */
+  private listeningLeft(): number {
+    if (this.secrets.has('openai') && Date.now() >= this.openaiSpeechDownUntil) return Infinity;
+    const st = this.account.status();
+    const minutes = st.plan ? st.plan.features['voice_minutes'] : undefined;
+    return typeof minutes === 'number' && st.usage ? Math.max(0, minutes * 60 - (st.usage.voiceSeconds ?? 0)) : Infinity;
+  }
+
+  /**
+   * How much of a long video to hear for its moments, in seconds: all of it, unless this PC would need
+   * more than about 25 minutes, or only the day's allowance is there. Then its liveliest parts.
+   */
+  hearingBudget(seconds: number, oneThing: boolean): number {
+    const service = !this.videoTranscribe && !this.earsOnly ? this.speechService() : null;
+    if (this.videoTranscribe || (service && this.listeningLeft() >= seconds * 1.02 + 5)) return Infinity;
+    if (this.canHearHere()) return oneThing ? Infinity : Math.max(900, 25 * 60 * (this.ears.speeds().quick ?? 2));
+    return service ? Math.floor(this.listeningLeft() * 0.96) : Infinity;
+  }
+
+  /** The speech-to-text service on the internet: the user's own OpenAI key, or Keo Cloud. */
+  private speechService(): ({ destination: string } & Transcriber) | null {
     const language = this.settings.get().wake.culture.split('-')[0]!.toLowerCase();
     const own = this.videoTranscribe;
     if (own) return { destination: 'the test transcriber', words: async (wav, signal) => (await own(wav, signal)).map((w) => ({ text: w.text, start: w.startSec, end: w.endSec })) };
@@ -4254,7 +4345,7 @@ export class Services {
     // a signed-in Keo account carries on (and the key is left alone for an hour) instead of failing.
     if (this.secrets.has('openai') && Date.now() >= this.openaiSpeechDownUntil)
       return {
-        destination: keo ? 'OpenAI (Keo Cloud if your OpenAI key is out of credit)' : 'OpenAI',
+        destination: 'OpenAI',
         words: async (wav, signal) => {
           try {
             return (await this.providers.openai.transcribeWords(wav, signal, { language })).map((w) => ({ text: w.word, start: w.start, end: w.end }));
@@ -4659,20 +4750,22 @@ export class Services {
     this.stopWatching = null;
   }
 
-  clipListening(): { destination: string | null; leftSeconds: number | null; dailySeconds: number | null; plan: string | null } {
-    const t = this.studioTranscriber();
-    const st = this.account.status();
-    const minutes = st.plan ? st.plan.features['voice_minutes'] : undefined;
-    const left = t?.destination === 'Keo Cloud' && typeof minutes === 'number' && st.usage ? Math.max(0, minutes * 60 - (st.usage.voiceSeconds ?? 0)) : null;
-    return { destination: t?.destination ?? null, leftSeconds: left, dailySeconds: left === null ? null : (minutes as number) * 60, plan: st.plan?.name ?? null };
+  clipListening(id: string, options: ClipOptions): { toHear: number; can: boolean; takesSeconds: number | null } {
+    const toHear = this.clips.toHear(id, options);
+    const finds = ['best', 'describe', 'scenes'].includes(options.mode);
+    const t = this.studioTranscriber({ rough: finds, seconds: toHear });
+    if (!t || toHear < 1) return { toHear, can: !!t, takesSeconds: null };
+    const hears = finds ? Math.min(toHear, this.hearingBudget(toHear, options.mode === 'describe')) : toHear;
+    const pace = this.ears.speeds()[t.rough ? 'quick' : 'exact'] ?? (t.rough ? 2 : 0.8);
+    return { toHear, can: true, takesSeconds: t.local ? Math.round(hears / pace) : null };
   }
 
   /** The spoken words of a Studio project's media (their sound goes to studioTranscriber's service). */
   async studioTranscribe(id: string, o: { force?: boolean; signal?: AbortSignal } = {}): Promise<{ words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[]; failed: string[] }> {
-    const t = this.studioTranscriber();
-    if (!t) throw new StudioError('Transcripts need speech-to-text: sign in to your Keo account, or add an OpenAI API key in Settings → Providers.');
+    const t = this.studioTranscriber({ seconds: projectDuration(this.studio.get(id)), say: (message) => this.push('studio:hearing', { projectId: id, done: 0, total: 0, message }) });
+    if (!t) throw new StudioError('Sign in to your free Keo account, and Keo can listen to this video.');
     const r = await this.studio.transcribe(id, t, { ...(o.force ? { force: true } : {}), signal: o.signal ?? new AbortController().signal });
-    if (r.transcribed) this.audit.record({ kind: 'studio.transcribed', decision: 'sent', detail: { destination: t.destination, files: r.transcribed, words: r.words } });
+    if (r.transcribed) this.audit.record({ kind: 'studio.transcribed', decision: t.destination === 'this PC' ? 'heard here' : 'sent', detail: { destination: t.destination, files: r.transcribed, words: r.words } });
     return { words: r.words, exact: r.exact, destination: t.destination, skipped: r.skipped, fixed: r.fixed, failed: r.failed };
   }
 
@@ -4691,17 +4784,19 @@ export class Services {
     const frames = await this.studio.assetFrames(id, a.id, checkTimes(a), 512);
     const answer = await this.askVision(frames.map((f) => f.png), CHECK_PROMPT, signal);
     const seen = readCheck(answer);
-    this.burnedKnown.set(a.path, seen);
+    if (!seen.unclear) this.burnedKnown.set(a.path, seen);
     this.log.info('studio.captions_in_picture', { found: seen.found, where: seen.where });
     return seen;
   }
 
   /** Auto-captions for a Studio project (the timeline's sound goes to studioTranscriber's service). */
   async studioCaptions(id: string, o: { maxWords?: number; style?: Partial<TextStyle>; highlight?: string | null; active?: 'color' | 'grow' | 'box' | 'bounce' | 'shake'; emoji?: boolean; safe?: boolean; animIn?: Extract<EditOp, { op: 'add_captions' }>['animIn']; transform?: { x?: number; y?: number }; signal?: AbortSignal } = {}): Promise<{ lines: CaptionLine[]; words: number; exact: boolean; destination: string; skipped: number; fixed: WordFix[]; failed: string[] }> {
-    const t = this.studioTranscriber();
-    if (!t) throw new StudioError('Captions need speech-to-text: sign in to your Keo account, or add an OpenAI API key in Settings → Providers.');
-    const r = await this.studio.captions(id, t, { ...o, signal: o.signal ?? new AbortController().signal });
-    this.audit.record({ kind: 'studio.captions', decision: 'sent', detail: { destination: t.destination, words: r.words } });
+    const t = this.studioTranscriber({ seconds: projectDuration(this.studio.get(id)), say: (message) => this.push('studio:hearing', { projectId: id, done: 0, total: 0, message }) });
+    if (!t) throw new StudioError('Sign in to your free Keo account, and Keo can listen to this video.');
+    const r = await this.studio
+      .captions(id, t, { ...o, signal: o.signal ?? new AbortController().signal, progress: (done, total) => this.push('studio:hearing', { projectId: id, done, total }) })
+      .finally(() => this.push('studio:hearing', null));
+    this.audit.record({ kind: 'studio.captions', decision: t.destination === 'this PC' ? 'heard here' : 'sent', detail: { destination: t.destination, words: r.words } });
     return { lines: r.lines, words: r.words, exact: r.exact, destination: t.destination, skipped: r.skipped, fixed: r.fixed, failed: r.failed };
   }
 
@@ -5781,6 +5876,7 @@ export class Services {
     this.schedule.stop();
     this.email.stopWatcher();
     this.outreach.close();
+    this.ears.close();
     this.googleAuth.cancelSignIn();
     this.voiceMode.stop('closing');
     this.wake.stop();

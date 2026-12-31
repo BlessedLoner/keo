@@ -387,6 +387,9 @@ function turnFrame(f: VideoFrame, rotation: number, canvas: OffscreenCanvas): Vi
   return new VideoFrame(canvas, { timestamp: f.timestamp, ...(f.duration !== null ? { duration: f.duration } : {}) });
 }
 
+/** A decoder that gives nothing for this long (ms) has stopped. */
+const STALLED = 45_000;
+
 /**
  * Exact frames of one clip for export: the PC's video decoder (WebCodecs) fed with the clip's
  * compressed frames, read by Keo straight from the MP4/MOV file. Moving forward in time keeps
@@ -400,6 +403,10 @@ export class ClipDecoder {
   private ended = false;
   private failed: Error | null = null;
   private lastAsked = -1;
+  /** How often the decoder stopped and was started again; after the first time the PC's processor decodes. */
+  private restarts = 0;
+  /** When the decoder last gave a frame (or was started). */
+  private alive = 0;
 
   constructor(
     private readonly projectId: string,
@@ -419,8 +426,16 @@ export class ClipDecoder {
     return new ClipDecoder(projectId, assetId, t);
   }
 
+  /** Closes the decoder, also one that stopped by itself (closing that again is an error of its own). */
+  private shut(): void {
+    if (this.decoder && this.decoder.state !== 'closed') this.decoder.close();
+    this.decoder = null;
+  }
+
   private start(fromTime: number): void {
-    this.decoder?.close();
+    this.shut();
+    this.failed = null;
+    this.alive = performance.now();
     for (const f of this.queue) f.close();
     this.queue = [];
     this.ended = false;
@@ -428,6 +443,7 @@ export class ClipDecoder {
     this.pendingTime = fromTime;
     this.decoder = new VideoDecoder({
       output: (f) => {
+        this.alive = performance.now();
         this.queue.push(f);
         this.queue.sort((a, b) => a.timestamp - b.timestamp);
       },
@@ -435,7 +451,7 @@ export class ClipDecoder {
         this.failed = e instanceof Error ? e : new Error(String(e));
       },
     });
-    this.decoder.configure({ codec: this.track.codec, ...(this.track.description ? { description: this.track.description } : {}), hardwareAcceleration: 'no-preference' });
+    this.decoder.configure({ codec: this.track.codec, ...(this.track.description ? { description: this.track.description } : {}), hardwareAcceleration: this.restarts ? 'prefer-software' : 'no-preference' });
   }
 
   private pendingTime = 0;
@@ -455,14 +471,37 @@ export class ClipDecoder {
     }
   }
 
+  /**
+   * Does `work`, and when the decoder stops part way (a busy graphics card, too little memory) starts it
+   * again and does it over: one stop does not end an export.
+   */
+  private async keepGoing<T>(work: () => Promise<T>): Promise<T> {
+    for (let again = 0; ; again++) {
+      try {
+        return await work();
+      } catch (e) {
+        const why = this.failed ?? (e instanceof Error ? e : new Error(String(e)));
+        console.warn(`video decoder stopped (${this.track.codec}, ${this.lastAsked.toFixed(2)} s): ${why.message}`);
+        this.shut();
+        if (again >= 2) throw why;
+        this.restarts++;
+        await new Promise((r) => setTimeout(r, 150 * (again + 1)));
+      }
+    }
+  }
+
   /** The frame showing at `time` seconds into the clip's media. */
-  async frameAt(time: number): Promise<VideoFrame | null> {
+  frameAt(time: number): Promise<VideoFrame | null> {
+    return this.keepGoing(() => this.oneFrame(time));
+  }
+
+  private async oneFrame(time: number): Promise<VideoFrame | null> {
     const us = Math.round(time * 1e6);
     // Back in time (or far ahead): start again from the key frame before.
     const ahead = this.current ? us - this.current.timestamp : 0;
     if (!this.decoder || time < this.lastAsked - 1e-4 || ahead > 3_000_000) this.start(time);
     this.lastAsked = time;
-    for (let guard = 0; guard < 4000; guard++) {
+    for (this.alive = performance.now(); performance.now() - this.alive < STALLED; ) {
       if (this.failed) throw this.failed;
       // Frames before the one before the wanted time are let go as they come: a decoder has only a few,
       // and a clip that starts far from a key frame would otherwise keep hundreds.
@@ -491,7 +530,11 @@ export class ClipDecoder {
    * Every frame from the one showing at `from` to the one showing at `to` (seconds), decoded once
    * and copied out of the decoder (so it can keep decoding). For playing a stretch backwards.
    */
-  async framesBetween(from: number, to: number): Promise<VideoFrame[]> {
+  framesBetween(from: number, to: number): Promise<VideoFrame[]> {
+    return this.keepGoing(() => this.stretch(from, to));
+  }
+
+  private async stretch(from: number, to: number): Promise<VideoFrame[]> {
     this.start(from);
     this.current?.close();
     this.current = null;
@@ -500,8 +543,10 @@ export class ClipDecoder {
     const out: VideoFrame[] = [];
     let before: VideoFrame | null = null;
     let done = false;
+    let whole = false;
     try {
-      for (let guard = 0; guard < 20000 && !done; guard++) {
+      while (!done) {
+        if (performance.now() - this.alive > STALLED) throw new Error('The video decoder stopped answering.');
         if (this.failed) throw this.failed;
         while (this.queue.length) {
           const f = this.queue.shift()!;
@@ -522,8 +567,10 @@ export class ClipDecoder {
         else await new Promise((r) => setTimeout(r, 2));
       }
       if (before) out.unshift(this.upright(await copyFrame(before)));
+      whole = true;
     } finally {
       before?.close();
+      if (!whole) for (const f of out) f.close();
       // The next frameAt starts again from a key frame.
       this.lastAsked = Infinity;
     }
@@ -554,7 +601,7 @@ export class ClipDecoder {
   }
 
   close(): void {
-    this.decoder?.close();
+    this.shut();
     for (const f of this.queue) f.close();
     this.current?.close();
     this.turned?.frame.close();
@@ -640,12 +687,41 @@ export class ElementSeeker {
   }
 }
 
+/** Where a video's frames come from, one at a time. */
+export interface Frames {
+  frameAt(time: number): Promise<VideoFrame | HTMLVideoElement | null>;
+  close(): void;
+}
+
+/**
+ * The frames of a video: from the PC's decoder, and when that cannot read the file (or stops for good
+ * part way) from the media player, which is slower but goes on.
+ */
+export async function openFrames(projectId: string, assetId: string, reversed = false): Promise<Frames> {
+  const exact = await ClipDecoder.open(projectId, assetId);
+  let from: Frames = exact ? (reversed ? new BackwardFrames(exact) : exact) : new ElementSeeker(mediaUrl(projectId, assetId));
+  return {
+    async frameAt(time) {
+      try {
+        return await from.frameAt(time);
+      } catch (e) {
+        if (from instanceof ElementSeeker) throw e;
+        console.warn(`the media player takes over: ${e instanceof Error ? e.message : String(e)}`);
+        from.close();
+        from = new ElementSeeker(mediaUrl(projectId, assetId));
+        return await from.frameAt(time);
+      }
+    },
+    close: () => from.close(),
+  };
+}
+
 /**
  * Exact frames for a whole project, prepared before each frame is drawn: decoders per clip,
  * pictures once per media.
  */
 export class ExactSources implements SourceProvider {
-  private readonly decoders = new Map<string, ClipDecoder | ElementSeeker | BackwardFrames>();
+  private readonly decoders = new Map<string, Frames>();
   private readonly bitmaps = new Map<string, ImageBitmap>();
   private readonly ready = new Map<string, Drawable>();
 
@@ -669,8 +745,7 @@ export class ExactSources implements SourceProvider {
       }
       let d = this.decoders.get(c.id);
       if (!d) {
-        const exact = await ClipDecoder.open(this.projectId, a.id);
-        d = exact ? (c.reversed ? new BackwardFrames(exact) : exact) : new ElementSeeker(mediaUrl(this.projectId, a.id));
+        d = await openFrames(this.projectId, a.id, c.reversed);
         this.decoders.set(c.id, d);
       }
       const f = await d.frameAt(sourceTime(c, a, t));

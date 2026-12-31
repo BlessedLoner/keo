@@ -36,7 +36,7 @@ export async function decodeSoundRange(ctx: BaseAudioContext, projectId: string,
       }
     }
   }
-  if (asset.duration > WHOLE_LIMIT) throw new Error(`“${asset.name}” is too long for Keo to read its sound in this format. Save it as an MP4 (H.264 video, AAC sound) and add it again.`);
+  if (asset.duration > WHOLE_LIMIT) throw new Error(`“${asset.name}” has sound Keo could not open. Play it once to check that you hear it, then try another copy of the video.`);
   const whole = await decodeSound(ctx, projectId, asset.id);
   return whole ? { buffer: whole, start: 0 } : null;
 }

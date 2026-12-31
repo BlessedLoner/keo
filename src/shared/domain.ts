@@ -781,6 +781,21 @@ export interface VideoToolsSetup {
   build: { version: string; sizeBytes: number; publisher: string; licence: string; sourceUrl: string; buildUrl: string };
 }
 
+/** Listening on this PC (free, English): the speech models and how fast this PC is with them. */
+export interface PcEarsState {
+  /** This build of Keo can listen on the PC. */
+  available: boolean;
+  installed: boolean;
+  phase: 'idle' | 'downloading' | 'paused' | 'done' | 'failed';
+  receivedBytes: number;
+  totalBytes: number;
+  message: string;
+  /** Enough memory for the exact model (captions). */
+  strong: boolean;
+  /** Seconds of speech heard per second, measured (null: not known yet). */
+  speed: { quick: number | null; exact: number | null };
+}
+
 /** A video project as Keo's preview window shows it. */
 export interface VideoView {
   id: string;

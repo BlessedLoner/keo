@@ -151,7 +151,7 @@ export function planCleanup(p: Project, o: { silences?: boolean; fillers?: boole
     const words = timelineWords(p);
     if (!words.length) notes.push('Filler words and retakes need the transcript first.');
     else {
-      if (words.some((w) => !w.exact)) notes.push('Some word times are close, not exact (no OpenAI key), so cuts around words may be a little off.');
+      if (words.some((w) => !w.exact)) notes.push('Some word times are close, not exact, so cuts around words may be a little off.');
       if (o.fillers) cuts.push(...fillerCuts(words));
       if (o.retakes) cuts.push(...retakeCuts(words));
     }

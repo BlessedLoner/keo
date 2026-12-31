@@ -275,6 +275,15 @@ export const SettingsSchema = z
       })
       .strict()
       .prefault({}),
+    /** Not used any more (Keo decides itself where it listens): settings saved with it must still open. */
+    studio: z
+      .object({
+        listenOn: z.enum(['cloud', 'pc']).optional(),
+        /** The folder the user last saved a video in (the next "where to save" opens there). */
+        savedIn: z.string().max(500).optional(),
+      })
+      .strict()
+      .prefault({}),
     work: z
       .object({
         projects: z.record(z.string().regex(/^[\w-]{1,80}$/), z.boolean()).default({}),

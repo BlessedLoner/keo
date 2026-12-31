@@ -22,10 +22,10 @@ export function MotionEdit({ project }: { project: Project }) {
     try {
       if (needsAnalysis(project, 'words').length) {
         const src = await invoke('studio:captionSource', {});
-        if (!src.destination) throw new Error(src.reason ?? 'Speech-to-text is not available.');
+        if (!src.destination) throw new Error(src.reason ?? 'Sign in to your free Keo account first.');
         const ok = await ui.confirm({
           title: 'Motion edit this video?',
-          body: `Keo first turns the speech into text (it sends this video’s sound to ${src.destination}), then your chosen AI model reads the text to pick the moments, and Keo edits the whole video on your words. You can undo it in one step.`,
+          body: `Keo listens to the video, picks its moments, and edits the whole video on your words. You can undo it in one step.`,
           confirmLabel: 'Edit it',
         });
         if (!ok) return;

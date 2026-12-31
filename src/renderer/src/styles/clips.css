@@ -57,6 +57,10 @@
 .input.clips-timebox { width: 116px; }
 .clips-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .clips-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.clips-feelings { display: flex; flex-wrap: wrap; gap: 6px; }
+.clips-feelings button { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.clips-feelings button:hover { border-color: var(--line-strong); }
+.clips-feelings button.on { border-color: #8d74ff; background: rgba(124, 92, 255, 0.16); }
 .clips-shapes { display: flex; gap: 8px; flex-wrap: wrap; }
 .clips-shapes button { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-strong); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .clips-recent { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
@@ -130,3 +134,16 @@
   .clips-watch { grid-template-columns: 1fr; height: auto; max-height: 100%; overflow: auto; }
   .clips-screen { height: 60vh; }
 }
+
+/* Where Keo listens: on this PC or with the speech service (clips and captions). */
+.clips-more { border: 1px solid var(--line); border-radius: 12px; padding: 0 14px; }
+.clips-more > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; list-style: none; font-weight: 600; }
+.clips-more > summary::-webkit-details-marker { display: none; }
+.clips-more > summary .small { font-weight: 400; }
+.clips-more > summary::after { content: ''; margin-left: auto; width: 7px; height: 7px; border: solid var(--text-dim, currentColor); border-width: 0 2px 2px 0; transform: rotate(45deg) translate(-2px, -2px); opacity: 0.6; transition: transform 0.15s; }
+.clips-more[open] > summary::after { transform: rotate(225deg) translate(-2px, -2px); }
+.clips-more[open] { padding-bottom: 14px; }
+.clips-reads { margin: 12px 0 0; }
+.clips-own { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.hearing-dialog h2, .hearing-dialog p { margin: 0; }
+.hearing-dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }

@@ -31,6 +31,8 @@ export interface Mp4Track {
   /** avcC / hvcC (video), AudioSpecificConfig (AAC) or OpusHead (Opus): WebCodecs' "description". */
   description: Buffer | null;
   timescale: number;
+  /** An edit list's start in the media (timescale units): already taken off the samples' times. */
+  shift: number;
   duration: number;
   width: number;
   height: number;
@@ -258,7 +260,7 @@ function parseTrack(buf: Buffer, trak: Box): Mp4Track | null {
   }
   const samples: Mp4Sample[] = new Array(count);
   for (let i = 0; i < count; i++) samples[i] = { offset: offsets[i]!, size: sizes[i]!, time: (dts[i]! + offsetCts[i]! - shift) / timescale, duration: durs[i]! / timescale, key: stss ? keys.has(i) : true };
-  return { id, kind, format, codec, description, timescale, duration: mdDuration / timescale, width, height, rotation, sampleRate, channels, samples };
+  return { id, kind, format, codec, description, timescale, shift, duration: mdDuration / timescale, width, height, rotation, sampleRate, channels, samples };
 }
 
 /** The DecoderSpecificInfo (AudioSpecificConfig) inside an esds' ES descriptor. */
@@ -299,6 +301,99 @@ function opusHeadFromDOps(d: Buffer): Buffer {
   return head;
 }
 
+/**
+ * An MP4 saved in many small pieces (YouTube, streaming sites, screen recorders): the main table is
+ * empty, and each piece ("moof") lists its own pictures and sound.
+ */
+function addFragments(fd: number, top: Box[], moov: Buffer, root: Box, tracks: Mp4Track[]): void {
+  const usual = new Map<number, { duration: number; size: number; flags: number }>();
+  const mvex = child(moov, root, 'mvex');
+  for (const b of mvex ? boxesIn(moov, mvex.data, mvex.end) : [])
+    if (b.type === 'trex') usual.set(moov.readUInt32BE(b.data + 4), { duration: moov.readUInt32BE(b.data + 12), size: moov.readUInt32BE(b.data + 16), flags: moov.readUInt32BE(b.data + 20) });
+  // Where the next piece of each track starts, for pieces that do not say it.
+  const ends = new Map<number, number>();
+  for (const box of top) {
+    if (box.type !== 'moof' || box.end - box.start > 64 * 1024 * 1024) continue;
+    const buf = Buffer.alloc(box.end - box.start);
+    if (fs.readSync(fd, buf, 0, buf.length, box.start) < buf.length) break;
+    for (const traf of boxesIn(buf, box.data - box.start, buf.length)) {
+      if (traf.type !== 'traf') continue;
+      const inner = boxesIn(buf, traf.data, traf.end);
+      const tfhd = inner.find((b) => b.type === 'tfhd');
+      if (!tfhd) continue;
+      const has = buf.readUInt32BE(tfhd.data) & 0xffffff;
+      const id = buf.readUInt32BE(tfhd.data + 4);
+      const track = tracks.find((t) => t.id === id);
+      if (!track) continue;
+      const def = { ...(usual.get(id) ?? { duration: 0, size: 0, flags: 0 }) };
+      let at = tfhd.data + 8;
+      let base = box.start;
+      if (has & 0x1) {
+        base = Number(buf.readBigUInt64BE(at));
+        at += 8;
+      }
+      if (has & 0x2) at += 4;
+      for (const [bit, name] of [[0x8, 'duration'], [0x10, 'size'], [0x20, 'flags']] as const)
+        if (has & bit) {
+          def[name] = buf.readUInt32BE(at);
+          at += 4;
+        }
+      const tfdt = inner.find((b) => b.type === 'tfdt');
+      let time = tfdt ? (buf[tfdt.data] === 1 ? Number(buf.readBigUInt64BE(tfdt.data + 4)) : buf.readUInt32BE(tfdt.data + 4)) : (ends.get(id) ?? 0);
+      let offset = base;
+      for (const run of inner) {
+        if (run.type !== 'trun') continue;
+        const signed = buf[run.data] === 1;
+        const f = buf.readUInt32BE(run.data) & 0xffffff;
+        const count = buf.readUInt32BE(run.data + 4);
+        let p = run.data + 8;
+        if (f & 0x1) {
+          offset = base + buf.readInt32BE(p);
+          p += 4;
+        }
+        let first: number | null = null;
+        if (f & 0x4) {
+          first = buf.readUInt32BE(p);
+          p += 4;
+        }
+        const each = [0x100, 0x200, 0x400, 0x800].filter((bit) => f & bit).length * 4;
+        if (p + count * each > run.end) break;
+        for (let i = 0; i < count; i++) {
+          let { duration, size, flags } = def;
+          let shown = 0;
+          if (f & 0x100) {
+            duration = buf.readUInt32BE(p);
+            p += 4;
+          }
+          if (f & 0x200) {
+            size = buf.readUInt32BE(p);
+            p += 4;
+          }
+          if (f & 0x400) {
+            flags = buf.readUInt32BE(p);
+            p += 4;
+          } else if (i === 0 && first !== null) flags = first;
+          if (f & 0x800) {
+            shown = signed ? buf.readInt32BE(p) : buf.readUInt32BE(p);
+            p += 4;
+          }
+          track.samples.push({ offset, size, time: (time + shown - track.shift) / track.timescale, duration: duration / track.timescale, key: track.kind !== 'video' || !(flags & 0x10000) });
+          offset += size;
+          time += duration;
+        }
+      }
+      ends.set(id, time);
+    }
+  }
+  const size = fs.fstatSync(fd).size;
+  for (const t of tracks) {
+    // A download that stopped early: what is really there.
+    while (t.samples.length && t.samples.at(-1)!.offset + t.samples.at(-1)!.size > size) t.samples.pop();
+    const last = t.samples.at(-1);
+    if (last) t.duration = Math.max(t.duration, last.time + last.duration);
+  }
+}
+
 export class Mp4Reader {
   private constructor(
     private readonly fd: number,
@@ -310,7 +405,8 @@ export class Mp4Reader {
     const fd = fs.openSync(file, 'r');
     try {
       const size = fs.fstatSync(fd).size;
-      const moov = topBoxes(fd, size).find((b) => b.type === 'moov');
+      const top = topBoxes(fd, size);
+      const moov = top.find((b) => b.type === 'moov');
       if (!moov || moov.end - moov.start > 400 * 1024 * 1024) throw new Error('no moov');
       const buf = Buffer.alloc(moov.end - moov.start);
       fs.readSync(fd, buf, 0, buf.length, moov.start);
@@ -319,6 +415,7 @@ export class Mp4Reader {
         .filter((b) => b.type === 'trak')
         .map((t) => parseTrack(buf, t))
         .filter((t): t is Mp4Track => !!t);
+      if (top.some((b) => b.type === 'moof')) addFragments(fd, top, buf, root, tracks);
       return new Mp4Reader(fd, tracks);
     } catch {
       fs.closeSync(fd);
@@ -358,6 +455,32 @@ export function keyBefore(t: Mp4Track, time: number): number {
     if (s.time > time + 2) break;
   }
   return best;
+}
+
+/**
+ * Whether a decoder can really start at this frame. Many videos (YouTube's too) mark frames as key
+ * frames that only lean on the group before them a little: a player gets away with starting there,
+ * the PC's video decoder refuses. For H.264 only an IDR frame is a clean start.
+ */
+export function cleanStart(t: Mp4Track, data: Buffer): boolean {
+  if (t.format !== 'avc1' && t.format !== 'avc3') return true;
+  const long = ((t.description?.[4] ?? 3) & 3) + 1;
+  for (let at = 0; at + long < data.length; ) {
+    const n = data.readUIntBE(at, long);
+    const kind = data[at + long]! & 31;
+    if (kind === 5) return true;
+    // Another kind of picture first: not a clean start.
+    if (kind === 1 || kind === 2 || !n) return false;
+    at += long + n;
+  }
+  return false;
+}
+
+/** The frame to start decoding from for `time`: the last clean start at or before it. */
+export function startBefore(r: Mp4Reader, t: Mp4Track, time: number): number {
+  const near = keyBefore(t, time);
+  for (let i = near; i >= 0; i--) if (t.samples[i]!.key && cleanStart(t, r.sample(t.samples[i]!))) return i;
+  return near;
 }
 
 // ---------------------------------------------------------------- writing

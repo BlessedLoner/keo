@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { keyBefore, Mp4Reader, Mp4Writer } from '../src/main/studio/mp4';
+import { cleanStart, keyBefore, startBefore, Mp4Reader, Mp4Writer } from '../src/main/studio/mp4';
 import { tempDir } from './helpers';
 
 // An avcC for H.264 Constrained Baseline 5.1 (profile 66, compat 0xE0, level 51) with a tiny SPS/PPS.
@@ -37,6 +37,24 @@ describe('Keo Studio MP4 files', () => {
     expect(a).toMatchObject({ kind: 'audio', format: 'mp4a', codec: 'mp4a.40.2', sampleRate: 48000, channels: 2 });
     expect(a.description).toEqual(ASC);
     expect(a.samples).toHaveLength(45);
+    m.close();
+  });
+
+  it('starts decoding only where the PC can: an open group’s first frame is not a clean start', () => {
+    const nal = (...kinds: number[]) => Buffer.concat(kinds.map((k) => Buffer.from([0, 0, 0, 3, k, 1, 2])));
+    const file = path.join(tempDir(), 'open.mp4');
+    const w = new Mp4Writer(file, { width: 640, height: 360, avcC: AVCC }, null);
+    // Every tenth frame is marked as a key frame; only the 1st and the 21st are clean starts (as in YouTube's videos).
+    for (let i = 0; i < 40; i++) w.writeVideo(i === 0 || i === 20 ? nal(6, 5) : i % 10 === 0 ? nal(6, 1) : nal(1), (i * 1e6) / 10, 1e5, i % 10 === 0);
+    w.finish();
+    const m = Mp4Reader.open(file)!;
+    const v = m.video()!;
+    expect(keyBefore(v, 1.95)).toBe(10);
+    expect(startBefore(m, v, 1.95)).toBe(0);
+    expect(startBefore(m, v, 2.5)).toBe(20);
+    expect(startBefore(m, v, 3.9)).toBe(20);
+    expect(cleanStart(v, nal(7, 8, 5))).toBe(true);
+    expect(cleanStart(v, nal(6, 1))).toBe(false);
     m.close();
   });
 

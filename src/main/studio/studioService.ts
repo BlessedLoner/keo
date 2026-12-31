@@ -31,10 +31,12 @@ import { effectInfo } from './sfx';
 import { SFX_SHAPES } from './sfxShapes';
 import { bestStart, guessMusic, isKeoSoundTrack, KEO_FX_TRACKS, KEO_MUSIC_TRACK, MADE_LABEL, MADE_MUSIC, musicDrop, musicMix, peakOf, pickMusic, planSounds, SoundPlanOptions, suits, type MadeMusic, type MusicResult, type SoundCue, type SoundStyle } from '../../shared/studioSoundPlan';
 import type { PeopleSample } from '../../shared/studioClipFrame';
+import type { OldCaptions } from '../../shared/studioOldCaptions';
 import { loudness, pictureEnergy, standoutHits, voiceLevels } from '../../shared/studioClips';
 import { composeTo, SCORE_LOUDNESS, SCORE_VERSION, type ScoreOptions } from './score';
 import { aacRange, extractAac } from './audioTrack';
-import { keyBefore, Mp4Reader, Mp4Writer, type Mp4Track, type WriterAudio, type WriterVideo } from './mp4';
+import { SoundTrack, type SoundRange } from './soundTrack';
+import { cleanStart, startBefore, Mp4Reader, Mp4Writer, type Mp4Track, type WriterAudio, type WriterVideo } from './mp4';
 import { readWebm, WebmWriter } from './webm';
 
 /**
@@ -71,6 +73,8 @@ export interface StudioDeps {
   composeMusic?: (file: string, options: ScoreOptions, signal?: AbortSignal) => Promise<unknown>;
   /** Pictures and non-MP4 media (sizes and lengths); MP4/MOV/M4A are read here directly. */
   probe?: (file: string) => Promise<ProbeResult | null>;
+  /** A file's sound turned into an .m4a by the system (Dolby and the like). */
+  convertSound?: (file: string, out: string) => Promise<boolean>;
   /** Something about a project changed (the Studio page shows it). */
   changed?: (p: Project) => void;
   /** Watching Keo edit: the step Keo is about to make (the Studio moves the playhead there and points at it). */
@@ -175,7 +179,11 @@ export type Transcriber = {
   words?: (wav: Buffer, signal: AbortSignal) => Promise<Word[]>;
   text?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
   /** Words with their times when the service can give them, else the text alone (spread over the speech). */
-  timed?: (wav: Buffer, signal: AbortSignal) => Promise<{ text: string; words?: Word[] }>;
+  timed?: (wav: Buffer, signal: AbortSignal) => Promise<{ text: string; words?: Word[]; /** false: the times are spread over the speech, not measured. */ exact?: boolean }>;
+  /** Listening happens on this PC: one piece at a time, in short pieces, and nothing is sent. */
+  local?: boolean;
+  /** Good enough to follow the talk, not for captions: chosen parts are heard again exactly. */
+  rough?: boolean;
 };
 
 export class StudioService {
@@ -186,7 +194,7 @@ export class StudioService {
   private readonly historyTimers = new Map<string, NodeJS.Timeout>();
   private readonly readers = new Map<string, Mp4Reader | null>();
   private readonly jobs = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
-  private readonly exports = new Map<string, { writer: Mp4Writer | WebmWriter; file: string; projectId: string; webm?: boolean; part?: string }>();
+  private readonly exports = new Map<string, { writer: Mp4Writer | WebmWriter; file: string; projectId: string; webm?: boolean; part?: string; /** The user chose this very file: replaced when it is there. */ replace?: boolean }>();
   /** Exports the user asked to stop (their part file is thrown away, not kept to resume). */
   private readonly cancelled = new Set<string>();
   private readonly stoppedByUser = new Set<string>();
@@ -205,6 +213,8 @@ export class StudioService {
     return true;
   }
 
+  /** Where the user wants running exports saved. */
+  private readonly exportPlaces = new Map<string, ExportPlace>();
   /** File names the user chose for exports that are running. */
   private readonly exportNames = new Map<string, string>();
   /** Exports that are Keo's own working files (a reversed copy): their folder and exact file name. */
@@ -779,6 +789,7 @@ export class StudioService {
 
   delete(id: string): void {
     // Files the project's videos were read from are let go (they can be moved or deleted again).
+    this.closeSounds();
     for (const [key, r] of this.readers)
       if (key.startsWith(`${id}/`)) {
         r?.close();
@@ -1019,6 +1030,12 @@ export class StudioService {
       }
     }
     const p = await this.d.probe?.(file);
+    // The window hears nothing in a film with Dolby sound, though it has some.
+    if (p && !p.hasAudio && kind === 'video' && /\.mkv$/i.test(file)) {
+      const t = await SoundTrack.open(file).catch(() => null);
+      t?.close();
+      if (t) return { ...p, kind: p.kind ?? kind, hasAudio: true };
+    }
     return p ? { ...p, kind: p.kind ?? kind } : null;
   }
 
@@ -1053,29 +1070,84 @@ export class StudioService {
     }
   }
 
-  /** A video's sound on its own (.aac, made once and kept): for files too big to decode whole. */
-  audioFile(projectId: string, assetId: string): string | null {
+  /** A video's sound on its own (made once and kept): for files too big, or in a form the window cannot decode, whole. */
+  async audioFile(projectId: string, assetId: string): Promise<string | null> {
     const src = this.assetFile(projectId, assetId);
     if (!src) return null;
     const out = path.join(this.d.dir, 'made', `sound-${assetId}.aac`);
     try {
       if (fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(src).mtimeMs) return out;
       fs.mkdirSync(path.dirname(out), { recursive: true });
-      return extractAac(src, out) ? out : null;
+      if (extractAac(src, out)) return out;
     } catch {
+      /* another way below */
+    }
+    return this.convertedSound(projectId, assetId);
+  }
+
+  private readonly converting = new Map<string, Promise<string | null>>();
+  /** The sound turned into AAC by Windows (Dolby and the like), once per file. */
+  private convertedSound(projectId: string, assetId: string): Promise<string | null> {
+    const src = this.assetFile(projectId, assetId);
+    if (!src || !this.d.convertSound) return Promise.resolve(null);
+    const out = path.join(this.d.dir, 'made', `sound-${assetId}.m4a`);
+    if (fs.existsSync(out) && fs.statSync(out).mtimeMs >= fs.statSync(src).mtimeMs) return Promise.resolve(out);
+    const going = this.converting.get(out);
+    if (going) return going;
+    const work = this.d.convertSound(src, out).then(
+      (ok) => {
+        this.d.log.info('studio.sound_converted', { ok, format: path.extname(src).toLowerCase() });
+        return ok ? out : null;
+      },
+      () => null,
+    );
+    // Remembered also when it did not work: every stretch would try it again.
+    this.converting.set(out, work);
+    return work;
+  }
+
+  /** A stretch of a video's sound (.aac) and when it starts: long videos are heard piece by piece. */
+  async audioRange(projectId: string, assetId: string, from: number, to: number): Promise<SoundRange | null> {
+    if (!(to > from)) return null;
+    try {
+      const r = this.reader(projectId, assetId);
+      const plain = r ? aacRange(r, from, to) : null;
+      if (plain) return { ...plain, type: 'audio/aac' };
+      const own = await this.soundTrack(projectId, assetId);
+      if (own?.readable) return own.range(from, to);
+      const made = await this.convertedSound(projectId, assetId);
+      const c = made ? Mp4Reader.open(made) : null;
+      try {
+        const got = c ? aacRange(c, from, to) : null;
+        return got ? { ...got, type: 'audio/aac' } : null;
+      } finally {
+        c?.close();
+      }
+    } catch (e) {
+      this.d.log.warn('studio.sound_range_failed', { reason: e instanceof Error ? e.message.slice(0, 160) : String(e) });
       return null;
     }
   }
 
-  /** A stretch of a video's sound (.aac) and when it starts: long videos are heard piece by piece. */
-  audioRange(projectId: string, assetId: string, from: number, to: number): { data: Buffer; start: number } | null {
-    if (!(to > from)) return null;
-    try {
-      const r = this.reader(projectId, assetId);
-      return r ? aacRange(r, from, to) : null;
-    } catch {
-      return null;
+  /** Files are let go, so they can be moved or deleted (opened again when needed). */
+  private closeSounds(): void {
+    for (const t of this.soundTracks.values()) void t.then((x) => x?.close(), () => undefined);
+    this.soundTracks.clear();
+  }
+  private readonly soundTracks = new Map<string, Promise<SoundTrack | null>>();
+  private soundTrack(projectId: string, assetId: string): Promise<SoundTrack | null> {
+    const file = this.assetFile(projectId, assetId);
+    if (!file) return Promise.resolve(null);
+    const known = this.soundTracks.get(file);
+    if (known) return known;
+    if (this.soundTracks.size >= 6) {
+      const [k, old] = this.soundTracks.entries().next().value!;
+      this.soundTracks.delete(k);
+      void old.then((t) => t?.close());
     }
+    const opened = SoundTrack.open(file);
+    this.soundTracks.set(file, opened);
+    return opened;
   }
 
   /** AI clips still being made for a project (set by the app): Keo is told, so it never guesses. */
@@ -1119,9 +1191,12 @@ export class StudioService {
     const r = this.reader(projectId, assetId);
     const t: Mp4Track | null = r?.video() ?? null;
     if (!r || !t) throw new StudioError('That media has no video Keo can read directly.');
-    const from = o.from ?? keyBefore(t, o.time ?? 0);
+    const from = o.from ?? startBefore(r, t, o.time ?? 0);
     const count = Math.max(1, Math.min(240, o.count));
-    const samples = t.samples.slice(from, from + count).map((s) => ({ data: new Uint8Array(r.sample(s)), time: s.time, duration: s.duration, key: s.key }));
+    const samples = t.samples.slice(from, from + count).map((s) => {
+      const data = r.sample(s);
+      return { data: new Uint8Array(data), time: s.time, duration: s.duration, key: s.key && cleanStart(t, data) };
+    });
     return { from, samples };
   }
 
@@ -1330,7 +1405,7 @@ export class StudioService {
       // Word times: pieces of up to 10 minutes (the service's file limit); Keo Cloud's timed words a
       // minute at a time (its upload limit, and a short text to spread when times do not come). Text
       // only: short pieces.
-      const groups = sound ? pieces(spans, t.words ? 600 : t.timed ? 60 : 14) : [];
+      const groups = sound ? pieces(spans, t.local ? 40 : t.words ? 600 : t.timed ? 60 : 14) : [];
       let done = 0;
       let missed = 0;
       for (const g of groups) {
@@ -1348,6 +1423,7 @@ export class StudioService {
           const got = await piece(() => t.timed!(wav, o.signal), from);
           if (!got) missed++;
           else if (got.words?.length) {
+            if (got.exact === false) timedHere = false;
             for (const w of dropLoops(got.words.filter((x) => x.text.trim()), (x) => x.text, voiced)) words.push({ text: w.text.trim().slice(0, 80), start: round3(from + w.start), end: round3(from + Math.max(w.start, w.end)) });
           } else {
             // No times this time: the words are spread over the speech, like text-only listening.
@@ -2576,8 +2652,9 @@ export class StudioService {
   }
 
   /** The exact moments the shot changes, from colour fingerprints at `times` (each change is looked at frame by frame). */
-  private async exactCuts(id: string, assetId: string, times: number[], sigs: number[][]): Promise<number[]> {
-    const candidates = sceneCandidates(times, sigs);
+  private async exactCuts(id: string, assetId: string, times: number[], sigs: number[][], placed = false): Promise<number[]> {
+    // With their places the colours change less inside a shot (up to 0.13 in a lively one), and at least 0.2 at a cut.
+    const candidates = sceneCandidates(times, sigs, placed ? { threshold: 0.16 } : {});
     const scenes: number[] = [];
     for (let i = 0; i < candidates.length; i += 40) {
       const batch = candidates.slice(i, i + 40);
@@ -2588,7 +2665,7 @@ export class StudioService {
         list.push(c.to);
         return list;
       });
-      const all = await this.runJob<number[][]>({ kind: 'signatures', projectId: id, assetId, times: fine.flat() }, 10 * 60_000);
+      const all = await this.runJob<number[][]>({ kind: 'signatures', projectId: id, assetId, times: fine.flat(), ...(placed ? { placed } : {}) }, 10 * 60_000);
       let at = 0;
       for (const list of fine) {
         scenes.push(refineCut(list, all.slice(at, at + list.length)));
@@ -2631,6 +2708,17 @@ export class StudioService {
     return pictureEnergy(seen.map((s) => s.sig));
   }
 
+  /** Where the captions burned into these parts of a video are (null: Keo sees none); found on this PC. */
+  async oldCaptions(id: string, assetId: string, parts: Array<{ from: number; to: number }>): Promise<OldCaptions | null> {
+    const seconds = parts.reduce((n, x) => n + x.to - x.from, 0);
+    const n = Math.min(40, Math.max(12, Math.round(seconds)));
+    const times = parts.flatMap((x) => {
+      const mine = Math.max(2, Math.round((n * (x.to - x.from)) / seconds));
+      return Array.from({ length: mine }, (_, i) => round3(x.from + ((x.to - x.from) * (i + 0.5)) / mine));
+    });
+    return (await this.runJob<OldCaptions | null>({ kind: 'old_captions', projectId: id, assetId, times }, 5 * 60_000)) ?? null;
+  }
+
   async peopleBetween(id: string, assetId: string, from: number, to: number, signal?: AbortSignal): Promise<{ samples: PeopleSample[]; cuts: number[] }> {
     const times: number[] = [];
     for (let t = from; t < to - 0.02; t += 0.25) times.push(round3(t));
@@ -2640,7 +2728,7 @@ export class StudioService {
       if (signal?.aborted) throw new StudioError('Stopped.');
       samples.push(...(await this.runJob<PeopleSample[]>({ kind: 'people', projectId: id, assetId, times: times.slice(i, i + 240) }, 10 * 60_000)));
     }
-    const cuts = samples.length > 1 ? await this.exactCuts(id, assetId, times, samples.map((s) => s.sig)) : [];
+    const cuts = samples.length > 1 ? await this.exactCuts(id, assetId, times, samples.map((s) => s.sig), true) : [];
     return { samples, cuts };
   }
 
@@ -3068,13 +3156,24 @@ export class StudioService {
 
   // ---------------------------------------------------------------- exporting
 
-  /** Renders the project into a new MP4 in Videos\Keo. */
-  async exportVideo(id: string, opts: Partial<ExportOptions> = {}): Promise<ExportResult> {
+  /** A folder to save in, or one exact file (the user already agreed to replace it). */
+  private targetFor(p: Project, where: ExportPlace): string | null {
+    if (!where.file) return null;
+    const file = path.resolve(where.file);
+    // Saving over a video that is in the project would destroy it while it is being read.
+    if (p.assets.some((a) => path.resolve(a.path).toLowerCase() === file.toLowerCase())) throw new StudioError(`“${path.basename(file)}” is used in this video, so it cannot be saved over it. Choose another name.`);
+    return file;
+  }
+
+  /** Renders the project into a new video file: in Videos\Keo, or where the user said. */
+  async exportVideo(id: string, opts: Partial<ExportOptions> = {}, where: ExportPlace = {}): Promise<ExportResult> {
     const p = this.get(id);
     if (projectDuration(p) < 0.1) throw new StudioError('The timeline is empty: add clips, pictures or text first.');
     this.needMedia(p);
     const o = ExportOptions.parse(opts);
+    const target = this.targetFor(p, where);
     const exportId = `ex_${crypto.randomBytes(6).toString('hex')}`;
+    if (target || where.dir) this.exportPlaces.set(exportId, { ...(target ? { file: target } : {}), ...(where.dir ? { dir: where.dir } : {}) });
     if (o.name) this.exportNames.set(exportId, o.name);
     if (o.format === 'mov' || o.format === 'webm') this.exportContainer.set(exportId, o.format);
     this.running.set(id, exportId);
@@ -3082,6 +3181,7 @@ export class StudioService {
     if (format === 'gif' || format === 'wav')
       return await this.tellExport(id, exportId, () =>
         this.exportFileAs(id, exportId, format, name).finally(() => {
+          this.exportPlaces.delete(exportId);
           if (this.running.get(id) === exportId) this.running.delete(id);
         }),
       );
@@ -3127,6 +3227,7 @@ export class StudioService {
     const now = this.get(id);
     const project = Project.parse({ ...now, assets: now.assets.map((a) => { const n = next.get(a.id); return n ? { ...a, path: n.path, width: n.info.width, height: n.info.height, ...(n.info.rotation !== undefined ? { rotation: n.info.rotation } : {}) } : a; }), updatedAt: (this.d.now?.() ?? new Date()).toISOString() });
     for (const key of next.keys()) {
+      this.closeSounds();
       this.readers.get(`${id}/${key}`)?.close();
       this.readers.delete(`${id}/${key}`);
       // Undo and redo go back to the edit as it was, with the file where it is now.
@@ -3195,6 +3296,7 @@ export class StudioService {
     } finally {
       this.madeAt.delete(exportId);
       this.exportNames.delete(exportId);
+      this.exportPlaces.delete(exportId);
       this.exportContainer.delete(exportId);
       this.resumablePlans.delete(exportId);
       this.cancelled.delete(exportId);
@@ -3279,7 +3381,7 @@ export class StudioService {
     const rec: ResumeRecord = { ...r, exportId, stoppedAt: null };
     this.resumablePlans.set(exportId, rec);
     this.writeResume(rec);
-    this.exports.set(exportId, { writer: w.writer, file: r.file, part: r.part, projectId: id });
+    this.exports.set(exportId, { writer: w.writer, file: r.file, part: r.part, projectId: id, ...(r.replace ? { replace: true } : {}) });
     this.running.set(id, exportId);
     this.d.log.info('studio.export_resume', { from: w.point.frames, seconds: w.point.timeUs / 1e6 });
     return await this.tellExport(id, exportId, () => this.runExportJob(id, exportId, { ...r.size, from: w.point.frames }));
@@ -3357,13 +3459,14 @@ export class StudioService {
     if (format === 'gif' && projectDuration(p) > 60) throw new StudioError('A GIF can be at most 60 seconds: trim the video or export an MP4.');
     const r = await this.runJob<{ base64: string; frames: number; durationSec: number }>({ kind: 'export_file', projectId: id, exportId, format }, 60 * 60_000);
     const data = Buffer.from(r.base64, 'base64');
-    const dir = this.d.exportsDir();
+    const place = this.exportPlaces.get(exportId);
+    const dir = place?.file ? path.dirname(place.file) : (place?.dir ?? this.d.exportsDir());
     fs.mkdirSync(dir, { recursive: true });
     // eslint-disable-next-line no-control-regex -- control characters are not allowed in Windows file names
     const base = (name ?? p.name).replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ').trim().slice(0, 80) || 'Keo video';
-    let file = path.join(dir, `${base}.${format}`);
-    for (let n = 2; fs.existsSync(file); n++) file = path.join(dir, `${base} (${n}).${format}`);
-    fs.writeFileSync(file, data, { flag: 'wx' });
+    let file = place?.file ?? path.join(dir, `${base}.${format}`);
+    for (let n = 2; !place?.file && fs.existsSync(file); n++) file = path.join(dir, `${base} (${n}).${format}`);
+    fs.writeFileSync(file, data, { flag: place?.file ? 'w' : 'wx' });
     this.d.log.info('studio.exported', { format, seconds: r.durationSec, frames: r.frames });
     return { file, durationSec: r.durationSec, frames: r.frames, bytes: data.length };
   }
@@ -3382,14 +3485,16 @@ export class StudioService {
     }
     const p = this.get(projectId);
     const target = this.exportTargets.get(exportId);
-    const dir = target ? path.dirname(target) : this.d.exportsDir();
+    const place = this.exportPlaces.get(exportId);
+    const chosen = target ?? place?.file;
+    const dir = chosen ? path.dirname(chosen) : (place?.dir ?? this.d.exportsDir());
     fs.mkdirSync(dir, { recursive: true });
     // eslint-disable-next-line no-control-regex -- control characters are not allowed in Windows file names
     const base = (this.exportNames.get(exportId) ?? p.name).replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ').trim().slice(0, 80) || 'Keo video';
     const container = this.exportContainer.get(exportId) ?? (video.codec === 'vp9' ? 'webm' : undefined);
     const ext = container ?? 'mp4';
-    let file = target ?? path.join(dir, `${base}.${ext}`);
-    for (let n = 2; !target && (fs.existsSync(file) || fs.existsSync(`${file}.part`)); n++) file = path.join(dir, `${base} (${n}).${ext}`);
+    let file = chosen ?? path.join(dir, `${base}.${ext}`);
+    for (let n = 2; !chosen && (fs.existsSync(file) || fs.existsSync(`${file}.part`)); n++) file = path.join(dir, `${base} (${n}).${ext}`);
     if (ext === 'webm') {
       if (video.codec !== 'vp9') throw new StudioError('A WebM export needs VP9 video.');
       if (audio && audio.codec !== 'opus') throw new StudioError('A WebM export needs Opus sound.');
@@ -3403,10 +3508,10 @@ export class StudioService {
       // Written as "<name>.mp4.part" with a journal, renamed when it is finished: one that stops can carry on.
       const part = `${file}.part`;
       fs.mkdirSync(this.resumeDir, { recursive: true });
-      const rec: ResumeRecord = { ...plan, file, part };
+      const rec: ResumeRecord = { ...plan, file, part, ...(place?.file ? { replace: true } : {}) };
       this.resumablePlans.set(exportId, rec);
       this.writeResume(rec);
-      this.exports.set(exportId, { writer: new Mp4Writer(part, { ...video, codec: video.codec ?? 'h264' }, audio, ext === 'mov', plan.journal), file, part, projectId });
+      this.exports.set(exportId, { writer: new Mp4Writer(part, { ...video, codec: video.codec ?? 'h264' }, audio, ext === 'mov', plan.journal), file, part, projectId, ...(place?.file ? { replace: true } : {}) });
       return;
     }
     this.exports.set(exportId, { writer: new Mp4Writer(file, { ...video, codec: video.codec ?? 'h264' }, audio, ext === 'mov'), file, projectId });
@@ -3428,7 +3533,7 @@ export class StudioService {
     if (e.part) {
       let file = e.file;
       const ext = path.extname(file);
-      for (let n = 2; fs.existsSync(file); n++) file = `${e.file.slice(0, -ext.length)} (${n})${ext}`;
+      for (let n = 2; !e.replace && fs.existsSync(file); n++) file = `${e.file.slice(0, -ext.length)} (${n})${ext}`;
       fs.renameSync(e.part, file);
       e.file = file;
       fs.rmSync(this.resumeFile(e.projectId), { force: true });
@@ -3455,6 +3560,7 @@ export class StudioService {
 
   close(): void {
     for (const r of this.readers.values()) r?.close();
+    this.closeSounds();
     this.readers.clear();
     // Exports still running when Keo closes are kept to carry on next time (where they can be).
     for (const id of [...this.exports.keys()]) this.abortExport(id);
@@ -3514,7 +3620,15 @@ function sameSize(a: { width: number; height: number; fps: number; quality: stri
   return a.width === b.width && a.height === b.height && a.fps === b.fps && a.quality === b.quality && (a.video ?? 'h264') === (b.video ?? 'h264');
 }
 
+/** Where an export goes: one exact file, or a folder (Keo names the file). */
+export interface ExportPlace {
+  file?: string;
+  dir?: string;
+}
+
 interface ResumeRecord {
+  /** The user chose this very file: it is replaced when it is there. */
+  replace?: boolean;
   exportId: string;
   projectId: string;
   /** The finished file's name (the part is renamed to it). */

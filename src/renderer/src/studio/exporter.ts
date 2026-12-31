@@ -7,13 +7,15 @@ import { bridged, clipEnd, findClip, clipSpeech, curveArea, duckGain, gateGain, 
 import { denoise } from '@shared/denoise';
 import { stretch } from '@shared/stretch';
 import { headMotion, type PeopleSample } from '@shared/studioClipFrame';
+import { findOldCaptions, type OldCaptions } from '@shared/studioOldCaptions';
+import { placedColours } from '@shared/studioScenes';
 import { decodeSound, decodeSoundRange, LONG_SOUND } from './soundFile';
 import { boxTracker, frameShift, type Gray } from '@shared/studioTrack';
 import { buildPalette, GIF_END, gifFrame, gifHead, join, paletteMapper, wavStereo } from '@shared/gif';
 import { invoke } from '../lib/api';
 import { drawFrame, fontsReady, layerBoxes, visibleAt } from './engine';
 import type { ReviewSample } from '@shared/studioReview';
-import { ClipDecoder, ElementSeeker, ExactSources, mediaUrl } from './media';
+import { ExactSources, mediaUrl, openFrames } from './media';
 import { loadCutout, peopleBoxes, personBox } from './cutout';
 import { eqChain, normalize, voiceChain, voiceFxChain } from './sound';
 
@@ -573,9 +575,21 @@ export async function probe(url: string): Promise<{ kind: 'video' | 'image' | 'a
       v.load();
       res(r);
     };
-    v.onloadedmetadata = () => {
+    const measured = () => {
       const duration = Number.isFinite(v.duration) ? v.duration : 0;
       done(v.videoWidth ? { kind: 'video', duration, width: v.videoWidth, height: v.videoHeight, hasAudio: true } : { kind: 'audio', duration, width: 0, height: 0, hasAudio: true });
+    };
+    v.onloadedmetadata = () => {
+      if (Number.isFinite(v.duration)) return measured();
+      // A recording that does not say how long it is (screen recorders, browsers): going to its end tells.
+      const late = setTimeout(measured, 40_000);
+      v.ondurationchange = () => {
+        if (!Number.isFinite(v.duration)) return;
+        clearTimeout(late);
+        v.ondurationchange = null;
+        measured();
+      };
+      v.currentTime = 1e8;
     };
     v.onerror = () => done(null);
     v.src = url;
@@ -584,17 +598,17 @@ export async function probe(url: string): Promise<{ kind: 'video' | 'image' | 'a
 
 /**
  * Colour fingerprints of one video's frames at `times` (seconds into the file, sorted): each a
- * 64-bin colour histogram of a tiny copy of the frame, summing to 1. For finding shot changes.
+ * 64-bin colour histogram of a tiny copy of the frame, summing to 1 (`placed`: with where the colours
+ * are, see placedColours). For finding shot changes.
  */
-export async function assetSignatures(p: Project, assetId: string, times: number[]): Promise<number[][]> {
+export async function assetSignatures(p: Project, assetId: string, times: number[], placed = false): Promise<number[][]> {
   const a = p.assets.find((x) => x.id === assetId);
   if (!a || a.kind !== 'video') throw new Error('That is not a video of this project.');
   const W = 32;
   const H = 18;
   const canvas = new OffscreenCanvas(W, H);
   const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
-  const exact = await ClipDecoder.open(p.id, assetId);
-  const source = exact ?? new ElementSeeker(mediaUrl(p.id, assetId));
+  const source = await openFrames(p.id, assetId);
   const out: number[][] = [];
   try {
     for (const t of times) {
@@ -605,14 +619,37 @@ export async function assetSignatures(p: Project, assetId: string, times: number
       }
       ctx.drawImage(f as CanvasImageSource, 0, 0, W, H);
       const px = ctx.getImageData(0, 0, W, H).data;
-      const bins = new Array<number>(64).fill(0);
-      for (let i = 0; i < px.length; i += 4) bins[((px[i]! >> 6) << 4) | ((px[i + 1]! >> 6) << 2) | (px[i + 2]! >> 6)]! += 1;
-      out.push(bins.map((b) => Math.round((b / (W * H)) * 1e4) / 1e4));
+      out.push(placed ? placedColours(px) : histogram(px));
     }
   } finally {
     source.close();
   }
   return out;
+}
+
+/** Where the captions burned into a video's picture are (null: there are none), from small copies of these moments. */
+export async function oldCaptionsIn(p: Project, assetId: string, times: number[]): Promise<OldCaptions | null> {
+  const a = p.assets.find((x) => x.id === assetId);
+  if (!a || a.kind !== 'video') throw new Error('That is not a video of this project.');
+  // The same detail for a wide video and a tall one.
+  const k = Math.sqrt((640 * 360) / Math.max(1, a.width * a.height));
+  const W = even(a.width * k);
+  const H = even(a.height * k);
+  const ctx = new OffscreenCanvas(W, H).getContext('2d', { alpha: false, willReadFrequently: true })!;
+  ctx.imageSmoothingQuality = 'high';
+  const source = await openFrames(p.id, assetId);
+  const frames: Uint8ClampedArray[] = [];
+  try {
+    for (const t of times) {
+      const f = await source.frameAt(Math.max(0, Math.min(t, a.duration - 0.05)));
+      if (!f) continue;
+      ctx.drawImage(f as CanvasImageSource, 0, 0, W, H);
+      frames.push(ctx.getImageData(0, 0, W, H).data);
+    }
+  } finally {
+    source.close();
+  }
+  return findOldCaptions(frames, W, H);
 }
 
 /**
@@ -630,7 +667,7 @@ export async function peopleIn(p: Project, assetId: string, times: number[], col
   const tiny = new OffscreenCanvas(32, 18);
   const tctx = tiny.getContext('2d', { alpha: false, willReadFrequently: true })!;
   const findPeople = !coloursOnly && (await loadCutout().catch(() => false));
-  const source = (await ClipDecoder.open(p.id, assetId)) ?? new ElementSeeker(mediaUrl(p.id, assetId));
+  const source = await openFrames(p.id, assetId);
   const last = Math.max(0, a.duration - 0.01);
   const grey = () => {
     const px = ctx.getImageData(0, 0, W, H).data;
@@ -643,11 +680,11 @@ export async function peopleIn(p: Project, assetId: string, times: number[], col
     for (const [i, t] of times.entries()) {
       const f = await source.frameAt(Math.max(0, Math.min(t, last)));
       if (!f) {
-        out.push({ t, sig: out.at(-1)?.sig ?? new Array<number>(64).fill(1 / 64), people: null });
+        out.push({ t, sig: out.at(-1)?.sig ?? (coloursOnly ? new Array<number>(64).fill(1 / 64) : placedColours(new Uint8ClampedArray(32 * 18 * 4))), people: null });
         continue;
       }
       tctx.drawImage(f as CanvasImageSource, 0, 0, 32, 18);
-      const sig = histogram(tctx.getImageData(0, 0, 32, 18).data);
+      const sig = (coloursOnly ? histogram : placedColours)(tctx.getImageData(0, 0, 32, 18).data);
       if (!findPeople || i % 2) {
         out.push({ t, sig, people: null });
         continue;
@@ -691,8 +728,7 @@ function histogram(px: Uint8ClampedArray): number[] {
 export async function videoBars(p: Project, assetId: string, times: number[]): Promise<{ left: number; top: number; right: number; bottom: number }> {
   const a = p.assets.find((x) => x.id === assetId);
   if (!a || a.kind !== 'video') return { left: 0, top: 0, right: 0, bottom: 0 };
-  const exact = await ClipDecoder.open(p.id, assetId);
-  const video = exact ?? new ElementSeeker(mediaUrl(p.id, assetId));
+  const video = await openFrames(p.id, assetId);
   const W = 96;
   const H = Math.max(16, Math.round((W * (a.height || 16)) / Math.max(1, a.width || 9)));
   const c = new OffscreenCanvas(W, H);
@@ -742,8 +778,7 @@ export async function compareTimeline(p: Project, assetId: string, times: number
   const rctx = ref.getContext('2d', { alpha: false, willReadFrequently: true })!;
   await prepareCutout(p);
   const sources = new ExactSources(p.id);
-  const exact = await ClipDecoder.open(p.id, assetId);
-  const video = exact ?? new ElementSeeker(mediaUrl(p.id, assetId));
+  const video = await openFrames(p.id, assetId);
   const read = (ctx: OffscreenCanvasRenderingContext2D) => {
     const px = ctx.getImageData(0, 0, W, H).data;
     const grey = new Float32Array(W * H);
@@ -843,8 +878,7 @@ export async function assetMotion(p: Project, assetId: string, pairs: Array<[num
   const H = Math.max(16, Math.round((W * (a.height || 9)) / (a.width || 16)));
   const canvas = new OffscreenCanvas(W, H);
   const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
-  const exact = await ClipDecoder.open(p.id, assetId);
-  const source = exact ?? new ElementSeeker(mediaUrl(p.id, assetId));
+  const source = await openFrames(p.id, assetId);
   const grey = async (t: number): Promise<Uint8Array | null> => {
     const f = await source.frameAt(Math.max(0, Math.min(t, a.duration - 0.01)));
     if (!f) return null;
@@ -893,8 +927,7 @@ export async function assetSheet(p: Project, assetId: string): Promise<string> {
     });
     ctx.drawImage(img, 0, 0, cw, ch);
   } else {
-    const exact = await ClipDecoder.open(p.id, assetId);
-    const source = exact ?? new ElementSeeker(mediaUrl(p.id, assetId));
+    const source = await openFrames(p.id, assetId);
     try {
       for (const [k, t] of times.entries()) {
         const f = await source.frameAt(Math.max(0, Math.min(t, a.duration - 0.01)));
@@ -980,8 +1013,7 @@ export async function trackMotion(p: Project, assetId: string, times: number[], 
   const H = Math.max(16, Math.round((W * (a.height || 9)) / (a.width || 16)));
   const canvas = new OffscreenCanvas(W, H);
   const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })!;
-  const exact = await ClipDecoder.open(p.id, assetId);
-  const source = exact ?? new ElementSeeker(mediaUrl(p.id, assetId));
+  const source = await openFrames(p.id, assetId);
   const gray = async (t: number): Promise<Gray> => {
     const f = await source.frameAt(Math.max(0, Math.min(t, a.duration - 0.01)));
     if (f) ctx.drawImage(f as CanvasImageSource, 0, 0, W, H);

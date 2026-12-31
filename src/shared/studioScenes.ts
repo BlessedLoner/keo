@@ -23,6 +23,20 @@ export interface SceneOptions {
 }
 
 /**
+ * A tiny picture's (32×18) colours, each eighth of it on its own (8 × 64 bins, summing to 1). Two shots
+ * in the same white studio have the same colours but not in the same places, so this tells them apart.
+ */
+export function placedColours(px: ArrayLike<number>): number[] {
+  const bins = new Array<number>(512).fill(0);
+  for (let i = 0; i < 32 * 18; i++) {
+    const x = i % 32;
+    const part = Math.floor((i - x) / 32 / 9) * 4 + Math.floor(x / 8);
+    bins[part * 64 + (((px[i * 4]! >> 6) << 4) | ((px[i * 4 + 1]! >> 6) << 2) | (px[i * 4 + 2]! >> 6))]! += 1;
+  }
+  return bins.map((b) => Math.round((b / (32 * 18)) * 1e5) / 1e5);
+}
+
+/**
  * Where shots change between samples taken at `times` (sorted): for each cut, the pair of sample
  * times it lies between.
  */

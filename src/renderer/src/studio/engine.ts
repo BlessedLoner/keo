@@ -7,6 +7,7 @@ import { chromaKey } from './chroma';
 import { cutout } from './cutout';
 import { drawEffects } from './effects';
 import { drawMotionClip, motionBox } from './motionPieces';
+import { withoutOldCaptions } from './oldCaptions';
 import { drawDevice, drawNotch, drawShape } from './shapes';
 
 /**
@@ -105,7 +106,8 @@ export function drawFrame(ctx: CanvasRenderingContext2D, p: Project, t: number, 
       const role = roles.get(c.id);
       // Flash and dip change over at the middle: before it only the old clip, after it only the new one.
       if (role && (role.kind === 'flash' || role.kind === 'dip') && ((role.as === 'out' && role.p >= 0.5) || (role.as === 'in' && role.p < 0.5))) continue;
-      const src = sources.frame(c, a, sourceTime(c, a, t));
+      const shown = sources.frame(c, a, sourceTime(c, a, t));
+      const src = shown && a.oldCaptions ? (withoutOldCaptions(shown, sizeOf(shown), a.oldCaptions) as Drawable) : shown;
       if (src) drawMedia(ctx, c, src, role ? 1 : fadeAt(c, t), t, W, H, role);
       if (role?.as === 'in' && (role.kind === 'flash' || role.kind === 'dip')) flash = role.kind === 'flash' ? 1 - Math.abs(role.p - 0.5) * 2 : -(1 - Math.abs(role.p - 0.5) * 2);
     } else if (c.type === 'shape') drawShape(ctx, c, motionAt(c, t, H), W, H);
@@ -976,6 +978,9 @@ export function drawText(ctx: CanvasRenderingContext2D, c: TextClip, t: number, 
     return;
   }
   let chars = 0;
+  // Letters that light up as they are said, and go one by one at the end.
+  const lit = c.animIn === 'spoken' || c.animOut === 'crumble';
+  const going = Math.min(c.duration * 0.4, Math.max(0.2, c.animSeconds));
   lines.forEach((line) => {
     const y = top + line.y;
     const x0 = st.align === 'left' ? -blockW / 2 : st.align === 'right' ? blockW / 2 - line.width : -line.width / 2;
@@ -1002,6 +1007,41 @@ export function drawText(ctx: CanvasRenderingContext2D, c: TextClip, t: number, 
       const r = wordReveal(w.index);
       if (r <= 0) continue;
       const now = spoken(w.index);
+      if (lit) {
+        const ink = c.highlight && now ? c.highlight : w.color;
+        const timed = c.words?.[w.index];
+        const from = c.animIn !== 'spoken' ? -1 : (timed?.start ?? w.index * 0.12);
+        const over = Math.min(0.3, (timed ? timed.end - timed.start : 0.2) * 0.7);
+        const born = (i: number) => from + (i / Math.max(1, word.length)) * over;
+        const goes = (i: number) => (c.animOut === 'crumble' ? c.duration - going + going * 0.65 * ((firstLetter + i) / letterCount) : Infinity);
+        if (rt < from) continue;
+        if (rt > born(word.length) + 0.3 && rt < goes(0)) {
+          paint(word, x0 + w.x, y, ink ?? fill, alpha, blur, w.index, w.font, w.size);
+          continue;
+        }
+        ctx.font = w.font;
+        for (let i = 0; i < word.length; i++) {
+          const come = clamp((rt - born(i)) / 0.12);
+          const gone = clamp((rt - goes(i)) / (going * 0.35));
+          const a = alpha * easeOut(come) * (1 - gone);
+          if (a <= 0.004) continue;
+          const lx = x0 + w.x + ctx.measureText(word.slice(0, i)).width;
+          const side = Math.sin((firstLetter + i) * 12.9);
+          const ly = y + gone * gone * px * 0.3 * (0.4 + Math.abs(side));
+          paint(word[i]!, lx + gone * side * px * 0.12, ly, ink ?? fill, a, blur + gone * px * 0.08, w.index, w.font, w.size);
+          // White hot as it lights up.
+          const hot = 1 - clamp((rt - born(i)) / 0.3);
+          if (hot > 0.02) {
+            ctx.save();
+            ctx.globalAlpha = clamp(a * hot * 0.85);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = w.font;
+            ctx.fillText(word[i]!, lx, ly);
+            ctx.restore();
+          }
+        }
+        continue;
+      }
       // The spoken word on a box of the highlight colour: its letters in a colour that reads on it.
       const boxed = now && c.active === 'box' && !!c.highlight;
       const color = boxed ? inkOn(c.highlight!) : c.highlight && now ? c.highlight : w.color;

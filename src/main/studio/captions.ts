@@ -202,14 +202,47 @@ export function naturalLength(w: string): number {
  * Caption lines: up to maxWords words (and maxChars letters), a new line after a sentence ends
  * or at a pause; each line stays on screen until the next one (or a moment after its last word).
  */
-export function captionLines(words: Word[], o: { maxWords?: number; maxChars?: number } = {}): CaptionLine[] {
+/** Words that lean on the next one: a line that ends on one reads as broken off. */
+const LEANS = /^(a|an|the|of|to|for|and|or|but|in|on|at|by|with|from|my|your|his|her|our|their|is|are|was|i|you|we|they|that|this|so|if)$/i;
+
+/** One phrase in as few lines as fit, each about as long as the others, so no word is left alone at the end. */
+function evenly(words: Word[], maxWords: number, maxChars: number): Word[][] {
+  const chars = (a: number, b: number) => words.slice(a, b).reduce((t, w) => t + w.text.length + 1, -1);
+  const fits = (a: number, b: number) => b - a === 1 || (b - a <= maxWords && chars(a, b) <= maxChars);
+  let count = 0;
+  for (let at = 0; at < words.length; count++) {
+    let end = at + 1;
+    while (end < words.length && fits(at, end + 1)) end++;
+    at = end;
+  }
+  // best[k][b]: the first b words in k lines.
+  const target = chars(0, words.length) / count;
+  const best = Array.from({ length: count + 1 }, () => new Array<{ cost: number; from: number }>(words.length + 1).fill({ cost: Infinity, from: 0 }));
+  best[0]![0] = { cost: 0, from: 0 };
+  for (let k = 1; k <= count; k++)
+    for (let b = 1; b <= words.length; b++)
+      for (let a = b - 1; a >= 0 && fits(a, b); a--) {
+        const last = words[b - 1]!.text;
+        const cost = best[k - 1]![a]!.cost + ((chars(a, b) - target) / 6) ** 2 + (b < words.length && LEANS.test(last) ? 1.5 : 0) - (/[,;:]$/.test(last) ? 0.6 : 0);
+        if (cost < best[k]![b]!.cost) best[k]![b] = { cost, from: a };
+      }
+  const out: Word[][] = [];
+  for (let k = count, b = words.length; k > 0; k--) {
+    const a = best[k]![b]!.from;
+    out.unshift(words.slice(a, b));
+    b = a;
+  }
+  return out;
+}
+
+export function captionLines(words: Word[], o: { maxWords?: number; maxChars?: number; even?: boolean } = {}): CaptionLine[] {
   const maxWords = o.maxWords ?? 3;
   const maxChars = o.maxChars ?? 22;
   const lines: CaptionLine[] = [];
   let cur: Word[] = [];
   const flush = () => {
     if (!cur.length) return;
-    lines.push({ text: cur.map((w) => w.text).join(' '), start: cur[0]!.start, end: cur.at(-1)!.end, words: cur });
+    for (const part of o.even ? evenly(cur, maxWords, maxChars) : [cur]) lines.push({ text: part.map((w) => w.text).join(' '), start: part[0]!.start, end: part.at(-1)!.end, words: part });
     cur = [];
   };
   // Old transcripts (made before word lengths were capped): the same cap here.
@@ -217,7 +250,7 @@ export function captionLines(words: Word[], o: { maxWords?: number; maxChars?: n
   for (const w of words) {
     const prev = cur.at(-1);
     const chars = cur.reduce((t, x) => t + x.text.length + 1, 0) + w.text.length;
-    if (prev && (cur.length >= maxWords || chars > maxChars || w.start - prev.end > 0.45 || /[.!?…]$/.test(prev.text))) flush();
+    if (prev && ((!o.even && (cur.length >= maxWords || chars > maxChars)) || w.start - prev.end > 0.45 || /[.!?…]$/.test(prev.text))) flush();
     cur.push(w);
   }
   flush();

@@ -51,6 +51,7 @@ import type {
   SelfTestResult,
   ResearchResultView,
   VideoView,
+  PcEarsState,
   VideoToolsSetup,
   PhotoIndexState,
   LiveChatSession,
@@ -180,6 +181,9 @@ export const invokeSchemas = {
   'files:photosPause': empty,
   'files:photosClear': empty,
   'video:setupState': empty,
+  'ears:state': empty,
+  'ears:remove': empty,
+  'studio:captionsStop': empty,
   'video:setupStart': empty,
   'video:setupCancel': empty,
   'video:setupRemove': empty,
@@ -365,6 +369,7 @@ export const invokeSchemas = {
   'clips:useHeard': z.object({ id: clipJobId }).strict(),
   'clips:stop': z.object({ id: clipJobId }).strict(),
   'clips:delete': z.object({ id: clipJobId }).strict(),
+  'clips:remakeAll': z.object({ id: clipJobId, clips: z.array(clipId).min(1).max(100) }).strict(),
   'clips:remake': z.object({ id: clipJobId, clip: clipId, from: z.number().min(0).max(86_400).optional(), to: z.number().min(0).max(86_400).optional(), title: z.string().trim().min(1).max(120).optional(), hook: z.string().trim().max(120).optional(), options: ClipOptions.partial().optional() }).strict(),
   'clips:drop': z.object({ id: clipJobId, clip: clipId }).strict(),
   'clips:export': z.object({ id: clipJobId, clips: z.array(clipId).min(1).max(200) }).strict(),
@@ -812,6 +817,9 @@ export interface InvokeOutputs {
   'files:photosPause': PhotoIndexState;
   'files:photosClear': PhotoIndexState;
   'video:setupState': VideoToolsSetup;
+  'ears:state': PcEarsState;
+  'ears:remove': PcEarsState;
+  'studio:captionsStop': { ok: true };
   'video:setupStart': VideoToolsSetup;
   'video:setupCancel': VideoToolsSetup;
   'video:setupRemove': VideoToolsSetup;
@@ -894,7 +902,8 @@ export interface InvokeOutputs {
   /** Media whose file is not where it was. */
   'studio:missing': { missing: string[] };
   'studio:locate': { found: number };
-  'studio:export': { started: true };
+  /** started: false when the user closed the question where to save it. */
+  'studio:export': { started: boolean };
   'studio:exportCancel': { cancelled: boolean };
   'studio:exportResumable': { resumable: { done: number; total: number; name: string; changed: boolean } | null };
   'studio:exportResume': { started: true };
@@ -964,13 +973,15 @@ export interface InvokeOutputs {
   'clips:addLink': ClipJob;
   'clips:stopLink': { ok: true };
   'clips:captions': ClipJob;
-  'clips:listening': { destination: string | null; leftSeconds: number | null; dailySeconds: number | null; plan: string | null; toHear: number };
+  /** Seconds still to be heard, whether Keo can, and about how long it takes here (null: a few minutes). */
+  'clips:listening': { toHear: number; can: boolean; takesSeconds: number | null };
   'clips:run': ClipJob;
   'clips:resume': ClipJob;
   'clips:useHeard': ClipJob;
   'clips:stop': { ok: true };
   'clips:delete': { ok: true };
   'clips:remake': ClipJob;
+  'clips:remakeAll': ClipJob;
   'clips:drop': ClipJob;
   'clips:export': ClipJob;
   'clips:stopExport': { ok: true };

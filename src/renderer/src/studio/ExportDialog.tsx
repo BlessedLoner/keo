@@ -125,10 +125,10 @@ export function ExportDialog({ project, onExport, onClose }: { project: Project;
           </div>
         </div>
         )}
-        {format === 'gif' && <p className="small muted">{Math.min(480, project.width)} px wide · {Math.min(15, project.fps)} fps · no sound · saved in Videos\Keo{seconds > 60 ? ' — a GIF can be at most 60 seconds' : ''}</p>}
-        {format === 'wav' && <p className="small muted">The whole mix as heard in the video · stereo, 48 kHz · about {Math.max(0.1, (seconds * 192_000) / 1_000_000).toFixed(1)} MB · saved in Videos\Keo</p>}
+        {format === 'gif' && <p className="small muted">{Math.min(480, project.width)} px wide · {Math.min(15, project.fps)} fps · no sound{seconds > 60 ? ' — a GIF can be at most 60 seconds' : ''}</p>}
+        {format === 'wav' && <p className="small muted">The whole mix as heard in the video · stereo, 48 kHz · about {Math.max(0.1, (seconds * 192_000) / 1_000_000).toFixed(1)} MB</p>}
         {video && <p className="small muted">
-          {size.width}×{size.height} · {size.fps} fps · {format === 'webm' ? 'WebM (VP9 + Opus)' : `${format === 'mov' ? 'MOV' : 'MP4'} (${family === 'h265' ? 'H.265' : 'H.264'} + AAC)`} · about {mb < 1 ? `${Math.max(0.1, mb).toFixed(1)}` : Math.round(mb)} MB · saved in Videos\Keo
+          {size.width}×{size.height} · {size.fps} fps · {format === 'webm' ? 'WebM (VP9 + Opus)' : `${format === 'mov' ? 'MOV' : 'MP4'} (${family === 'h265' ? 'H.265' : 'H.264'} + AAC)`} · about {mb < 1 ? `${Math.max(0.1, mb).toFixed(1)}` : Math.round(mb)} MB
         </p>}
         {video && encodable === null && <p className="small muted">Checking this PC can encode {family === 'vp9' ? 'VP9' : 'H.265'}…</p>}
         {video && encodable === false && <p className="small warn-text">This PC cannot encode {family === 'vp9' ? 'WebM (VP9)' : 'H.265'} at {size.width}×{size.height}. Pick H.264, or a smaller size.</p>}

@@ -2,6 +2,9 @@ import { Mp4Reader } from './studio/mp4';
 import { BUILD_SCHEMES, BuildHost, isBuildPageNavigation, isStudyNavigation } from './build/host';
 import { CANVAS_EDIT_JS, CANVAS_FONTS } from './pictures/canvasEdit';
 import { voicedSpans, wavOf } from './studio/captions';
+import { earsSmoke } from './studio/earsSmoke';
+import { filmSmoke } from './studio/filmSmoke';
+import { framesSmoke } from './studio/framesSmoke';
 import { addSoundSmoke, soundsSmoke } from './studio/soundSmoke';
 import { clipsSmoke } from './studio/clipSmoke';
 import { LOOKS, projectDuration, type EditOp } from '../shared/studio';
@@ -138,11 +141,11 @@ function registerAppProtocol(): void {
       const to = Number(url.searchParams.get('to') ?? NaN);
       if (soundOnly && Number.isFinite(from) && Number.isFinite(to)) {
         // Only a stretch of it (a two-hour video is heard and exported piece by piece).
-        const part = services?.studio.audioRange(media[1]!, media[2]!, from, to);
+        const part = await services?.studio.audioRange(media[1]!, media[2]!, from, to);
         if (!part) return new Response('Not found', { status: 404 });
-        return new Response(new Uint8Array(part.data), { status: 200, headers: { 'content-type': 'audio/aac', 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-sound-start', 'x-sound-start': String(part.start), 'cache-control': 'no-store' } });
+        return new Response(new Uint8Array(part.data), { status: 200, headers: { 'content-type': part.type, 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-sound-start', 'x-sound-start': String(part.start), 'cache-control': 'no-store' } });
       }
-      const file = soundOnly ? (services?.studio.audioFile(media[1]!, media[2]!) ?? null) : media ? (services?.studio.assetFile(media[1]!, media[2]!, preview) ?? null) : (services?.studio.probeTarget(probing![1]!) ?? null);
+      const file = soundOnly ? ((await services?.studio.audioFile(media[1]!, media[2]!)) ?? null) : media ? (services?.studio.assetFile(media[1]!, media[2]!, preview) ?? null) : (services?.studio.probeTarget(probing![1]!) ?? null);
       if (!file) return new Response('Not found', { status: 404 });
       return serveFile(file, request.headers.get('range'));
     }
@@ -807,6 +810,20 @@ app.whenReady().then(() => {
             kill: () => void p.kill(),
           };
         },
+        // Listening on this PC: the speech models run in a process of their own (their memory is given back when they rest).
+        ears: {
+          only: !!(SMOKE && process.env.KEO_SMOKE_SPEECH),
+          modelsDir: (SMOKE && process.env.KEO_SMOKE_SPEECH) || path.join(app.getPath('userData'), 'speech-models'),
+          spawn: () => {
+            const p = utilityProcess.fork(path.join(__dirname, 'earsWorker.js'), [], { serviceName: 'Keo listening', stdio: 'ignore' });
+            return {
+              postMessage: (m) => p.postMessage(m),
+              onMessage: (fn) => p.on('message', fn),
+              onExit: (fn) => p.on('exit', fn),
+              kill: () => void p.kill(),
+            };
+          },
+        },
         // Keo's own music is composed in a process that ends when the piece is done.
         composeMusic: (file, options, signal) =>
           new Promise<void>((resolve, reject) => {
@@ -946,9 +963,14 @@ app.whenReady().then(() => {
           const r = await dialog.showOpenDialog(mainWindow ?? undefined!, { title: 'Choose your trained wake word (.ppn for Windows)', properties: ['openFile'], filters: [{ name: 'Porcupine wake word', extensions: ['ppn'] }] });
           return r.canceled ? null : (r.filePaths[0] ?? null);
         },
-        pickFolder: async (title) => {
-          const r = await dialog.showOpenDialog(mainWindow ?? undefined!, { title, properties: ['openDirectory', 'createDirectory'] });
+        pickFolder: async (title, startIn) => {
+          const r = await dialog.showOpenDialog(mainWindow ?? undefined!, { title, ...(startIn ? { defaultPath: startIn, buttonLabel: 'Save here' } : {}), properties: ['openDirectory', 'createDirectory'] });
           return r.canceled ? null : (r.filePaths[0] ?? null);
+        },
+        pickVideoFile: async (startAt) => {
+          const ext = path.extname(startAt).slice(1);
+          const r = await dialog.showSaveDialog(mainWindow ?? undefined!, { title: 'Where should Keo save it?', defaultPath: startAt, filters: [{ name: ext === 'wav' ? 'Sound' : ext === 'gif' ? 'Animated picture' : 'Video', extensions: [ext] }] });
+          return r.canceled ? null : (r.filePath ?? null);
         },
         showInFolder: (p) => shell.showItemInFolder(p),
         pickAnyFiles: async (title) => {
@@ -1245,6 +1267,31 @@ function studioSampleMedia(dir: string): { pic: string; tone: string } {
   const tone = path.join(dir, 'tone.wav');
   fs.writeFileSync(tone, wav);
   return { pic, tone };
+}
+
+/** Listening on this PC with the real models: a clip and captions from a real talking video, nothing sent. */
+async function listeningSmoke(win: BrowserWindow): Promise<Record<string, unknown>> {
+  const s = services!;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keo-ears-smoke-'));
+  try {
+    win.webContents.setBackgroundThrottling(false);
+    const js = (code: string) => win.webContents.executeJavaScript(code, true) as Promise<unknown>;
+    const shot = async () => {
+      win.setSize(1360, 860);
+      win.showInactive();
+      await new Promise((r) => setTimeout(r, 1200));
+      return (await win.webContents.capturePage()).toPNG().toString('base64');
+    };
+    if (process.env.KEO_SMOKE_ONLY === 'film') return await filmSmoke({ studio: s.studio, clips: s.clips }, js, shot, dir, process.env.KEO_SMOKE_VIDEO!);
+    return await earsSmoke({ studio: s.studio, clips: s.clips, captions: (id) => s.studioCaptions(id) }, js, shot, dir, process.env.KEO_SMOKE_VIDEO!);
+  } finally {
+    // The app may still hold a file of it; the results matter more than the left-over folder.
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (e) {
+      console.error('left over:', errorMessage(e));
+    }
+  }
 }
 
 /** Clips from a real 17-minute video (made on the spot): right place, right sound, right shape. */
@@ -2469,6 +2516,21 @@ function runSmoke(win: BrowserWindow): void {
       // KEO_SMOKE_ONLY=sounds: only Keo's sound effects (about a minute).
       if (process.env.KEO_SMOKE_ONLY === 'sounds') {
         result.sounds = await soundEffectsSmoke(win).catch((e: unknown) => ({ error: errorMessage(e) }));
+        if (out) fs.writeFileSync(out, JSON.stringify(result, null, 2));
+        app.quit();
+        return;
+      }
+      // KEO_SMOKE_ONLY=frames: parts of a real video made into clips and looked at (see framesSmoke).
+      if (process.env.KEO_SMOKE_ONLY === 'frames') {
+        result.frames = await framesSmoke({ studio: services!.studio, clips: services!.clips }, process.env.KEO_SMOKE_VIDEO!).catch((e: unknown) => ({ error: errorMessage(e) }));
+        if (out) fs.writeFileSync(out, JSON.stringify(result, null, 2));
+        app.quit();
+        return;
+      }
+      // KEO_SMOKE_ONLY=ears: only listening on this PC (KEO_SMOKE_SPEECH: the models, KEO_SMOKE_VIDEO: a talking video).
+      // KEO_SMOKE_ONLY=film: scenes of a small film made from that video.
+      if (process.env.KEO_SMOKE_ONLY === 'ears' || process.env.KEO_SMOKE_ONLY === 'film') {
+        result.ears = await listeningSmoke(win).catch((e: unknown) => ({ error: errorMessage(e) }));
         if (out) fs.writeFileSync(out, JSON.stringify(result, null, 2));
         app.quit();
         return;

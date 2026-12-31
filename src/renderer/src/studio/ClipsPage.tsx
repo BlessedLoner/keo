@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CAPTION_LOOKS } from '@shared/studioCaptionLooks';
 import { CLIP_LENGTHS, CLIP_SHAPES, clipLink, ClipOptions, clock, readClock, type ClipJob, type ClipLength, type ClipShape, type MadeClip } from '@shared/studioClips';
 import { projectDuration, type Project } from '@shared/studio';
+import { FEELING_IDS, FEELINGS } from '@shared/studioFeelings';
 import { Icon } from '../components/Icon';
 import { useUi } from '../components/ui';
 import { errText, invoke, subscribe } from '../lib/api';
@@ -11,7 +12,12 @@ import { Preview } from './Preview';
 import '../styles/clips.css';
 
 type Job = ClipJob & { edited?: string[] };
-type Listening = { destination: string | null; leftSeconds: number | null; dailySeconds: number | null; plan: string | null; toHear: number };
+type Listening = { toHear: number; can: boolean; takesSeconds: number | null };
+/** "about 25 min" for a length of time. */
+const about = (seconds: number) => {
+  const m = Math.max(1, Math.round(seconds / 60));
+  return m < 90 ? `about ${m} min` : `about ${Math.round(m / 6) / 10} hours`;
+};
 
 const WORKING = ['listening', 'choosing', 'making'];
 const spell = (s: number) => {
@@ -255,6 +261,9 @@ function JobView({ job, onOpen, onChanged, onReload, onDeleted }: { job: Job; on
   const [setup, setSetup] = useState(!job.clips.length);
   const [playing, setPlaying] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  // How far the clip being exported is.
+  const [saving, setSaving] = useState<{ project: string; percent: number } | null>(null);
+  useEffect(() => subscribe('studio:progress', (m) => setSaving(m.stage === 'sound' || m.stage === 'video' || m.stage === 'saving' ? { project: m.projectId, percent: m.stage === 'sound' ? 0 : Math.round((100 * (m.done ?? 0)) / Math.max(1, m.total ?? 1)) } : null)), []);
   const act = async (f: () => Promise<ClipJob>) => {
     setStarting(true);
     try {
@@ -274,6 +283,7 @@ function JobView({ job, onOpen, onChanged, onReload, onDeleted }: { job: Job; on
     before.current = working;
   }, [working, onReload]);
   const ready = job.clips.filter((c) => c.state === 'ready');
+  const oldWords = ready.filter((c) => OLD_WORDS.test(c.note ?? ''));
   const exporting = job.clips.some((c) => c.exporting);
   const shown = [...job.clips].sort((a, b) => (a.state === 'ready' || b.state !== 'ready' ? 0 : 1) || b.score - a.score || a.from - b.from);
   const open = job.clips.find((c) => c.id === playing) ?? null;
@@ -285,7 +295,7 @@ function JobView({ job, onOpen, onChanged, onReload, onDeleted }: { job: Job; on
           <div>
             <strong>{job.message || 'Working…'}</strong>
             <Bar value={job.progress} />
-            <span className="small muted">{job.state === 'listening' ? 'This happens once for this video. You can use the rest of Keo meanwhile.' : job.state === 'making' ? 'Finished clips show up below as they are made.' : 'Reading everything that was said.'}</span>
+            <span className="small muted">{job.state === 'listening' ? 'This happens once for this video. You can use the rest of Keo meanwhile, or stop and carry on later.' : job.state === 'making' ? 'Finished clips show up below as they are made.' : 'Reading everything that was said.'}</span>
           </div>
           <button className="btn sm" onClick={() => void invoke('clips:stop', { id: job.id })}>
             <Icon name="stop" size={12} /> Stop
@@ -331,6 +341,22 @@ function JobView({ job, onOpen, onChanged, onReload, onDeleted }: { job: Job; on
                 <Icon name="plus" size={12} /> More clips
               </button>
             )}
+            {!setup && !working && !exporting && oldWords.length > 0 && (
+              <button
+                className="btn sm"
+                disabled={starting}
+                title="Makes these clips again: the video’s own captions are taken out, and Keo’s stand in their place"
+                onClick={() =>
+                  void (async () => {
+                    const mine = oldWords.filter((c) => job.edited?.includes(c.id)).length;
+                    if (mine && !(await ui.confirm({ title: 'Fix the captions?', body: `You changed ${mine === 1 ? 'one of these clips' : `${mine} of these clips`} in the editor. Making ${mine === 1 ? 'it' : 'them'} again replaces those changes.`, confirmLabel: 'Fix the captions', danger: true }))) return;
+                    await act(() => invoke('clips:remakeAll', { id: job.id, clips: oldWords.map((c) => c.id) }));
+                  })()
+                }
+              >
+                <Icon name="retry" size={12} /> Fix the captions{oldWords.length > 1 ? ` (${oldWords.length})` : ''}
+              </button>
+            )}
             {exporting ? (
               <button className="btn sm" onClick={() => void invoke('clips:stopExport', {})}>
                 <span className="spinner tiny" /> Stop exporting ({job.clips.filter((c) => c.exporting).length} left)
@@ -345,7 +371,7 @@ function JobView({ job, onOpen, onChanged, onReload, onDeleted }: { job: Job; on
           </div>
           <div className={`clips-grid ${job.options.shape}`}>
             {shown.map((c) => (
-              <ClipCard key={c.id} job={job} clip={c} busy={working || starting} onPlay={() => setPlaying(c.id)} onEdit={() => c.projectId && onOpen(c.projectId)} onExport={() => void act(() => invoke('clips:export', { id: job.id, clips: [c.id] }))} onRetry={() => void act(() => invoke('clips:remake', { id: job.id, clip: c.id }))} onDrop={() => void act(() => invoke('clips:drop', { id: job.id, clip: c.id }))} />
+              <ClipCard key={c.id} job={job} clip={c} busy={working || starting} percent={c.projectId && saving?.project === c.projectId ? saving.percent : undefined} onPlay={() => setPlaying(c.id)} onEdit={() => c.projectId && onOpen(c.projectId)} onExport={() => void act(() => invoke('clips:export', { id: job.id, clips: [c.id] }))} onRetry={() => void act(() => invoke('clips:remake', { id: job.id, clip: c.id }))} onDrop={() => void act(() => invoke('clips:drop', { id: job.id, clip: c.id }))} />
             ))}
           </div>
         </>
@@ -375,7 +401,10 @@ function JobView({ job, onOpen, onChanged, onReload, onDeleted }: { job: Job; on
   );
 }
 
-function ClipCard({ job, clip: c, busy, onPlay, onEdit, onExport, onRetry, onDrop }: { job: Job; clip: MadeClip; busy: boolean; onPlay: () => void; onEdit: () => void; onExport: () => void; onRetry: () => void; onDrop: () => void }) {
+/** A clip made before Keo could take a video’s own captions out of the picture. */
+const OLD_WORDS = /already has captions/;
+
+function ClipCard({ job, clip: c, busy, percent, onPlay, onEdit, onExport, onRetry, onDrop }: { job: Job; clip: MadeClip; busy: boolean; percent?: number; onPlay: () => void; onEdit: () => void; onExport: () => void; onRetry: () => void; onDrop: () => void }) {
   const ui = useUi();
   const ready = c.state === 'ready';
   return (
@@ -397,11 +426,17 @@ function ClipCard({ job, clip: c, busy, onPlay, onEdit, onExport, onRetry, onDro
       </button>
       <strong className="clip-title">{c.title}</strong>
       <span className="small muted">
-        {clock(c.from)}–{clock(c.to)}
+        {c.parts ? `${c.parts.length} scenes` : `${clock(c.from)}–${clock(c.to)}`}
+        {c.scene && !c.parts && c.feeling ? ` · ${FEELINGS[c.feeling].label}` : ''}
         {job.edited?.includes(c.id) ? ' · edited' : ''}
       </span>
       {c.why && <p className="small">{c.why}</p>}
       {c.note && <p className="small clip-note">{c.note}</p>}
+      {ready && /could not follow|shows the whole picture/.test(c.note ?? '') && (
+        <button className="btn sm" disabled={busy} title="Makes this clip again, with the camera on the people" onClick={onRetry}>
+          <Icon name="retry" size={12} /> Try to follow them again
+        </button>
+      )}
       {c.error && <p className="small clip-error">{c.error}</p>}
       <div className="clip-actions">
         {c.state === 'failed' ? (
@@ -415,7 +450,7 @@ function ClipCard({ job, clip: c, busy, onPlay, onEdit, onExport, onRetry, onDro
         )}
         {c.exporting ? (
           <span className="small muted">
-            <span className="spinner tiny" /> Exporting
+            <span className="spinner tiny" /> {percent === undefined ? 'Waiting' : `Exporting ${percent}%`}
           </span>
         ) : c.state === 'failed' ? null : c.file ? (
           <button className="btn sm" onClick={() => void invoke('clips:reveal', { id: job.id, clip: c.id }).catch((e) => ui.error(errText(e)))}>
@@ -458,6 +493,15 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
     return { ...rest, captionsAnyway: false };
   });
   const set = (x: Partial<ClipOptions>) => setO((v) => ({ ...v, ...x }));
+  // Film scenes have their own style to start from; what the user had comes back with the other kinds.
+  const talkStyle = useRef<Partial<ClipOptions>>({ shape: 'vertical', captions: 'box-pop', hook: false });
+  const setMode = (mode: ClipOptions['mode']) => {
+    if (mode === o.mode) return;
+    if (mode === 'scenes') {
+      talkStyle.current = { shape: o.shape, captions: o.captions, hook: o.hook };
+      set({ mode, shape: 'square', captions: 'movie-glow', hook: true });
+    } else set({ mode, ...(o.mode === 'scenes' ? talkStyle.current : {}) });
+  };
   const [parts, setParts] = useState<Part[]>(() => (job.options.mode === 'ranges' && job.options.ranges?.length && !job.clips.length ? job.options.ranges.map((r) => ({ from: clock(r.from), to: clock(r.to) })) : [{ from: '', to: '' }]));
   const [only, setOnly] = useState<Part | null>(null);
   const [active, setActive] = useState(0);
@@ -503,16 +547,7 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
     else setOnly((p) => ({ from: '', to: '', ...p, [side]: t }));
   };
   const problem = o.mode === 'describe' && !o.describe?.trim() ? 'Say what Keo should look for.' : o.mode === 'ranges' && (!whole.length || parts.some(bad)) ? (parts.map(bad).find(Boolean) ?? 'Add at least one part.') : o.mode !== 'ranges' && only && bad(only) ? bad(only) : !options ? 'Something is missing.' : null;
-  const noEars = !!listening && listening.toHear > 0 && !listening.destination && o.mode !== 'ranges' && o.mode !== 'action';
-  // Days until all of it is heard, at the plan's daily listening.
-  const days = listening?.dailySeconds && listening.leftSeconds !== null ? 1 + Math.ceil(Math.max(0, listening.toHear - listening.leftSeconds) / listening.dailySeconds) : null;
-  const short = !!listening && listening.toHear > 0 && listening.leftSeconds !== null && listening.leftSeconds < listening.toHear;
-  // A quick look: only the liveliest parts, as many as fit today (or 15 minutes of a long video).
-  const [all, setAll] = useState<boolean | null>(null);
-  const quickSeconds = listening?.destination && !job.ownCaptions && (o.mode === 'best' || o.mode === 'describe') ? (short ? Math.floor(listening.leftSeconds! * 0.96) : listening.toHear > 1500 ? 900 : 0) : 0;
-  const canQuick = quickSeconds >= 60;
-  // Looking for one thing needs all of it heard; finding good moments does not.
-  const quick = canQuick && !(all ?? (!short || o.mode === 'describe'));
+  const cannot = !!listening && listening.toHear > 0 && !listening.can && o.mode !== 'ranges' && o.mode !== 'action';
   return (
     <section className="clips-setup">
       <div className="clips-left">
@@ -541,12 +576,13 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
           {(
             [
               ['best', 'sparkle', 'Best moments', 'Keo finds them'],
-              ['action', 'flag', 'Action scenes', 'Films, anime, games, sport'],
+              ['scenes', 'film', 'Movie scenes', 'Action, funny, emotional, big lines'],
+              ['action', 'flag', 'Action only', 'Films, anime, games, sport'],
               ['describe', 'search', 'Describe it', 'Say what you want'],
               ['ranges', 'clock', 'I know the times', 'Give start and end'],
             ] as const
           ).map(([id, icon, name, sub]) => (
-            <button key={id} role="radio" aria-checked={o.mode === id} className={o.mode === id ? 'on' : ''} onClick={() => set({ mode: id })}>
+            <button key={id} role="radio" aria-checked={o.mode === id} className={o.mode === id ? 'on' : ''} onClick={() => setMode(id)}>
               <Icon name={icon} size={17} />
               <span>
                 <strong>{name}</strong>
@@ -555,6 +591,33 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
             </button>
           ))}
         </div>
+        {o.mode === 'scenes' && (
+          <>
+            <Field label="Kinds of scene (none chosen: Keo takes the strongest of any kind)">
+              <div className="clips-feelings" role="group" aria-label="Kinds of scene">
+                {FEELING_IDS.map((f) => {
+                  const on = o.feelings.includes(f);
+                  return (
+                    <button key={f} aria-pressed={on} className={on ? 'on' : ''} title={FEELINGS[f].for} onClick={() => set({ feelings: on ? o.feelings.filter((x) => x !== f) : [...o.feelings, f] })}>
+                      {FEELINGS[f].label}
+                    </button>
+                  );
+                })}
+              </div>
+            </Field>
+            <Field label="Make">
+              <div className="clips-shapes" role="radiogroup" aria-label="Make">
+                <button role="radio" aria-checked={!o.joined} className={o.joined ? '' : 'on'} onClick={() => set({ joined: false })}>
+                  <strong>Each scene on its own</strong>
+                </button>
+                <button role="radio" aria-checked={o.joined} className={o.joined ? 'on' : ''} onClick={() => set({ joined: true })}>
+                  <strong>One video of the best</strong> <span className="small muted">under 3 min</span>
+                </button>
+              </div>
+            </Field>
+            <input className="input" maxLength={600} aria-label="Anything special to look for" placeholder="Anything special? For example: only scenes with Agent 47 (optional)" value={o.describe ?? ''} onChange={(e) => set({ describe: e.target.value || undefined })} />
+          </>
+        )}
         {o.mode === 'describe' && <textarea className="input" rows={2} maxLength={600} autoFocus placeholder="For example: when she explains how she lost everything, or every joke about his brother" value={o.describe ?? ''} onChange={(e) => set({ describe: e.target.value })} />}
         {o.mode === 'ranges' && (
           <div className="clips-parts">
@@ -637,12 +700,16 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
               None
             </button>
           </div>
-          {job.burned && o.captions !== 'none' && (
+          {job.burned && o.captions !== 'none' && job.clips.some((c) => /captions of its own/.test(c.note ?? '')) && (
             <label className="small clips-check">
               <input type="checkbox" checked={o.captionsAnyway} onChange={(e) => set({ captionsAnyway: e.target.checked })} /> This video already has captions in its picture. Add Keo’s too.
             </label>
           )}
         </Field>
+        <details className="clips-more">
+          <summary>
+            <Icon name="settings" size={14} /> Fine-tune <span className="small muted">Keo has set these for you</span>
+          </summary>
         <div className="clips-switches">
           {o.captions !== 'none' && (
             <label className="clips-speed small">
@@ -659,75 +726,34 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
               ['framing', 'Follow the person', 'Fills the frame and stays on whoever is talking'],
               ['opening', 'Strong opening', 'Starts with its most gripping seconds, then plays from the beginning'],
               ['tighten', 'Cut pauses and “um”s', 'Keeps it moving'],
-              ['zooms', 'Zooms', 'On new sentences, or on the hits in action scenes'],
+              ['zooms', o.mode === 'scenes' ? 'Zooms and effects' : 'Zooms', o.mode === 'scenes' ? 'Slow pushes on big lines, slow motion and black and white on the hardest hits' : 'On new sentences, or on the hits in action scenes'],
               ['sounds', 'Sound effects', 'Keo’s sounds on the cuts, captions, zooms and hits'],
               ['music', 'Music', 'Music Keo makes for the clip (or a song of yours that suits), quieter while someone speaks. Left out where the video has music of its own'],
               ['hook', 'Headline', 'A few words at the top for the first seconds, for people who watch without sound'],
             ] as const
-          ).map(([k, name, sub]) => (
+          ).filter(([k]) => o.mode !== 'scenes' || (k !== 'opening' && k !== 'tighten')).map(([k, name, sub]) => (
             <label key={k} className="toggle" title={sub}>
               <input type="checkbox" checked={k === 'framing' ? o.framing === 'follow' : o[k]} onChange={(e) => set(k === 'framing' ? { framing: e.target.checked ? 'follow' : 'whole' } : { [k]: e.target.checked })} />
               <span>{name}</span>
             </label>
           ))}
-          <label className="clips-speed small">
-            Speed
-            <select className="select" value={o.speed} onChange={(e) => set({ speed: Number(e.target.value) })}>
-              {[1, 1.1, 1.2, 1.35, 1.5].map((s) => (
-                <option key={s} value={s}>
-                  {s}×
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {canQuick && (
-          <Field label="How much to listen to">
-            <div className="clips-shapes" role="radiogroup" aria-label="How much to listen to">
-              <button role="radio" aria-checked={quick} className={quick ? 'on' : ''} onClick={() => setAll(false)}>
-                <strong>Liveliest parts</strong> <span className="small muted">{spell(quickSeconds)}, today</span>
-              </button>
-              <button role="radio" aria-checked={!quick} className={quick ? '' : 'on'} onClick={() => setAll(true)}>
-                <strong>All of it</strong> <span className="small muted">{short && days ? `${spell(listening!.toHear)}, about ${days} days` : spell(listening!.toHear)}</span>
-              </button>
-            </div>
-          </Field>
-        )}
-        <div className="clips-cost small">
-          {!listening ? (
-            <span className="muted">Checking what is needed…</span>
-          ) : o.mode === 'action' ? (
-            <span>
-              Keo finds the action on this PC, by sound and movement: nothing is sent for that.{listening.toHear > 0 && listening.destination ? ` Then only the chosen scenes (about ${spell(listening.toHear)}) go to ${listening.destination} for their captions.` : ''}
-              {short && <strong className="clips-short"> {spell(listening.leftSeconds!)} of listening is left today, so some scenes may get no captions.</strong>}
-            </span>
-          ) : listening.toHear < 1 ? (
-            <span>
-              <Icon name="check" size={13} /> Nothing more to listen to. The words go to your AI model to choose the moments.
-            </span>
-          ) : noEars ? (
-            <span className="clip-error">To find moments Keo has to hear the video: sign in to your Keo account, or add an OpenAI API key in Settings → Providers. A caption file works too.</span>
-          ) : quick ? (
-            <span>
-              Keo finds the liveliest parts on this PC, sends only those ({spell(quickSeconds)}) to {listening.destination} to hear the words, and the words to your AI model. Done today. Run it again another day and it listens to the next best parts.
-            </span>
-          ) : listening.destination ? (
-            <span>
-              Keo sends {spell(listening.toHear)} of its sound to {listening.destination} to hear the words (once, about {Math.max(1, Math.round((listening.toHear / 60) * 2.6))} MB of internet), and the words to your AI model.
-              {short && (
-                <strong className="clips-short">
-                  {' '}
-                  Your {listening.plan} plan has {spell(listening.leftSeconds!)} of listening left today. Hearing all of it takes about {days} days: Keo stops when today’s is used, keeps what it heard, and can make clips from that. {job.ownCaptions ? '' : 'With a caption file, or by naming the times you want, it is done today.'}
-                </strong>
-              )}
-            </span>
-          ) : (
-            <span>Without a speech service these parts are cut without captions.</span>
+          {o.mode !== 'scenes' && (
+            <label className="clips-speed small">
+              Speed
+              <select className="select" value={o.speed} onChange={(e) => set({ speed: Number(e.target.value) })}>
+                {[1, 1.1, 1.2, 1.35, 1.5].map((s) => (
+                  <option key={s} value={s}>
+                    {s}×
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
-          {!job.ownCaptions && listening && listening.toHear > 0 && (
-            <>
-              <button className={short ? 'btn sm' : 'btn sm ghost'} onClick={() => fileInput.current?.click()} title="An .srt or .vtt file, for example from YouTube Studio → Subtitles">
-                I have its caption file (.srt)
+        </div>
+          {!job.ownCaptions && o.mode !== 'action' && (
+            <div className="clips-own small">
+              <button className="btn sm ghost" onClick={() => fileInput.current?.click()}>
+                <Icon name="captions" size={13} /> Use a subtitle file I have
               </button>
               <input
                 ref={fileInput}
@@ -743,24 +769,32 @@ function Setup({ job, busy, onRun, onClose, onChanged }: { job: Job; busy: boole
                     .then((text) => invoke('clips:captions', { id: job.id, text }))
                     .then((j) => {
                       onChanged(j);
-                      ui.toast('Keo has the words from your caption file: nothing has to be listened to.', 'success');
+                      ui.toast('Keo has the words from your subtitle file.', 'success');
                     })
                     .catch((err) => ui.error(errText(err)));
                 }}
               />
-            </>
+              <span className="muted">Optional. Keo writes the captions itself.</span>
+            </div>
           )}
-        </div>
+          <p className="small muted clips-reads">To pick the moments, Keo’s AI reads what is said and may look at a few small pictures from the video.</p>
+        </details>
         <div className="clips-go">
           {onClose && (
             <button className="btn" onClick={onClose}>
               Cancel
             </button>
           )}
-          <button className="btn primary" disabled={busy || !!problem || noEars} onClick={() => options && void onRun(quick ? { ...options, quick: quickSeconds } : options)}>
-            {busy ? <span className="spinner tiny" /> : <Icon name="scissors" size={14} />} {o.mode === 'ranges' ? `Make ${whole.length || ''} clip${whole.length === 1 ? '' : 's'}` : 'Find and make clips'}
+          <button className="btn primary" disabled={busy || !!problem || cannot} onClick={() => options && void onRun(options)}>
+            {busy ? <span className="spinner tiny" /> : <Icon name="scissors" size={14} />} {o.mode === 'ranges' ? `Make ${whole.length || ''} clip${whole.length === 1 ? '' : 's'}` : o.mode === 'scenes' ? 'Find and edit scenes' : 'Find and make clips'}
           </button>
-          {problem && <span className="small muted">{problem}</span>}
+          {problem ? (
+            <span className="small muted">{problem}</span>
+          ) : cannot ? (
+            <span className="small">Sign in to your free Keo account, and Keo can listen to this video.</span>
+          ) : (
+            listening && listening.toHear > 0 && <span className="small muted">{listening.takesSeconds && listening.takesSeconds > 240 ? `Takes ${about(listening.takesSeconds)}` : 'Takes a few minutes'}. You can keep using Keo meanwhile.</span>
+          )}
         </div>
       </div>
     </section>
@@ -874,8 +908,8 @@ function ClipPlayer({ job, clip, working, onClose, onEdit, onRemake }: { job: Jo
           <Field label="Headline">
             <input className="input" value={hook} maxLength={120} placeholder="None" onChange={(e) => setHook(e.target.value)} />
           </Field>
-          {nudge('Starts', from, (v) => setFrom(Math.max(0, Math.min(v, to - 1))))}
-          {nudge('Ends', to, (v) => setTo(Math.min(job.seconds, Math.max(v, from + 1))))}
+          {!clip.parts && nudge('Starts', from, (v) => setFrom(Math.max(0, Math.min(v, to - 1))))}
+          {!clip.parts && nudge('Ends', to, (v) => setTo(Math.min(job.seconds, Math.max(v, from + 1))))}
           <button className="btn" disabled={!changed || working} onClick={() => void remake()}>
             <Icon name="retry" size={13} /> Make it again with these
           </button>

@@ -1827,6 +1827,33 @@ function WorkflowsAndExport() {
   );
 }
 
+/** What Keo fetched to hear long videos on this PC, and the way to free that space. */
+function OfflineListening() {
+  const ui = useUi();
+  const [bytes, setBytes] = useState(0);
+  useEffect(() => void invoke('ears:state', {}).then((s) => setBytes(s.receivedBytes), () => undefined), []);
+  if (!bytes) return null;
+  return (
+    <p className="small">
+      Listening to long videos uses {Math.round(bytes / 1e6)} MB on this PC.{' '}
+      <button
+        className="btn sm"
+        onClick={() =>
+          void invoke('ears:remove', {}).then(
+            (s) => {
+              setBytes(s.receivedBytes);
+              ui.toast('Removed. Keo gets it again by itself when a long video needs it.', 'success');
+            },
+            (e) => ui.error(errText(e)),
+          )
+        }
+      >
+        Free this space
+      </button>
+    </p>
+  );
+}
+
 function Data({ s, patch }: { s: Settings; patch: Patch }) {
   const ui = useUi();
   const [info, setInfo] = useState<{ path: string } | null>(null);
@@ -1862,6 +1889,7 @@ function Data({ s, patch }: { s: Settings; patch: Patch }) {
       <section className="card">
         <h2>Your data</h2>
         <p className="muted small">Keo stores everything in its own profile folder. Nothing is shared with other applications.</p>
+        <OfflineListening />
         <div className="row wrap">
           <button className="btn" onClick={() => void invoke('app:openDataFolder').catch((e) => ui.error(errText(e)))}>
             <Icon name="folder" size={14} /> Open data folder

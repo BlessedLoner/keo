@@ -11,10 +11,10 @@ import { errText, invoke } from '../lib/api';
 const VOICES = [
   { id: 'female', label: 'Keo — female' },
   { id: 'male', label: 'Keo — male' },
-  { id: 'nova', label: 'OpenAI — Nova' },
-  { id: 'onyx', label: 'OpenAI — Onyx' },
-  { id: 'shimmer', label: 'OpenAI — Shimmer' },
-  { id: 'echo', label: 'OpenAI — Echo' },
+  { id: 'nova', label: 'Nova' },
+  { id: 'onyx', label: 'Onyx' },
+  { id: 'shimmer', label: 'Shimmer' },
+  { id: 'echo', label: 'Echo' },
 ];
 
 export function ReadAloud({ projectId, clipId }: { projectId: string; clipId: string }) {

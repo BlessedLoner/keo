@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MediaClip } from '../src/shared/studio';
-import { refineCut, sceneCandidates, sceneSplitTimes, signatureDistance } from '../src/shared/studioScenes';
+import { placedColours, refineCut, sceneCandidates, sceneSplitTimes, signatureDistance } from '../src/shared/studioScenes';
 import { Mp4Writer } from '../src/main/studio/mp4';
 import { makeHarness, tempDir, type Harness } from './helpers';
 
@@ -28,6 +28,17 @@ describe('Shot detection maths', () => {
     expect(c).toHaveLength(1);
     expect(c[0]).toMatchObject({ from: 2.5, to: 2.75 });
     expect(sceneCandidates(times, times.map((_, i) => wobble(RED, (i % 3) * 0.05)))).toEqual([]);
+  });
+
+  it('tells two shots of the same white studio apart by where things are', () => {
+    // A white picture with a dark person of the same size, standing at column `at`.
+    const studio = (at: number) => Uint8Array.from({ length: 32 * 18 * 4 }, (_, i) => (Math.floor(i / 4) % 32 >= at && Math.floor(i / 4) % 32 < at + 10 ? 30 : 230));
+    const times = Array.from({ length: 16 }, (_, i) => i * 0.25);
+    const sigs = times.map((t) => placedColours(studio(t < 2 ? 3 : 19)));
+    expect(sigs[0]!.reduce((n, x) => n + x, 0)).toBeCloseTo(1, 2);
+    expect(sceneCandidates(times, sigs)).toMatchObject([{ from: 1.75, to: 2 }]);
+    // Someone shifting in their seat is not a new shot.
+    expect(sceneCandidates(times, times.map((_, i) => placedColours(studio(10 + (i % 2)))))).toEqual([]);
   });
 
   it('picks the first frame of the new shot', () => {

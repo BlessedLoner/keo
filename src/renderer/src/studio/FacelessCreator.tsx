@@ -30,12 +30,12 @@ So next time you see the sea, say thank you.`;
 const VOICES = [
   { id: 'female', label: 'Keo voice — female' },
   { id: 'male', label: 'Keo voice — male' },
-  { id: 'nova', label: 'OpenAI — Nova' },
-  { id: 'shimmer', label: 'OpenAI — Shimmer' },
-  { id: 'onyx', label: 'OpenAI — Onyx' },
-  { id: 'echo', label: 'OpenAI — Echo' },
-  { id: 'fable', label: 'OpenAI — Fable' },
-  { id: 'alloy', label: 'OpenAI — Alloy' },
+  { id: 'nova', label: 'Nova' },
+  { id: 'shimmer', label: 'Shimmer' },
+  { id: 'onyx', label: 'Onyx' },
+  { id: 'echo', label: 'Echo' },
+  { id: 'fable', label: 'Fable' },
+  { id: 'alloy', label: 'Alloy' },
 ];
 
 export function FacelessCreator({ onDone, onCancel, onAiVideo, startTab = 'script' }: { onDone: (projectId: string) => void; onCancel: () => void; onAiVideo?: (text: string) => void; startTab?: 'script' | 'characters' }) {
@@ -85,16 +85,15 @@ export function FacelessCreator({ onDone, onCancel, onAiVideo, startTab = 'scrip
   const create = async () => {
     if (!board || !plan) return;
     if (plan.reason) return ui.error(plan.reason);
-    const sends = [
-      plan.voice ? `the narration to ${plan.voice} for the voice` : null,
-      plan.aiPictures ? `${plan.aiPictures} picture description${plan.aiPictures === 1 ? '' : 's'} to ${plan.pictures}` : null,
-      plan.characterPictures ? `${plan.characterPictures} picture${plan.characterPictures === 1 ? '' : 's'} of your characters with their descriptions to the AI picture service (about ${studioPrice(plan.characterCostUsd, ai.status?.via ?? null)})` : null,
-    ]
-      .filter(Boolean)
-      .join(', ');
+    const some = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+    const makes = [
+      plan.voice ? some(plan.narrations, 'voice clip') : null,
+      plan.aiPictures ? some(plan.aiPictures, 'AI picture') : null,
+      plan.characterPictures ? `${some(plan.characterPictures, 'picture')} of your characters (about ${studioPrice(plan.characterCostUsd, ai.status?.via ?? null)})` : null,
+    ].filter(Boolean);
     const ok = await ui.confirm({
       title: 'Make this video?',
-      body: `Keo sends ${sends}. ${plan.narrations} voice clip${plan.narrations === 1 ? '' : 's'}${plan.aiPictures ? ` and ${plan.aiPictures} picture${plan.aiPictures === 1 ? '' : 's'}` : ''} count toward your plan (or your own OpenAI account). It takes a minute or two.`,
+      body: `${makes.length ? `Keo’s AI makes ${makes.join(', ')}. They count toward your plan. ` : ''}It takes a minute or two.`,
       confirmLabel: 'Make the video',
     });
     if (!ok) return;

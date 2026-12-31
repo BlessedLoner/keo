@@ -46,6 +46,53 @@ const check = (name, ok, detail) => {
 };
 
 const a = launch(1);
+// KEO_SMOKE_ONLY=frames: parts of a real video made into clips (KEO_SMOKE_VIDEO, KEO_SMOKE_PARTS, KEO_SMOKE_EXPORT).
+if (process.env.KEO_SMOKE_ONLY === 'frames') {
+  const { looks = [], ...f } = a.frames ?? {};
+  if (process.env.KEO_SMOKE_LOOK) looks.forEach((p, i) => fs.writeFileSync(path.join(process.env.KEO_SMOKE_LOOK, `frames-${String(i + 1).padStart(2, '0')}.png`), Buffer.from(p, 'base64')));
+  const said = JSON.stringify(f, null, 1);
+  check('frames: every part became a clip, and nothing went wrong in it', f.made?.length > 0 && f.made.every((m) => !m.error && !/could not/.test(m.note ?? '')), said);
+  if (process.env.KEO_SMOKE_EXPORT) check('frames: every clip was exported', f.exported?.clips.every((c) => c.file && !c.error), said);
+  for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.name}`);
+  console.log(said);
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  process.exit(checks.every((c) => c.ok) ? 0 : 1);
+}
+// KEO_SMOKE_ONLY=film: scenes of a small film (same models and video as ears).
+if (process.env.KEO_SMOKE_ONLY === 'film') {
+  const { looks = [], ...f } = a.ears ?? {};
+  if (process.env.KEO_SMOKE_LOOK) looks.forEach((p, i) => fs.writeFileSync(path.join(process.env.KEO_SMOKE_LOOK, `film-${i + 1}.png`), Buffer.from(p, 'base64')));
+  const said = JSON.stringify(f, null, 1);
+  check('film scenes: the page offers the kinds, and starts from the film style', /Funny\*/.test(f.page?.kinds ?? '') && f.page?.captions === 'Movie glow' && f.page?.headline === true && /Square/.test(f.page?.shape ?? '') && f.page?.wide <= 0, said);
+  check('film scenes: a scene comes out with glowing captions in several colours', f.captions?.length > 4 && new Set(f.captions.map((c) => c.split(' ')[1])).size > 2, said);
+  check('film scenes: slow motion and black and white land on the shot', !!f.slow && Math.abs(f.slow.in + 0.1 - f.bang) < 0.15 && f.mono > f.slow.start - 0.05 && f.mono < f.slow.start + 0.5, said);
+  check('film scenes: it goes quiet before the shot, and the shot is loud, in the exported file', f.sound?.length === 24 && Math.max(...f.sound.slice(12, 17)) - Math.min(...f.sound.slice(8, 12)) > 12, said);
+  check('film scenes: the exported file is as long as the edit', f.exported > 5 && Math.abs(f.exported - f.expected) < 0.2, said);
+  for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.name}`);
+  console.log(said);
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  process.exit(checks.every((c) => c.ok) ? 0 : 1);
+}
+// KEO_SMOKE_ONLY=ears: listening on this PC (KEO_SMOKE_SPEECH: the models' folder, KEO_SMOKE_VIDEO: a talking video).
+if (process.env.KEO_SMOKE_ONLY === 'ears') {
+  const { looks = [], ...e } = a.ears ?? {};
+  if (process.env.KEO_SMOKE_LOOK) looks.forEach((p, i) => fs.writeFileSync(path.join(process.env.KEO_SMOKE_LOOK, `ears-${i + 1}.png`), Buffer.from(p, 'base64')));
+  const said = e.error ?? JSON.stringify(e, null, 1);
+  check('listening here: the page asks nothing technical, says how long it takes, and fits', /^Takes /.test(e.page?.takes ?? '') && e.page?.technical === null && e.page?.wide <= 0, said);
+  const sound = (f) => f?.seconds > 5 && f.tone > 2000 && f.quiet < 200;
+  check('listening here: the sound of WebM and MKV files is read in parts', sound(e.otherFiles.webm) && sound(e.otherFiles.mkv), said);
+  check('listening here: the video plays in the page, also from far into it', e.plays?.length > 10 && e.plays?.played > 1, said);
+  // KEO_SMOKE_BRIEF: the page and the files only (the listening itself takes many minutes).
+  if (!process.env.KEO_SMOKE_BRIEF) {
+  check('listening here: stopped on the way, what was heard is kept', e.stopped?.state === 'paused' && e.stopped?.heard > 0 && e.stopped?.heard < e.clip?.heard, said);
+  check('listening here: a clip with exact words and captions comes out of it', e.clip?.state === 'ready' && e.clip?.exact === true && e.messages?.some((m) => /exact words of your clips/.test(m)) && e.clip?.words > 20 && e.clip?.captions > 5, said);
+  check('listening here: captions for a normal video, exact, nothing sent', e.captions?.destination === 'this PC' && e.captions?.exact === true && e.captions?.words > 20, said);
+  }
+  for (const c of checks) console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.name}`);
+  console.log(said);
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  process.exit(checks.every((c) => c.ok) ? 0 : 1);
+}
 // KEO_SMOKE_ONLY=sounds: just Keo's sound effects (about a minute).
 if (process.env.KEO_SMOKE_ONLY === 'sounds') {
   const { look, ...s } = a.sounds ?? {};
